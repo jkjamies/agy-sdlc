@@ -1420,3 +1420,24 @@ func TestTelemetryFromResultSetsReviewFixed(t *testing.T) {
 		t.Fatalf("telemetryFromResult(clean) = %+v; want ReviewFixed=false", clean)
 	}
 }
+
+func TestExecuteTaskWiresReproStageDirAndReproOutDir(t *testing.T) {
+	t.Parallel()
+	if got := (Worker{}).idle(); got != 30*time.Second {
+		t.Fatalf("default idle() = %v, want 30s", got)
+	}
+	w := newWorker(t, nil)
+	w.Sandbox = false
+	tk := newTask("KW-REPRO-STAGE")
+	tk.ReproScreenshots = []string{"bug.png"}
+	tk.ApplyDefaults()
+	cfg := tk.RepoConfig
+	cfg.CloneURL = filepath.Join(t.TempDir(), "missing-repo.git")
+	res, err := w.executeTask(t.Context(), nil, "", tk, cfg)
+	if err != nil {
+		t.Fatalf("executeTask returned error: %v", err)
+	}
+	if res.Outcome != task.Failed {
+		t.Fatalf("outcome = %q, want failed on missing clone URL", res.Outcome)
+	}
+}

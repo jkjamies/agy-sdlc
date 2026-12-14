@@ -495,16 +495,18 @@ type ArtifactManifest struct {
 
 // Result is the validated outcome of one UI verification run.
 type Result struct {
-	Provider       string             `json:"provider"`
-	Platform       string             `json:"platform"`
-	Phase          string             `json:"phase"`  // "verify" or "repro"
-	Status         string             `json:"status"` // passed, passed_with_deviation, failed, unverifiable
-	Summary        string             `json:"summary"`
-	Criteria       []CriterionVerdict `json:"criteria,omitempty"`
-	Artifacts      ArtifactManifest   `json:"artifacts,omitzero"`
-	Warnings       []string           `json:"warnings,omitempty"`
-	ModelID        string             `json:"model_id,omitempty"`
-	ElapsedSeconds float64            `json:"elapsed_seconds,omitempty"`
+	Provider           string             `json:"provider"`
+	Platform           string             `json:"platform"`
+	Phase              string             `json:"phase"`  // "verify" or "repro"
+	Status             string             `json:"status"` // passed, passed_with_deviation, failed, unverifiable
+	Summary            string             `json:"summary"`
+	Criteria           []CriterionVerdict `json:"criteria,omitempty"`
+	ReproReplayStatus  string             `json:"repro_replay_status,omitempty"`
+	ReproReplaySummary string             `json:"repro_replay_summary,omitempty"`
+	Artifacts          ArtifactManifest   `json:"artifacts,omitzero"`
+	Warnings           []string           `json:"warnings,omitempty"`
+	ModelID            string             `json:"model_id,omitempty"`
+	ElapsedSeconds     float64            `json:"elapsed_seconds,omitempty"`
 }
 
 // Validate checks r's status, criterion verdicts, and relative artifact paths.

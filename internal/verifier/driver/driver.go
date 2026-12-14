@@ -92,6 +92,9 @@ type TurnRequest struct {
 	SchemaJSON   string
 	Model        string
 	AllowedTools []string
+	ReadOnlyDirs []string
+	StateRoot    string
+	WorkRoot     string
 	Timeout      time.Duration
 	MaxDuration  time.Duration
 	Steps        io.Writer

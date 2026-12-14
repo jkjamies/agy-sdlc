@@ -424,7 +424,7 @@ func archiveRemotePass(dir string, files []File) {
 		return
 	}
 	for _, f := range files {
-		if !strings.HasPrefix(f.Name, layout.LogsDir+"/") && !strings.HasPrefix(f.Name, "verify/") {
+		if !strings.HasPrefix(f.Name, layout.LogsDir+"/") && !strings.HasPrefix(f.Name, "verify/") && !strings.HasPrefix(f.Name, "repro/") {
 			continue
 		}
 		dst := filepath.Join(stage, filepath.FromSlash(f.Name))
@@ -486,7 +486,7 @@ func fileLimit(name string) int {
 		return maxTailFile
 	case strings.HasPrefix(name, layout.LogsDir+"/"):
 		return maxLogFile
-	case strings.HasPrefix(name, "verify/"):
+	case strings.HasPrefix(name, "verify/"), strings.HasPrefix(name, "repro/"):
 		return maxVerifyFile
 	default:
 		return maxPatchFile

@@ -108,22 +108,66 @@ func HydratorSettings(allowedMCPTools []string) (string, error) {
 // Deny takes precedence over Allow). Completely separate from HydratorSettings
 // and coding SlotSettings.
 func VerifySettings(allowedMCPTools []string) (string, error) {
-	allow, _, err := parseExactMCPAllow("verifier", allowedMCPTools)
+	return VerifySettingsWithDirs(allowedMCPTools, "", "")
+}
+
+// VerifySettingsWithDirs returns inline --settings JSON for a headless blind
+// UI verifier or reproducer turn. When readOnlyDirs is empty it denies
+// read_file(*) completely; when validated readOnlyDirs (such as a 0400 staged
+// ticket-screenshot directory outside state and work) are supplied, it grants
+// scoped read_file access only to those directories while keeping
+// toolPermission at request-review and denying write_file(*), command(*), URL
+// tools, and secret-shaped paths.
+func VerifySettingsWithDirs(allowedMCPTools []string, stateRoot, workRoot string, readOnlyDirs ...string) (string, error) {
+	allow, seenAllow, err := parseExactMCPAllow("verifier", allowedMCPTools)
 	if err != nil {
 		return "", err
+	}
+	var deny []string
+	if len(readOnlyDirs) == 0 {
+		deny = []string{
+			"write_file(*)",
+			"command(*)",
+			"read_file(*)",
+			"read_url(*)",
+			"execute_url(*)",
+			"download_url(*)",
+		}
+	} else {
+		deny = []string{
+			"write_file(*)",
+			"command(*)",
+			"read_url(*)",
+			"execute_url(*)",
+			"download_url(*)",
+		}
+		states, err := cleanOptionalRoot("state root", stateRoot)
+		if err != nil {
+			return "", err
+		}
+		works, err := cleanOptionalRoot("work root", workRoot)
+		if err != nil {
+			return "", err
+		}
+		roAllow, roDeny, err := readOnlyDirRules(readOnlyDirs, states, works)
+		if err != nil {
+			return "", err
+		}
+		allow = appendUniqueRules(allow, seenAllow, roAllow...)
+		deny = append(deny, hydratorSecretDenyRules...)
+		for _, st := range states {
+			deny = append(deny, "read_file("+st+")")
+		}
+		for _, w := range works {
+			deny = append(deny, "read_file("+w+")")
+		}
+		deny = append(deny, roDeny...)
 	}
 	b, _ := json.Marshal(inlineSettings{
 		ToolPermission: "request-review",
 		Permissions: inlinePermissions{
 			Allow: allow,
-			Deny: []string{
-				"write_file(*)",
-				"command(*)",
-				"read_file(*)",
-				"read_url(*)",
-				"execute_url(*)",
-				"download_url(*)",
-			},
+			Deny:  deny,
 		},
 	})
 	return string(b), nil

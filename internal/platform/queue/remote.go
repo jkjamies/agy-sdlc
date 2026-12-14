@@ -20,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // When the orchestrator and the worker run as two users, the worker, which
@@ -65,7 +66,7 @@ const ShallowHeader = "X-Agy-Shallow"
 // fileName is what a file a report brings may be called: a plain lowercase
 // name in the task's output directory, in its logs directory, or in its verify
 // directory. Lowercase, because names that differ only in case are one file on macOS.
-var fileName = regexp.MustCompile(`^(logs/|verify/)?[a-z0-9][a-z0-9._-]{0,127}$`)
+var fileName = regexp.MustCompile(`^(logs/|verify/|repro/)?[a-z0-9][a-z0-9._-]{0,127}$`)
 
 // File is one file a report brings.
 type File struct {
@@ -422,6 +423,7 @@ func reportFiles(out string) ([]File, error) {
 		}
 	}
 	files = appendVerifyReportFiles(root, res, files)
+	files = appendReproReportFiles(root, res, files)
 	return files, nil
 }
 
@@ -429,25 +431,40 @@ func appendVerifyReportFiles(root *os.Root, res task.Result, files []File) []Fil
 	if res.UIVerification == nil {
 		return files
 	}
+	return appendArtifactReportFiles(root, "verify", "verification.json", res.UIVerification.Artifacts, "", files)
+}
+
+func appendReproReportFiles(root *os.Root, res task.Result, files []File) []File {
+	if res.Repro == nil {
+		return files
+	}
+	return appendArtifactReportFiles(root, "repro", "repro.json", res.Repro.Artifacts, res.Repro.FlowPath, files)
+}
+
+func appendArtifactReportFiles(root *os.Root, dir, jsonFile string, manifest uiverify.ArtifactManifest, extraFlow string, files []File) []File {
 	added := 0
+	seen := make(map[string]bool)
 	add := func(rel string) {
-		if added >= maxVerifyFiles {
+		if added >= maxVerifyFiles || strings.TrimSpace(rel) == "" {
 			return
 		}
-		name := "verify/" + strings.ToLower(filepath.Base(rel))
-		if !fileName.MatchString(name) {
+		base := filepath.Base(rel)
+		name := dir + "/" + strings.ToLower(base)
+		if seen[name] || !fileName.MatchString(name) {
 			return
 		}
-		if b, err := readPlain(root, "verify/"+filepath.Base(rel), maxVerifyFile); err == nil {
+		if b, err := readPlain(root, dir+"/"+base, maxVerifyFile); err == nil {
+			seen[name] = true
 			files = append(files, File{Name: name, Data: b})
 			added++
 		}
 	}
-	add("verification.json")
-	for _, s := range res.UIVerification.Artifacts.Screenshots {
+	add(jsonFile)
+	add(extraFlow)
+	for _, s := range manifest.Screenshots {
 		add(s.Path)
 	}
-	for _, f := range res.UIVerification.Artifacts.Flows {
+	for _, f := range manifest.Flows {
 		add(f)
 	}
 	return files

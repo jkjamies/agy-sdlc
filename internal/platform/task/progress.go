@@ -13,6 +13,7 @@ const (
 	StageSetup     = "setup"
 	StageAgent     = "agent"
 	StageChecks    = "checks"
+	StageRepro     = "reproducing"
 	StageVerify    = "verifying"
 	StageReview    = "review"
 	StageHydrating = "hydrating"

@@ -73,3 +73,107 @@ func TestTaskValidateVerifyModel(t *testing.T) {
 		t.Fatal("base-sync-only resolve PR IsPureSync = false, want true")
 	}
 }
+
+func TestKindReproTaskAndResultUsage(t *testing.T) {
+	reproTask := Task{
+		ID:      "UI-3-repro",
+		Kind:    KindRepro,
+		Repo:    "demo",
+		BaseRef: "main",
+		BaseSHA: "0123456789abcdef0123456789abcdef01234567",
+		Ticket:  Ticket{Source: SourceManual, Key: "UI-3", Title: "Login freezes"},
+		ReproHypothesis: &uiverify.ReproHypothesis{
+			SuspectedPath: "Login screen sign-in button",
+			Steps:         []string{"Open login", "Tap sign in"},
+		},
+	}
+	if reproTask.PassMode() != "reproducing" {
+		t.Fatalf("PassMode() = %q, want reproducing", reproTask.PassMode())
+	}
+	if err := reproTask.Validate(); err != nil {
+		t.Fatalf("valid KindRepro rejected: %v", err)
+	}
+
+	// KindRepro rejections.
+	bad := reproTask
+	bad.PR = &PullRequest{Number: 1, HeadRef: "agy/x", HeadSHA: "0123456789abcdef0123456789abcdef01234567", Round: 1}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("KindRepro with PR accepted")
+	}
+	bad = reproTask
+	bad.NoPR = true
+	if err := bad.Validate(); err == nil {
+		t.Fatal("KindRepro with NoPR accepted")
+	}
+	bad = reproTask
+	bad.Resume = true
+	if err := bad.Validate(); err == nil {
+		t.Fatal("KindRepro with Resume accepted")
+	}
+	bad = reproTask
+	bad.MirrorKey = "mirror-key"
+	bad.BaseSHA = ""
+	if err := bad.Validate(); err == nil {
+		t.Fatal("mirrored KindRepro without BaseSHA accepted")
+	}
+	bad = reproTask
+	bad.ReproHypothesis = &uiverify.ReproHypothesis{SuspectedPath: "bad\x00path"}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("KindRepro with invalid ReproHypothesis accepted")
+	}
+
+	// Coding task with repro context validation.
+	coding := Task{
+		ID:               "UI-3",
+		Kind:             KindNew,
+		Repo:             "demo",
+		BaseRef:          "main",
+		Ticket:           Ticket{Source: SourceManual, Key: "UI-3", Title: "Login freezes"},
+		ReproFlow:        "appId: com.example.app\n---\n- launchApp\n- assertVisible: Error\n",
+		ReproSummary:     "Reproduced freeze on main.",
+		ReproScreenshots: []string{"after.png"},
+	}
+	if err := coding.Validate(); err != nil {
+		t.Fatalf("valid coding task with repro context rejected: %v", err)
+	}
+	badCoding := coding
+	badCoding.ReproFlow = "appId: com.example.app\n---\n- runScript: evil.js\n"
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with unsafe runScript ReproFlow accepted")
+	}
+	badCoding = coding
+	badCoding.ReproFlow = string(make([]byte, uiverify.MaxReproFlowBytes+1))
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with oversize ReproFlow accepted")
+	}
+	badCoding = coding
+	badCoding.ReproSummary = "leaked ghp_123456789012345678901234567890123456"
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with secret in ReproSummary accepted")
+	}
+	badCoding = coding
+	badCoding.ReproSummary = string(make([]byte, uiverify.MaxReproSummaryBytes+1))
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with oversize ReproSummary accepted")
+	}
+	badCoding = coding
+	badCoding.ReproScreenshots = []string{"../escape.png"}
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with escaping ReproScreenshots accepted")
+	}
+	badCoding = coding
+	badCoding.ReproScreenshots = make([]string, uiverify.MaxReproScreenshots+1)
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with too many ReproScreenshots accepted")
+	}
+
+	// Result.Usage includes ReproUsage.
+	res := Result{
+		TaskID:     "UI-3-repro",
+		ReproUsage: Usage{Input: 120, Output: 40, Thinking: 5, CacheRead: 10},
+	}
+	u := res.Usage()
+	if u.Input != 120 || u.Output != 40 || u.Thinking != 5 || u.CacheRead != 10 {
+		t.Fatalf("Result.Usage() = %+v", u)
+	}
+}

@@ -16,7 +16,7 @@ import (
 
 const (
 	verifierUsage   = "usage: agy-orchestrator verifier status | verifier set [--mcp-server NAME] [--tool TOOL]... [--default-tools] [--record-video=true|false] [--default-mode gate|advisory|off] [--max-video-mb N] [--max-screenshot-mb N] [--max-screenshots N] [--timeout DURATION]"
-	repoVerifyUsage = "usage: agy-orchestrator repo verify NAME [--off] [--provider maestro|playwright|off] [--mode gate|advisory|off] [--platform ios|android|web] [--app-id ID] [--url URL] [--device NAME] [--mcp-server NAME] [--build CMD]... [--install CMD]... [--start CMD]... [--ready-check CMD]... [--teardown CMD]... [--record-video=true|false] [--strict-deviations=true|false] [--max-verify-fixes N] [--timeout DURATION] [--model MODEL]"
+	repoVerifyUsage = "usage: agy-orchestrator repo verify NAME [--off] [--provider maestro|playwright|off] [--mode gate|advisory|off] [--platform ios|android|web] [--app-id ID] [--url URL] [--device NAME] [--mcp-server NAME] [--build CMD]... [--install CMD]... [--start CMD]... [--ready-check CMD]... [--teardown CMD]... [--record-video=true|false] [--strict-deviations=true|false] [--reproduce-bugs=true|false] [--max-verify-fixes N] [--timeout DURATION] [--model MODEL]"
 )
 
 func verifierCmd(args []string) (int, error) {
@@ -169,6 +169,7 @@ func repoVerifyCmd(args []string) (int, error) {
 	fs.Var(&teardownCmds, "teardown", "target teardown command (argv split on spaces); once per command, replacing previous")
 	recordVideo := fs.Bool("record-video", true, "override video recording for this repository")
 	strictDev := fs.Bool("strict-deviations", false, "hold PR as draft whenever a verification criterion passes with deviation")
+	reproBugs := fs.Bool("reproduce-bugs", false, "run pre-planning Maestro bug reproduction on clean base_branch for bugfix tickets (default false)")
 	maxFixes := fs.Int("max-verify-fixes", repoconfig.DefaultVerifyFixes, fmt.Sprintf("fix rounds triggered by failed UI verification (%d..%d; default %d)", repoconfig.MinVerifyFixes, repoconfig.MaxVerifyFixes, repoconfig.DefaultVerifyFixes))
 	timeout := fs.Duration("timeout", 0, "per-repo verification session timeout (1m..45m)")
 	model := fs.String("model", "", "optional verifier model override for this repository")
@@ -247,6 +248,9 @@ func repoVerifyCmd(args []string) (int, error) {
 		if set["strict-deviations"] {
 			uv.StrictDeviations = *strictDev
 		}
+		if set["reproduce-bugs"] {
+			uv.ReproduceBugs = *reproBugs
+		}
 		if set["max-verify-fixes"] {
 			v := *maxFixes
 			uv.MaxVerifyFixes = &v
@@ -290,8 +294,8 @@ func (e *env) printRepoVerify(repo string) (int, error) {
 		return 0, nil
 	}
 	uv := ov.UIVerify
-	fmt.Printf("%s: provider=%s platform=%s mode=%s max_verify_fixes=%d strict_deviations=%t\n",
-		printable(repo), printable(uv.Provider), printable(uv.Platform), printable(uv.EffectiveMode("")), uv.VerifyFixes(), uv.StrictDeviations)
+	fmt.Printf("%s: provider=%s platform=%s mode=%s max_verify_fixes=%d strict_deviations=%t reproduce_bugs=%t\n",
+		printable(repo), printable(uv.Provider), printable(uv.Platform), printable(uv.EffectiveMode("")), uv.VerifyFixes(), uv.StrictDeviations, uv.ReproduceBugs)
 	if uv.AppID != "" {
 		fmt.Printf("  app_id: %s\n", printable(uv.AppID))
 	}

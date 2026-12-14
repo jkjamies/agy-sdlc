@@ -1196,3 +1196,63 @@ func TestFinishShipsAndArchivesVerifyArtifacts(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishShipsAndArchivesReproArtifacts(t *testing.T) {
+	q, outs, sock := serve(t)
+	if err := q.Push(task.Task{ID: "UI-REPRO-1", Kind: task.KindRepro, Repo: "r", BaseRef: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	rem := Remote{Socket: sock}
+	it, claim, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim: ok=%v err=%v", ok, err)
+	}
+	out := t.TempDir()
+	reproDir := filepath.Join(out, "repro")
+	if err := os.MkdirAll(reproDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "repro.json"), []byte(`{"status":"reproduced"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "repro.yaml"), []byte("appId: com.example\n---\n- launchApp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "after.png"), []byte("\x89PNG\r\n\x1a\npng"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "recording.mp4"), []byte("\x00\x00\x00\x18ftypisom"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := task.Result{
+		TaskID:  it.Task.ID,
+		Outcome: task.ReadyForPR,
+		Repro: &uiverify.ReproResult{
+			Status:   uiverify.ReproStatusReproduced,
+			FlowPath: "repro.yaml",
+			Artifacts: uiverify.ArtifactManifest{
+				Screenshots: []uiverify.ScreenshotMeta{{Path: "after.png"}, {Path: "../escape.png"}},
+				Flows:       []string{"repro.yaml"},
+				Video:       "recording.mp4",
+			},
+		},
+	}
+	raw, _ := json.Marshal(res)
+	if err := os.WriteFile(filepath.Join(out, layout.ResultFile), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rem.Finish(claim, Done{TaskID: it.Task.ID, Outcome: task.ReadyForPR, Reason: "reproduced"}, out); err != nil {
+		t.Fatalf("Finish = %v", err)
+	}
+	for _, rel := range []string{
+		"out/repro/repro.json",
+		"out/repro/repro.yaml",
+		"out/repro/after.png",
+		"attempts/0001/repro/repro.json",
+		"attempts/0001/repro/after.png",
+	} {
+		if _, err := os.Stat(filepath.Join(outs, strings.ToLower(it.Task.ID), filepath.FromSlash(rel))); err != nil {
+			t.Errorf("expected shipped repro file %s: %v", rel, err)
+		}
+	}
+}

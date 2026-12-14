@@ -183,7 +183,7 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
 	var verifyStageDir string
-	if cfg.UIVerify != nil && cfg.UIVerify.Enabled() {
+	if (cfg.UIVerify != nil && cfg.UIVerify.Enabled()) || len(t.ReproScreenshots) > 0 {
 		verifyStageDir, err = run.MakeVerifyDir()
 		if err != nil {
 			return task.Result{}, err
@@ -208,6 +208,9 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	deps.ContextDir = ctxDir
 	deps.VerifierConfig = w.Verifier
 	deps.VerifyStageDir = verifyStageDir
+	if len(t.ReproScreenshots) > 0 {
+		deps.ReproOutDir = filepath.Join(w.Layout.For(t.ID+"-repro").Out, "repro")
+	}
 	cleanMirror, err := w.configureMirrorDeps(ctx, q, claim, t, &deps)
 	if err != nil {
 		return task.Result{}, err

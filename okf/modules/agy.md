@@ -30,7 +30,7 @@ breadcrumb formatting, target relativization, progress emission, scrubbing),
 `denials.go` (`Denials`, `deniedStepTracker`, `finishTracker`,
 `parseDeniedActions`), `model.go` (`Resolve`, `Models`), `schema.go`
 (`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
-`HydratorSettings*`, `VerifySettings`, `TreeCommandRules`, `SlotSettings*`).
+`HydratorSettings*`, `VerifySettings*`, `TreeCommandRules`, `SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
 the conversation are passed only when they are

@@ -1,0 +1,442 @@
+package verifier
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
+
+	_ "embed"
+)
+
+//go:embed prompts/repro_system.md
+var reproSystemPromptTemplate string
+
+const maxReproAttempts = 2
+
+const reproJSONSchema = `{
+  "type": "object",
+  "required": ["status", "summary", "observed", "steps_tried"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["reproduced", "not_reproduced", "unverifiable"]
+    },
+    "summary": { "type": "string" },
+    "observed": { "type": "string" },
+    "steps_tried": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "flow_yaml": { "type": "string" },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
+`
+
+// ReproRequest holds all inputs for one pre-planning bug reproduction pass
+// against clean base_branch.
+type ReproRequest struct {
+	TaskID         string
+	TicketKey      string
+	TicketTitle    string
+	TicketSummary  string
+	Hypothesis     *uiverify.ReproHypothesis
+	Context        *ctxbundle.Bundle
+	ContextDir     string
+	StateRoot      string
+	WorkRoot       string
+	BaseSHA        string
+	CheckoutDir    string
+	ReproDir       string
+	Provider       string
+	Platform       string
+	Device         string
+	Model          string
+	Timeout        time.Duration
+	AllowRunScript bool
+	RecordVideo    bool
+	AllowedTools   []string
+	Limits         uiverify.Limits
+	Target         driver.TargetConfig
+	Steps          io.Writer
+
+	// Session, when non-nil, reuses an already-open driver.Session.
+	Session *driver.Session
+}
+
+// ReproResponse is the validated outcome of a pre-planning bug reproduction run.
+type ReproResponse struct {
+	Result  uiverify.ReproResult
+	Usage   agy.Usage
+	Elapsed time.Duration
+	Model   string
+	Denied  []string
+}
+
+type rawReproVerdict struct {
+	Status     string   `json:"status"`
+	Summary    string   `json:"summary"`
+	Observed   string   `json:"observed"`
+	StepsTried []string `json:"steps_tried"`
+	FlowYAML   string   `json:"flow_yaml"`
+	Warnings   []string `json:"warnings"`
+}
+
+// Reproduce explores clean base_branch via Maestro MCP to reproduce a reported
+// bug, writes a validated repro.yaml asserting expected (fixed) behavior, and
+// replays it deterministically in plain Go via Session.ReplayFlow requiring a
+// non-zero exit (Red) with at most 1 retry.
+func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproResponse, error) {
+	if strings.TrimSpace(req.ReproDir) == "" {
+		return ReproResponse{}, errors.New("repro directory is required")
+	}
+	if err := os.MkdirAll(req.ReproDir, layout.DirMode); err != nil {
+		return ReproResponse{}, fmt.Errorf("create repro dir: %w", err)
+	}
+
+	provider := cmp.Or(strings.TrimSpace(req.Provider), uiverify.ProviderMaestro)
+	platform := strings.ToLower(strings.TrimSpace(req.Platform))
+	allowedTools := req.AllowedTools
+	if len(allowedTools) == 0 {
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveTools("")
+	}
+
+	started := v.now()
+	sess := req.Session
+	ownedSession := false
+	if sess == nil {
+		scfg := v.SessionConfig
+		scfg.Provider = provider
+		scfg.Platform = platform
+		if scfg.Device == "" {
+			scfg.Device = req.Device
+		}
+		scfg.Limits = req.Limits
+		var err error
+		sess, err = driver.OpenSession(ctx, scfg)
+		if err != nil {
+			return v.reproInfraFailure(req, provider, platform, started, "open device session: "+err.Error()), nil
+		}
+		ownedSession = true
+		defer func() { _ = sess.Close(context.Background()) }()
+	}
+
+	var warnings []string
+	if err := sess.PrepareTarget(ctx, req.ReproDir, req.CheckoutDir, req.Target); err != nil {
+		return v.reproInfraFailure(req, provider, sess.Platform(), started, err.Error()), nil
+	}
+	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "before.png"); err != nil {
+		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
+	}
+	if req.RecordVideo {
+		if err := sess.StartRecording(ctx, req.ReproDir); err != nil {
+			warnings = append(warnings, "video recording unavailable: "+scrubLine(err.Error()))
+		} else {
+			defer func() { _ = sess.StopRecording(context.Background()) }()
+		}
+	}
+
+	var readOnlyDirs []string
+	if strings.TrimSpace(req.ContextDir) != "" {
+		readOnlyDirs = []string{req.ContextDir}
+	}
+
+	var totalUsage agy.Usage
+	var allDenied []string
+	var retryFeedback string
+	var finalRes uiverify.ReproResult
+	attempts := 0
+
+	for attempt := 1; attempt <= maxReproAttempts; attempt++ {
+		attempts = attempt
+		prompt := v.buildReproPrompt(req, sess.Device(), attempt, retryFeedback)
+		turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
+			VerifyDir:    req.ReproDir,
+			Prompt:       prompt,
+			SchemaJSON:   reproJSONSchema,
+			Model:        req.Model,
+			AllowedTools: allowedTools,
+			ReadOnlyDirs: readOnlyDirs,
+			StateRoot:    req.StateRoot,
+			WorkRoot:     req.WorkRoot,
+			Timeout:      req.Timeout,
+			MaxDuration:  req.Timeout,
+			Steps:        req.Steps,
+		})
+		if turnRes.Run.Envelope.Usage != nil {
+			totalUsage.InputTokens += turnRes.Run.Envelope.Usage.InputTokens
+			totalUsage.OutputTokens += turnRes.Run.Envelope.Usage.OutputTokens
+			totalUsage.ThinkingTokens += turnRes.Run.Envelope.Usage.ThinkingTokens
+			totalUsage.CacheReadTokens += turnRes.Run.Envelope.Usage.CacheReadTokens
+			totalUsage.TotalTokens += turnRes.Run.Envelope.Usage.TotalTokens
+		}
+		allDenied = append(allDenied, turnRes.Run.Denied...)
+
+		res, retryMsg := v.evaluateReproTurn(ctx, sess, req, provider, sess.Platform(), turnRes, turnErr)
+		warnings = append(warnings, res.Warnings...)
+		finalRes = res
+		if retryMsg == "" || attempt >= maxReproAttempts {
+			if retryMsg != "" {
+				finalRes.Status = uiverify.ReproStatusNotReproduced
+				finalRes.ReplayConfirmedRed = false
+				finalRes.FlowPath = ""
+				finalRes.FlowYAML = ""
+				warnings = append(warnings, "reproducer did not confirm deterministic Red failure after retry: "+retryMsg)
+				if finalRes.Summary == "" {
+					finalRes.Summary = scrubLine("bug reproduction could not be confirmed deterministically on base_branch: " + retryMsg)
+				}
+			}
+			break
+		}
+		retryFeedback = retryMsg
+		warnings = append(warnings, fmt.Sprintf("attempt %d: %s; retrying once", attempt, retryMsg))
+	}
+
+	if req.RecordVideo {
+		if err := sess.StopRecording(ctx); err != nil {
+			warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
+		}
+	}
+	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "after.png"); err != nil {
+		warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
+	}
+
+	manifest, collectWarns, collectErr := driver.CollectArtifacts(req.ReproDir, req.Limits, req.AllowRunScript)
+	if collectErr != nil {
+		warnings = append(warnings, "collect artifacts: "+scrubLine(collectErr.Error()))
+	}
+	warnings = append(warnings, collectWarns...)
+
+	elapsed := v.now().Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if ownedSession {
+		if err := sess.Close(ctx); err != nil {
+			warnings = append(warnings, "session close: "+scrubLine(err.Error()))
+		}
+	}
+
+	finalRes.Provider = provider
+	finalRes.Platform = sess.Platform()
+	finalRes.Phase = uiverify.PhaseRepro
+	finalRes.BaseSHA = strings.TrimSpace(req.BaseSHA)
+	finalRes.Artifacts = manifest
+	finalRes.ModelID = strings.TrimSpace(req.Model)
+	finalRes.ElapsedSeconds = elapsed.Seconds()
+	finalRes.Attempts = attempts
+	finalRes.Warnings = scrubLines(warnings)
+	if finalRes.Summary == "" {
+		finalRes.Summary = fmt.Sprintf("bug reproduction %s on base_branch", finalRes.Status)
+	}
+
+	if err := writeJSONAtomic(filepath.Join(req.ReproDir, "repro.json"), finalRes); err != nil {
+		return ReproResponse{Result: finalRes, Usage: totalUsage, Elapsed: elapsed, Model: req.Model, Denied: allDenied}, fmt.Errorf("write repro.json: %w", err)
+	}
+	return ReproResponse{
+		Result:  finalRes,
+		Usage:   totalUsage,
+		Elapsed: elapsed,
+		Model:   req.Model,
+		Denied:  allDenied,
+	}, nil
+}
+
+func (v Verifier) evaluateReproTurn(ctx context.Context, sess *driver.Session, req ReproRequest, provider, platform string, turnRes driver.TurnResult, turnErr error) (uiverify.ReproResult, string) {
+	base := uiverify.ReproResult{
+		Provider: provider,
+		Platform: platform,
+		Phase:    uiverify.PhaseRepro,
+		BaseSHA:  strings.TrimSpace(req.BaseSHA),
+	}
+	if turnErr != nil {
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine("reproducer turn failed: " + turnErr.Error())
+		return base, ""
+	}
+	if !turnRes.Run.Envelope.HasStructuredOutput() {
+		detail := turnRes.Run.Envelope.ErrorDetail()
+		if detail == "" {
+			detail = "reproducer produced no structured output"
+		}
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine(detail)
+		return base, ""
+	}
+	var raw rawReproVerdict
+	if err := json.Unmarshal(turnRes.Run.Envelope.StructuredOutput, &raw); err != nil {
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine("invalid reproducer JSON output: " + err.Error())
+		return base, ""
+	}
+	status := strings.ToLower(strings.TrimSpace(raw.Status))
+	if !slices.Contains(uiverify.ValidReproStatuses, status) {
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine(fmt.Sprintf("reproducer reported unknown status %q", raw.Status))
+		return base, ""
+	}
+	base.Status = status
+	base.Summary = clipBytes(scrubLine(raw.Summary), uiverify.MaxReproSummaryBytes)
+	base.Observed = clipBytes(scrubLine(raw.Observed), uiverify.MaxReproObservedBytes)
+	base.StepsTried = cleanReproSteps(raw.StepsTried)
+	base.Warnings = raw.Warnings
+
+	if status != uiverify.ReproStatusReproduced {
+		return base, ""
+	}
+
+	flowYAML := strings.TrimSpace(raw.FlowYAML)
+	if flowYAML == "" {
+		return base, "status was 'reproduced' but flow_yaml was empty; provide a minimal Maestro flow asserting the expected fixed behavior"
+	}
+	if len(flowYAML) > uiverify.MaxReproFlowBytes {
+		return base, fmt.Sprintf("flow_yaml exceeded %d bytes", uiverify.MaxReproFlowBytes)
+	}
+	if err := uiverify.ValidateMaestroYAML(flowYAML, req.AllowRunScript); err != nil {
+		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
+	}
+
+	flowRel := "repro.yaml"
+	flowAbs := filepath.Join(req.ReproDir, flowRel)
+	if err := os.WriteFile(flowAbs, []byte(flowYAML+"\n"), layout.FileMode); err != nil {
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine("write repro.yaml: " + err.Error())
+		return base, ""
+	}
+
+	out, replayErr := sess.ReplayFlow(ctx, req.ReproDir, flowRel, req.AllowRunScript)
+	base.ReplayOutput = clipBytes(scrubBlock(string(out)), uiverify.MaxReproReplayOutBytes)
+	if replayErr == nil {
+		_ = os.Remove(flowAbs)
+		return base, "maestro test repro.yaml exited 0 (passed) on unpatched base_branch; a bug reproduction flow must assert the expected fixed behavior so it fails (exits non-zero / Red) on unpatched base_branch"
+	}
+	if ctx.Err() != nil {
+		_ = os.Remove(flowAbs)
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine("repro replay canceled: " + ctx.Err().Error())
+		return base, ""
+	}
+
+	base.FlowPath = flowRel
+	base.FlowYAML = flowYAML
+	base.ReplayConfirmedRed = true
+	return base, ""
+}
+
+func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string, started time.Time, msg string) ReproResponse {
+	elapsed := v.now().Sub(started)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	res := uiverify.ReproResult{
+		Provider:       provider,
+		Platform:       platform,
+		Phase:          uiverify.PhaseRepro,
+		Status:         uiverify.ReproStatusUnverifiable,
+		BaseSHA:        strings.TrimSpace(req.BaseSHA),
+		Summary:        scrubLine(msg),
+		ModelID:        strings.TrimSpace(req.Model),
+		ElapsedSeconds: elapsed.Seconds(),
+	}
+	_ = writeJSONAtomic(filepath.Join(req.ReproDir, "repro.json"), res)
+	return ReproResponse{Result: res, Elapsed: elapsed, Model: req.Model}
+}
+
+func (v Verifier) buildReproPrompt(req ReproRequest, dev driver.DeviceInfo, attempt int, retryFeedback string) string {
+	sys := strings.NewReplacer(
+		"{{REPRO_DIR}}", req.ReproDir,
+		"{{PLATFORM}}", dev.Platform,
+		"{{APP_ID}}", req.Target.AppID,
+		"{{DEVICE_ID}}", dev.ID,
+		"{{BASE_SHA}}", strings.TrimSpace(req.BaseSHA),
+		"{{ATTEMPT}}", strconv.Itoa(attempt),
+	).Replace(reproSystemPromptTemplate)
+
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(sys))
+	b.WriteString("\n\n## Ticket context\n")
+	ticketText := strings.TrimSpace(req.TicketKey + " " + req.TicketTitle)
+	if s := strings.TrimSpace(req.TicketSummary); s != "" {
+		ticketText += "\n\n" + s
+	}
+	b.WriteString(v.fence("TICKET", scrubBlock(ticketText)))
+
+	if req.Hypothesis != nil {
+		if ht := req.Hypothesis.FormatText(); ht != "" {
+			b.WriteString("\n\n## Triage Reproduction Hypothesis\n")
+			b.WriteString(v.fence("HYPOTHESIS", scrubBlock(ht)))
+		}
+	}
+	if req.Context != nil && !req.Context.Empty() {
+		if formatted := ctxbundle.FormatPrompt(*req.Context, req.ContextDir); formatted != "" {
+			b.WriteString("\n\n## Hydrated Ticket Context\n")
+			if strings.TrimSpace(req.ContextDir) != "" && req.Context.HasNonOverflowAttachments() {
+				fmt.Fprintf(&b, "Read-only ticket screenshots and attachments are staged under %s; inspect relevant screenshots with read_file if helpful.\n", req.ContextDir)
+			}
+			b.WriteString(v.fence("CONTEXT", scrubBlock(formatted)))
+		}
+	}
+	if strings.TrimSpace(retryFeedback) != "" {
+		b.WriteString("\n\n## Previous Attempt Feedback\n")
+		b.WriteString(v.fence("REPRO-RETRY-FEEDBACK", scrubBlock(retryFeedback)))
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func cleanReproSteps(steps []string) []string {
+	var out []string
+	for _, st := range steps {
+		c := scrubLine(st)
+		if c == "" {
+			continue
+		}
+		out = append(out, clipBytes(c, uiverify.MaxStepBytes))
+		if len(out) >= uiverify.MaxReproSteps {
+			break
+		}
+	}
+	return out
+}
+
+func clipBytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
+}
+
+func writeJSONAtomic(dst string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, b, layout.FileMode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}

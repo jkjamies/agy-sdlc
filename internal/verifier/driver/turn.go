@@ -29,7 +29,7 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	if err := os.MkdirAll(req.VerifyDir, layout.DirMode); err != nil {
 		return TurnResult{}, fmt.Errorf("prepare verify directory: %w", err)
 	}
-	settings, err := agy.VerifySettings(req.AllowedTools)
+	settings, err := agy.VerifySettingsWithDirs(req.AllowedTools, req.StateRoot, req.WorkRoot, req.ReadOnlyDirs...)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("build verifier settings: %w", err)
 	}

@@ -43,7 +43,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 
 - **`id`:** becomes a directory name and a lock name, so it must match
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`.
-- **`kind`:** `new` (the default) or `resolve`.
+- **`kind`:** `new` (the default), `resolve`, or `repro` (`KindRepro`, pre-planning
+  bug reproduction on clean pinned `base_branch` carrying optional
+  `repro_hypothesis` and returning `Result.Repro`, `ReproSeconds`, and
+  `ReproUsage`; coding tasks may also carry `repro_flow`, `repro_summary`, and
+  `repro_screenshots`).
 - **`risk`:** optional triage risk tier (`""`, `"low"`, `"medium"`, or `"high"`,
   validated by `Task.Validate`), threaded from the orchestrator's `Record.Risk`
   (mapping untriaged/`"unknown"` to `""`) so the worker skips local CodeRabbit

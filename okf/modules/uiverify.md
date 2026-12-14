@@ -49,8 +49,15 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   screenshots, `15m` default timeout).
 - **`Result`, `CriterionVerdict`, and `ArtifactManifest`:** structured verdict
   contract (`passed`, `passed_with_deviation`, `failed`, `unverifiable`)
-  requiring explicit `Deviation` explanations for `passed_with_deviation` and
-  clean relative `ValidArtifactRelPath` references.
+  requiring explicit `Deviation` explanations for `passed_with_deviation`,
+  clean relative `ValidArtifactRelPath` references, and optional
+  `ReproReplayStatus` (`passed`, `failed`, `skipped`) / `ReproReplaySummary`
+  recording post-edit Red→Green replay of a pre-planning reproducer flow.
+- **`ReproHypothesis` and `ReproResult` (`repro.go`):** bounded, credential-checked
+  pre-planning reproduction hypothesis (`Summary`, `Steps`, `Expected`,
+  `Observed`) and deterministic result (`reproduced`, `not_reproduced`,
+  `unverifiable`), requiring a `ValidateMaestroYAML`-clean `ReproFlow` and
+  `ReplayConfirmedRed: true` whenever `Status == "reproduced"`.
 - **`ValidateMaestroYAML`:** pure-stdlib safety scanner rejecting `runScript:`
   unless `allow_run_script` is explicitly enabled and blocking absolute, tilde,
   backslash, or `..` traversal paths on flow/screenshot commands.

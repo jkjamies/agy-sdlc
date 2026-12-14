@@ -78,7 +78,14 @@ type Result struct {
 	// VerifySeconds is the total wall-clock seconds spent in UI verification.
 	VerifySeconds float64 `json:"verify_seconds,omitempty"`
 	// VerifyUsage is the token usage spent by blind UI verification turns.
-	VerifyUsage   Usage  `json:"verify_usage,omitzero"`
+	VerifyUsage Usage `json:"verify_usage,omitzero"`
+	// Repro holds the validated pre-planning bug reproduction result when
+	// KindRepro ran on this task.
+	Repro *uiverify.ReproResult `json:"repro,omitempty"`
+	// ReproSeconds is the total wall-clock seconds spent in bug reproduction.
+	ReproSeconds float64 `json:"repro_seconds,omitempty"`
+	// ReproUsage is the token usage spent by blind bug reproduction turns.
+	ReproUsage    Usage  `json:"repro_usage,omitzero"`
 	TotalTokens   int64  `json:"total_tokens"`
 	Patch         string `json:"patch,omitempty"`          // file name inside the output directory
 	PatchVerified bool   `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
@@ -119,7 +126,7 @@ type Result struct {
 }
 
 // Usage returns the sum of clamped non-negative token usage across r.Rounds
-// plus any UI verification turns.
+// plus any UI verification or bug reproduction turns.
 func (r Result) Usage() Usage {
 	var total Usage
 	for _, rd := range r.Rounds {
@@ -129,11 +136,12 @@ func (r Result) Usage() Usage {
 		total.Thinking += u.Thinking
 		total.CacheRead += u.CacheRead
 	}
-	vu := r.VerifyUsage.Clamp()
-	total.Input += vu.Input
-	total.Output += vu.Output
-	total.Thinking += vu.Thinking
-	total.CacheRead += vu.CacheRead
+	for _, extra := range []Usage{r.VerifyUsage.Clamp(), r.ReproUsage.Clamp()} {
+		total.Input += extra.Input
+		total.Output += extra.Output
+		total.Thinking += extra.Thinking
+		total.CacheRead += extra.CacheRead
+	}
 	return total
 }
 
