@@ -312,8 +312,10 @@ describe("computeWorkflowLayout", () => {
     expect(planner!.startIndex).toBe(1);
     expect(planner!.endIndex).toBe(3);
 
-    // Hydrator docks under planner with distinct call & return vertical arrows
-    expect(layout.hydrator.x).toBe(planner!.x);
+    // Hydrator shifts slightly left for breathing room while keeping call & return arrows anchored inside planner
+    expect(layout.hydrator.x).toBeLessThanOrEqual(planner!.x);
+    expect(layout.hydrator.callX).toBeGreaterThanOrEqual(planner!.x);
+    expect(layout.hydrator.returnX).toBeLessThanOrEqual(planner!.x + planner!.width);
     expect(layout.hydrator.callX).toBeLessThan(layout.hydrator.returnX);
 
     // All 4 feedback arcs sit on top; the 3 arcs targeting `agent` fan to distinct `toX` and strictly decreasing `arcY` (upward lanes)
@@ -598,9 +600,9 @@ describe("WorkflowDiagram component", () => {
     expect(layout.verifier!.x).toBeGreaterThan(layout.hydrator.x + layout.hydrator.width);
     expect(layout.topCycles).toHaveLength(4);
     expect(layout.bottomCycles).toHaveLength(0);
-    // Pods sit at y=46 so repro horizontal bus (y=10/18) clears hydrator labels at y=36
-    expect(layout.hydrator.y).toBe(46);
-    expect(layout.verifier!.y).toBe(46);
+    // Pods sit at y=60 so repro horizontal bus (y=14/28) clears hydrator labels at y=48
+    expect(layout.hydrator.y).toBe(60);
+    expect(layout.verifier!.y).toBe(60);
 
     const onSelectTab = vi.fn();
     render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
