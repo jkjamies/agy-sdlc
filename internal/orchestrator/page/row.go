@@ -209,9 +209,6 @@ func (r Row) DisplayState() string {
 			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
 				return task.StageHydrating
 			}
-			if r.LivePlan != nil && isLiveStage(r.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
-				return task.StagePlanning
-			}
 			return task.StageTriaging
 		}
 	case store.Triaged:

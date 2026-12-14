@@ -2188,28 +2188,30 @@ func TestAsyncPoolRetainsRouteUsageWhenTriageBusy(t *testing.T) {
 	}
 }
 
-type asyncCombinedMock struct {
+type asyncModularMock struct {
 	mu           sync.Mutex
-	seen         []planner.Input
+	seenTriage   []planner.Input
+	seenPlan     []planner.Input
 	started      map[string]chan struct{}
 	releaseByTag map[string]chan struct{}
 	routeFn      func(context.Context, planner.Input, []repoconfig.Config) ([]string, *StageRun, error)
-	combFn       func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error)
+	triageFn     func(context.Context, planner.Input) (Triage, *StageRun, error)
+	planFn       func(context.Context, planner.Input) (PlanResult, *StageRun, error)
 }
 
-func newAsyncCombinedMock() *asyncCombinedMock {
-	return &asyncCombinedMock{
+func newAsyncModularMock() *asyncModularMock {
+	return &asyncModularMock{
 		started:      make(map[string]chan struct{}),
 		releaseByTag: make(map[string]chan struct{}),
 	}
 }
 
-func (m *asyncCombinedMock) Route(c context.Context, in planner.Input, repos []repoconfig.Config) ([]string, error) {
+func (m *asyncModularMock) Route(c context.Context, in planner.Input, repos []repoconfig.Config) ([]string, error) {
 	r, _, err := m.RouteStage(c, in, repos)
 	return r, err
 }
 
-func (m *asyncCombinedMock) RouteStage(c context.Context, in planner.Input, repos []repoconfig.Config) ([]string, *StageRun, error) {
+func (m *asyncModularMock) RouteStage(c context.Context, in planner.Input, repos []repoconfig.Config) ([]string, *StageRun, error) {
 	if m.routeFn != nil {
 		return m.routeFn(c, in, repos)
 	}
@@ -2219,22 +2221,14 @@ func (m *asyncCombinedMock) RouteStage(c context.Context, in planner.Input, repo
 	return nil, nil, nil
 }
 
-func (m *asyncCombinedMock) Triage(context.Context, planner.Input) (Triage, error) {
-	return Triage{}, errors.New("separate Triage should not be called")
+func (m *asyncModularMock) Triage(c context.Context, in planner.Input) (Triage, error) {
+	tr, _, err := m.TriageStage(c, in)
+	return tr, err
 }
 
-func (m *asyncCombinedMock) Plan(context.Context, planner.Input) (string, error) {
-	return "", errors.New("separate Plan should not be called")
-}
-
-func (m *asyncCombinedMock) CanCombine(p any) bool {
-	other, ok := p.(*asyncCombinedMock)
-	return ok && other == m
-}
-
-func (m *asyncCombinedMock) TriageAndPlanStage(c context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
+func (m *asyncModularMock) TriageStage(c context.Context, in planner.Input) (Triage, *StageRun, error) {
 	m.mu.Lock()
-	m.seen = append(m.seen, in)
+	m.seenTriage = append(m.seenTriage, in)
 	tag := in.Body
 	ch, ok := m.started[tag]
 	if !ok {
@@ -2242,26 +2236,41 @@ func (m *asyncCombinedMock) TriageAndPlanStage(c context.Context, in planner.Inp
 		m.started[tag] = ch
 	}
 	gate := m.releaseByTag[tag]
-	fn := m.combFn
+	fn := m.triageFn
 	m.mu.Unlock()
 	closeOnce(ch)
 	if gate != nil {
 		select {
 		case <-gate:
 		case <-c.Done():
-			return CombinedTriagePlan{}, nil, c.Err()
+			return Triage{}, nil, c.Err()
 		}
 	}
 	if fn != nil {
 		return fn(c, in)
 	}
-	return CombinedTriagePlan{
-		Triage: Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
-		Plan:   "1. Plan for " + in.Body,
-	}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 400, Output: 80}, Why: "combined"}, nil
+	return Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
+		&StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 100, Output: 20}, Why: "triage"}, nil
 }
 
-func (m *asyncCombinedMock) waitStartedTag(t *testing.T, tag string) {
+func (m *asyncModularMock) Plan(c context.Context, in planner.Input) (string, error) {
+	pr, _, err := m.TargetPlanStage(c, in)
+	return pr.Plan, err
+}
+
+func (m *asyncModularMock) TargetPlanStage(c context.Context, in planner.Input) (PlanResult, *StageRun, error) {
+	m.mu.Lock()
+	m.seenPlan = append(m.seenPlan, in)
+	fn := m.planFn
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(c, in)
+	}
+	return PlanResult{Plan: "1. Plan for " + in.Body},
+		&StageRun{Model: task.Model{ID: "m-plan"}, Rounds: 1, Usage: task.Usage{Input: 300, Output: 60}, Why: "plan"}, nil
+}
+
+func (m *asyncModularMock) waitStartedTag(t *testing.T, tag string) {
 	t.Helper()
 	waitUntil(t, func() bool {
 		m.mu.Lock()
@@ -2276,12 +2285,12 @@ func (m *asyncCombinedMock) waitStartedTag(t *testing.T, tag string) {
 		default:
 			return false
 		}
-	}, "timed out waiting for combined tag "+tag)
+	}, "timed out waiting for tag "+tag)
 }
 
-func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
+func TestAsyncPoolModularBackToBackEditsAndEdgeCases(t *testing.T) {
 	t.Parallel()
-	// 1. Async combined pass goes Found -> Planned -> Approval, then back-to-back edits v1 -> v2 -> v3
+	// 1. Async modular flow goes Found -> Triaged -> Planned -> Approval, then back-to-back edits v1 -> v2 -> v3
 	// where v2 is cancelled mid-flight still pair PriorPlan and PriorTicket at v1.
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
@@ -2289,7 +2298,7 @@ func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
 	v1Body := e.src.tickets["KW-12"].Body
 	v1Snap := store.TicketSnapshot(e.src.tickets["KW-12"])
 
-	mock := newAsyncCombinedMock()
+	mock := newAsyncModularMock()
 	v2Gate := make(chan struct{})
 	defer closeOnce(v2Gate)
 	mock.releaseByTag["v2 body"] = v2Gate
@@ -2301,95 +2310,98 @@ func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
 	e.o.Pool = pool
 	e.o.Triager, e.o.Planner = mock, mock
 
-	e.tick(t) // submits v1 combined pass
-	waitUntil(t, func() bool { return wakes.Load() >= 1 && !pool.InFlight("KW-12") }, "v1 combined done")
-	e.tick(t) // drains v1 -> Planned -> Approval in same Tick
+	e.tick(t) // submits v1 triage
+	waitUntil(t, func() bool { return wakes.Load() >= 1 && !pool.InFlight("KW-12") }, "v1 triage done")
+	e.tick(t) // drains v1 triage -> Triaged, submits v1 plan
+	waitUntil(t, func() bool { return wakes.Load() >= 2 && !pool.InFlight("KW-12") }, "v1 plan done")
+	e.tick(t) // drains v1 plan -> Planned -> Approval
 	r1 := recordState(t, e.table, "KW-12")
-	if r1.State != store.Approval || r1.PriorPlan != "1. Plan for "+v1Body || r1.PriorTicket != v1Snap || len(r1.Runs) != 1 || r1.Runs[0].Stage != "plan" {
-		t.Fatalf("after v1 async combined = %+v", r1)
+	if r1.State != store.Approval || r1.PriorPlan != "1. Plan for "+v1Body || r1.PriorTicket != v1Snap || len(r1.Runs) != 2 || r1.Runs[0].Stage != "triage" || r1.Runs[1].Stage != "plan" {
+		t.Fatalf("after v1 async modular = %+v", r1)
 	}
 
-	// Edit #1 (v2) moves to Found and starts in-flight combined pass (blocked on v2Gate).
+	// Edit #1 (v2) moves to Found and starts in-flight triage (blocked on v2Gate).
 	tk := e.src.tickets["KW-12"]
 	tk.Body = "v2 body"
 	e.src.tickets["KW-12"] = tk
 	e.tick(t) // Approval -> Found
-	e.tick(t) // submits v2
+	e.tick(t) // submits v2 triage
 	mock.waitStartedTag(t, "v2 body")
 
 	// Edit #2 (v3) arrives while v2 is in flight -> cancels v2 and submits v3 paired with v1's PriorPlan/PriorTicket.
 	tk.Body = "v3 body"
 	e.src.tickets["KW-12"] = tk
 	e.src.postedAt = e.src.postedAt.Add(5 * time.Minute)
-	e.tick(t) // cancels v2, updates Ticket to v3, submits v3
-	waitUntil(t, func() bool { return wakes.Load() >= 2 && !pool.InFlight("KW-12") }, "v3 combined done")
-	e.tick(t) // drains v3 -> Planned -> Approval
+	e.tick(t) // cancels v2, updates Ticket to v3, submits v3 triage
+	waitUntil(t, func() bool { return wakes.Load() >= 3 && !pool.InFlight("KW-12") }, "v3 triage done")
+	e.tick(t) // drains v3 triage -> Triaged, submits v3 plan
+	waitUntil(t, func() bool { return wakes.Load() >= 4 && !pool.InFlight("KW-12") }, "v3 plan done")
+	e.tick(t) // drains v3 plan -> Planned -> Approval
 	r3 := recordState(t, e.table, "KW-12")
 	if r3.State != store.Approval || r3.Plan != "1. Plan for v3 body" || r3.PriorPlan != "1. Plan for v3 body" || r3.PriorTicket != store.TicketSnapshot(tk) {
-		t.Fatalf("after v3 async combined = %+v", r3)
+		t.Fatalf("after v3 async modular = %+v", r3)
 	}
 	mock.mu.Lock()
-	v3Saw := mock.seen[len(mock.seen)-1]
+	v3Saw := mock.seenPlan[len(mock.seenPlan)-1]
 	mock.mu.Unlock()
 	if v3Saw.PriorPlan != "1. Plan for "+v1Body || v3Saw.PriorTicket != v1Snap || v3Saw.Body != "v3 body" {
-		t.Fatalf("v3 saw PriorPlan=%q PriorTicket=%q Body=%q, want v1 pair", v3Saw.PriorPlan, v3Saw.PriorTicket, v3Saw.Body)
+		t.Fatalf("v3 plan saw PriorPlan=%q PriorTicket=%q Body=%q, want v1 pair", v3Saw.PriorPlan, v3Saw.PriorTicket, v3Saw.Body)
 	}
 
-	// 2. Async combined unworkable -> Declined with single "triage" run, and ErrBusy / failure / repo shift.
+	// 2. Async unworkable -> Declined with single "triage" run.
 	e2 := newEnv(t)
 	pool2 := NewModelPool(2)
 	defer pool2.Close()
 	var wakes2 atomic.Int32
 	pool2.SetWake(func() { wakes2.Add(1) })
-	decMock := newAsyncCombinedMock()
-	decMock.combFn = func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error) {
-		return CombinedTriagePlan{
-			Triage: Triage{Workable: false, Kind: "other", Risk: "high", Reason: "not in repo"},
-		}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
+	decMock := newAsyncModularMock()
+	decMock.triageFn = func(context.Context, planner.Input) (Triage, *StageRun, error) {
+		return Triage{Workable: false, Kind: "other", Risk: "high", Reason: "not in repo"},
+			&StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
 	}
 	e2.o.Pool = pool2
 	e2.o.Triager, e2.o.Planner = decMock, decMock
 	e2.tick(t)
-	waitUntil(t, func() bool { return wakes2.Load() >= 1 && !pool2.InFlight("KW-12") }, "combined decline done")
+	waitUntil(t, func() bool { return wakes2.Load() >= 1 && !pool2.InFlight("KW-12") }, "decline done")
 	e2.tick(t)
 	if r2 := recordState(t, e2.table, "KW-12"); r2.State != store.Declined || len(r2.Runs) != 1 || r2.Runs[0].Stage != "triage" || r2.Runs[0].Outcome != "declined" {
-		t.Fatalf("async combined declined = %+v", r2)
+		t.Fatalf("async declined = %+v", r2)
 	}
 
-	// 3. Sync combined lock.ErrBusy leaves Found unchanged with Failures=0 and !modelDown.
+	// 3. Sync triage lock.ErrBusy leaves Found unchanged with Failures=0 and !modelDown.
 	eBusy := newEnv(t)
-	busyMock := newAsyncCombinedMock()
-	busyMock.combFn = func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error) {
-		return CombinedTriagePlan{}, nil, lock.ErrBusy
+	busyMock := newAsyncModularMock()
+	busyMock.triageFn = func(context.Context, planner.Input) (Triage, *StageRun, error) {
+		return Triage{}, nil, lock.ErrBusy
 	}
 	eBusy.o.Triager, eBusy.o.Planner = busyMock, busyMock
 	eBusy.tick(t)
 	if rb := recordState(t, eBusy.table, "KW-12"); rb.State != store.Found || rb.Failures != 0 || eBusy.o.modelDown {
-		t.Fatalf("sync combined ErrBusy = %+v modelDown=%v", rb, eBusy.o.modelDown)
+		t.Fatalf("sync triage ErrBusy = %+v modelDown=%v", rb, eBusy.o.modelDown)
 	}
 
-	// 4. Async combined error records failed "triage" run and increments Failures; repo shift retains combined telemetry.
+	// 4. Async triage error records failed "triage" run and increments Failures.
 	eErr := newEnv(t)
 	poolErr := NewModelPool(2)
 	defer poolErr.Close()
 	var wakesErr atomic.Int32
 	poolErr.SetWake(func() { wakesErr.Add(1) })
-	errMock := newAsyncCombinedMock()
-	errMock.combFn = func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error) {
-		return CombinedTriagePlan{}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 75}}, errors.New("combined async fail")
+	errMock := newAsyncModularMock()
+	errMock.triageFn = func(context.Context, planner.Input) (Triage, *StageRun, error) {
+		return Triage{}, &StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 75}}, errors.New("triage async fail")
 	}
 	eErr.o.Pool = poolErr
 	eErr.o.Triager, eErr.o.Planner = errMock, errMock
 	eErr.tick(t)
-	waitUntil(t, func() bool { return wakesErr.Load() >= 1 && !poolErr.InFlight("KW-12") }, "combined error done")
+	waitUntil(t, func() bool { return wakesErr.Load() >= 1 && !poolErr.InFlight("KW-12") }, "triage error done")
 	if err := eErr.o.Tick(ctx); err == nil {
-		t.Fatal("expected async combined error")
+		t.Fatal("expected async triage error")
 	}
 	if re := recordState(t, eErr.table, "KW-12"); re.Failures != 1 || len(re.Runs) != 1 || re.Runs[0].Stage != "triage" || re.Runs[0].Outcome != "failed" {
-		t.Fatalf("async combined error = %+v", re)
+		t.Fatalf("async triage error = %+v", re)
 	}
 
-	// 5. Repo shift before drain discards combined outcome while keeping telemetry, and repo change in stepFoundAsync clears prior fields.
+	// 5. Repo shift before drain discards triage outcome while keeping telemetry, and repo change in stepFoundAsync clears prior fields.
 	eShift := newEnv(t)
 	rShift := store.Record{
 		ID:          "KW-12",
@@ -2405,16 +2417,14 @@ func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
 	resShift := modelResult{
 		id:          "KW-12",
 		kind:        store.Found,
-		combined:    true,
 		triagedRepo: "repoB",
 		triage:      Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
-		plan:        "1. Stale repoB plan",
-		triageRun:   &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 111}},
+		triageRun:   &StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 111}},
 	}
 	if err := eShift.o.applyFoundResult(&rShift, resShift, eShift.o.Now()); err != nil {
 		t.Fatalf("applyFoundResult(shift) = %v", err)
 	}
-	if rShift.State != store.Found || rShift.Plan != "" || len(rShift.Runs) != 1 || rShift.Runs[0].Stage != "plan" {
+	if rShift.State != store.Found || rShift.Plan != "" || len(rShift.Runs) != 1 || rShift.Runs[0].Stage != "triage" {
 		t.Fatalf("after repo shift applyFoundResult = %+v", rShift)
 	}
 	// stepFoundAsync with ticket repo change clears PriorPlan and PriorTicket.
@@ -2427,7 +2437,7 @@ func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
 		t.Fatalf("stepFoundAsync repo change kept prior fields: %+v", rs)
 	}
 
-	// 6. Completed combined result invalidated by sameTicketSnapshot when ticket edits before drain,
+	// 6. Completed triage result invalidated by sameTicketSnapshot when ticket edits before drain,
 	// and repo change during Triaged (requeueEditedTriaged) clears PriorPlan and PriorTicket.
 	eStale := newEnv(t)
 	eStale.o.NeedsApproval = nil
@@ -2435,25 +2445,27 @@ func TestAsyncPoolCombinedTriagePlanBackToBackEditsAndEdgeCases(t *testing.T) {
 	defer poolStale.Close()
 	var wakesStale atomic.Int32
 	poolStale.SetWake(func() { wakesStale.Add(1) })
-	staleMock := newAsyncCombinedMock()
+	staleMock := newAsyncModularMock()
 	eStale.o.Pool = poolStale
 	eStale.o.Triager, eStale.o.Planner = staleMock, staleMock
 
-	eStale.tick(t) // submits combined pass for original ticket
-	waitUntil(t, func() bool { return wakesStale.Load() >= 1 && !poolStale.InFlight("KW-12") }, "stale combined done")
+	eStale.tick(t) // submits triage for original ticket
+	waitUntil(t, func() bool { return wakesStale.Load() >= 1 && !poolStale.InFlight("KW-12") }, "stale triage done")
 
 	tkStale := eStale.src.tickets["KW-12"]
 	tkStale.Body = "edited before drain"
 	eStale.src.tickets["KW-12"] = tkStale
 
-	eStale.tick(t) // discards stale combined result via sameTicketSnapshot and re-submits edited ticket
+	eStale.tick(t) // discards stale triage result via sameTicketSnapshot and re-submits edited ticket
 	if rMid := recordState(t, eStale.table, "KW-12"); rMid.State != store.Found || rMid.Plan != "" {
-		t.Fatalf("after stale combined discard = %+v, want Found with empty Plan", rMid)
+		t.Fatalf("after stale triage discard = %+v, want Found with empty Plan", rMid)
 	}
-	waitUntil(t, func() bool { return wakesStale.Load() >= 2 && !poolStale.InFlight("KW-12") }, "fresh combined done")
-	eStale.tick(t) // drains fresh combined result -> Planned -> Queued
+	waitUntil(t, func() bool { return wakesStale.Load() >= 2 && !poolStale.InFlight("KW-12") }, "fresh triage done")
+	eStale.tick(t) // drains fresh triage -> Triaged, submits plan
+	waitUntil(t, func() bool { return wakesStale.Load() >= 3 && !poolStale.InFlight("KW-12") }, "fresh plan done")
+	eStale.tick(t) // drains fresh plan -> Planned -> Queued
 	if rFresh := recordState(t, eStale.table, "KW-12"); rFresh.State != store.Queued || rFresh.Task.Plan != "1. Plan for edited before drain" {
-		t.Fatalf("after fresh combined drain = %+v, want Queued with fresh plan", rFresh)
+		t.Fatalf("after fresh plan drain = %+v, want Queued with fresh plan", rFresh)
 	}
 
 	eTriRepo := newEnv(t)
@@ -2507,7 +2519,7 @@ func TestAsyncPoolPropagatesAndClonesPlanTargets(t *testing.T) {
 		t.Fatal("cloneRecord aliased TotalByModel or TotalByStage")
 	}
 
-	// Async combined pass propagates PlanBaseSHA and PlanTargets into Record and Task.
+	// Async modular flow propagates PlanBaseSHA and PlanTargets into Record and Task.
 	e := newEnv(t)
 	e.o.NeedsApproval = nil
 	pool := NewModelPool(2)
@@ -2516,13 +2528,9 @@ func TestAsyncPoolPropagatesAndClonesPlanTargets(t *testing.T) {
 	pool.SetWake(func() { wakes.Add(1) })
 	e.o.Pool = pool
 	bot := &targetPlanBot{
-		combFn: func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{
-				Triage:      Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
-				Plan:        "1. Edit a.go",
-				PlanBaseSHA: sha1,
-				Targets:     task.ClonePlanTargets(t1),
-			}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
+		triageFn: func(planner.Input) (Triage, *StageRun, error) {
+			return Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
+				&StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 50}}, nil
 		},
 		targetFn: func(planner.Input) (PlanResult, *StageRun, error) {
 			return PlanResult{
@@ -2534,12 +2542,14 @@ func TestAsyncPoolPropagatesAndClonesPlanTargets(t *testing.T) {
 	}
 	e.o.Triager, e.o.Planner = bot, bot
 
-	e.tick(t) // submits combined
-	waitUntil(t, func() bool { return wakes.Load() >= 1 && !pool.InFlight("KW-12") }, "combined done")
-	e.tick(t) // drains -> Planned -> Queued
+	e.tick(t) // submits triage
+	waitUntil(t, func() bool { return wakes.Load() >= 1 && !pool.InFlight("KW-12") }, "triage done")
+	e.tick(t) // drains triage -> Triaged, submits plan
+	waitUntil(t, func() bool { return wakes.Load() >= 2 && !pool.InFlight("KW-12") }, "plan done")
+	e.tick(t) // drains plan -> Planned -> Queued
 	r := recordState(t, e.table, "KW-12")
-	if r.State != store.Queued || r.PlanBaseSHA != sha1 || !task.EqualPlanTargets(r.PlanTargets, t1) || r.Task.PlanBaseSHA != sha1 || !task.EqualPlanTargets(r.Task.PlanTargets, t1) {
-		t.Fatalf("async combined targets = %+v", r)
+	if r.State != store.Queued || r.PlanBaseSHA != sha2 || !task.EqualPlanTargets(r.PlanTargets, t2) || r.Task.PlanBaseSHA != sha2 || !task.EqualPlanTargets(r.Task.PlanTargets, t2) {
+		t.Fatalf("async modular targets = %+v", r)
 	}
 
 	// Async SubmitPlan via StageTargetGriller propagates PlanBaseSHA and PlanTargets.

@@ -325,7 +325,7 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 	// 3. Same-repo edit with small change emits compact TICKET-DIFF and PRIOR-TARGETS, not PRIOR-TICKET.
 	editedRec := baseRec
 	editedRec.Body = "Line 1\nLine 2\nLine 3 revised\nLine 4\nLine 5\nLine 6"
-	editMsg := fencedMessage(editedRec, "triage and plan", "")
+	editMsg := fencedMessage(editedRec, "plan", "")
 	if !strings.Contains(editMsg, "<<<PRIOR-PLAN-") || !strings.Contains(editMsg, "<<<PRIOR-TARGETS-") || !strings.Contains(editMsg, "<<<TICKET-DIFF-") || !strings.Contains(editMsg, "-Line 3\n+Line 3 revised") {
 		t.Fatalf("edited message missing PRIOR-PLAN, PRIOR-TARGETS, or TICKET-DIFF:\n%s", editMsg)
 	}
@@ -432,18 +432,7 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 		t.Fatalf("diffMiddle(oversized) len=%d first=%+v mid=%+v", len(ops), ops[0], ops[600])
 	}
 
-	// 8. parseCombinedTriagePlan validation branches.
-	if _, err := parseCombinedTriagePlan("not json"); err == nil {
-		t.Fatal("parseCombinedTriagePlan accepted non-JSON")
-	}
-	if got, err := parseCombinedTriagePlan(`{"workable":false,"kind":"other","risk":"high","reason":"no","plan":"drop","questions":["q"]}`); err != nil || got.Triage.Workable || got.Plan != "" || len(got.Questions) != 0 {
-		t.Fatalf("parseCombinedTriagePlan(unworkable) = %+v, %v", got, err)
-	}
-	if _, err := parseCombinedTriagePlan(`{"workable":true,"kind":"docs","risk":"low","reason":"ok","plan":""}`); err == nil {
-		t.Fatal("parseCombinedTriagePlan accepted workable with empty plan")
-	}
-
-	// 9. formatTrackedFiles, credential omission, escaping, truncation, and REPO-FILES fence stripping.
+	// 8. formatTrackedFiles, credential omission, escaping, truncation, and REPO-FILES fence stripping.
 	if got := formatTrackedFiles(nil, maxRepoFileTreeEntries, maxRepoFileTreeBytes); got != "" {
 		t.Fatalf("formatTrackedFiles(nil) = %q, want empty", got)
 	}

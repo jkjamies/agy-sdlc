@@ -865,60 +865,6 @@ func TestOrchestratorUnifiedHydrationSyncAndAsync(t *testing.T) {
 					t.Fatalf("async=false plan runs = %+v, want [hydrate, triage, hydrate, plan]", r.Runs)
 				}
 			}
-
-			// Combined TriageAndPlan with CheckoutHydrator (sync and async).
-			eComb := newEnv(t)
-			var combDup atomic.Int32
-			eComb.o.Hydrate = func(_ context.Context, _ store.Record, _ planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error) {
-				combDup.Add(1)
-				return nil, nil, "", nil
-			}
-			chComb := &checkoutHydrateMock{
-				combine: true,
-				combinedStageFn: func(_ context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-					if in.HydrateScope != planner.HydrateScopeTriagePlan || in.Context != nil {
-						t.Errorf("async=%v combined HydrateScope=%q Context=%+v", async, in.HydrateScope, in.Context)
-					}
-					return CombinedTriagePlan{
-							Triage: Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
-							Plan:   "1. Fix bug",
-						}, &StageRun{
-							Model:      task.Model{ID: task.DefaultPlanModel},
-							Rounds:     1,
-							FinishedAt: now,
-							HydrateRun: &StageRun{
-								Model:      task.Model{ID: task.DefaultHydratorModel},
-								Rounds:     1,
-								Usage:      task.Usage{Input: 25, Output: 8},
-								FinishedAt: now,
-							},
-							HydrateOutcome: "hydrated",
-						}, nil
-				},
-			}
-			eComb.o.Triager = chComb
-			eComb.o.Planner = chComb
-			var rc store.Record
-			if async {
-				pool := NewModelPool(1)
-				defer pool.Close()
-				var wakes atomic.Int32
-				pool.SetWake(func() { wakes.Add(1) })
-				eComb.o.Pool = pool
-				eComb.tick(t)
-				waitUntil(t, func() bool { return wakes.Load() >= 1 }, "async checkout combined")
-				eComb.tick(t)
-				rc = eComb.want(t, store.Queued)
-			} else {
-				eComb.tick(t)
-				rc = eComb.want(t, store.Planned)
-			}
-			if combDup.Load() != 0 {
-				t.Fatalf("async=%v combined Hydrate called %d times, want 0", async, combDup.Load())
-			}
-			if len(rc.Runs) != 2 || rc.Runs[0].Stage != store.StageHydrate || rc.Runs[1].Stage != store.StagePlan {
-				t.Fatalf("async=%v combined runs = %+v, want [hydrate, plan]", async, rc.Runs)
-			}
 		}
 
 		// extractHydrateRun returns nil primary StageRun when only HydrateRun is populated.
@@ -931,15 +877,11 @@ func TestOrchestratorUnifiedHydrationSyncAndAsync(t *testing.T) {
 }
 
 type checkoutHydrateMock struct {
-	combine         bool
-	triageStageFn   func(context.Context, planner.Input) (Triage, *StageRun, error)
-	combinedStageFn func(context.Context, planner.Input) (CombinedTriagePlan, *StageRun, error)
-	planStageFn     func(context.Context, planner.Input) (string, *StageRun, error)
+	triageStageFn func(context.Context, planner.Input) (Triage, *StageRun, error)
+	planStageFn   func(context.Context, planner.Input) (string, *StageRun, error)
 }
 
 func (m *checkoutHydrateMock) HandlesHydration() bool { return true }
-
-func (m *checkoutHydrateMock) CanCombine(p any) bool { return m.combine && p == m }
 
 func (m *checkoutHydrateMock) Triage(ctx context.Context, in planner.Input) (Triage, error) {
 	tr, _, err := m.triageStageFn(ctx, in)
@@ -948,15 +890,6 @@ func (m *checkoutHydrateMock) Triage(ctx context.Context, in planner.Input) (Tri
 
 func (m *checkoutHydrateMock) TriageStage(ctx context.Context, in planner.Input) (Triage, *StageRun, error) {
 	return m.triageStageFn(ctx, in)
-}
-
-func (m *checkoutHydrateMock) TriageAndPlan(ctx context.Context, in planner.Input) (CombinedTriagePlan, error) {
-	c, _, err := m.combinedStageFn(ctx, in)
-	return c, err
-}
-
-func (m *checkoutHydrateMock) TriageAndPlanStage(ctx context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-	return m.combinedStageFn(ctx, in)
 }
 
 func (m *checkoutHydrateMock) Plan(ctx context.Context, in planner.Input) (string, error) {

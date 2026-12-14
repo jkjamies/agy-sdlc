@@ -1266,10 +1266,9 @@ func TestPlanDisplayStageAndListDisplayState(t *testing.T) {
 	}{
 		{"found hydrate", store.Found, store.StageHydrate, task.StageHydrating},
 		{"found hydrating", store.Found, " Hydrating ", task.StageHydrating},
-		{"found plan", store.Found, store.StagePlan, task.StagePlanning},
-		{"found planning", store.Found, task.StagePlanning, task.StagePlanning},
 		{"found default triage", store.Found, "triage", task.StageTriaging},
 		{"triaged hydrate", store.Triaged, store.StageHydrate, task.StageHydrating},
+		{"triaged plan", store.Triaged, store.StagePlan, task.StagePlanning},
 		{"triaged default plan", store.Triaged, "", task.StagePlanning},
 	}
 	for _, tc := range cases {

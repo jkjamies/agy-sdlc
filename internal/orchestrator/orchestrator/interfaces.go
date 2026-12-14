@@ -105,24 +105,6 @@ type StageTargetGriller interface {
 	TargetPlanStage(ctx context.Context, in planner.Input) (PlanResult, *StageRun, error)
 }
 
-// CombinedTriagePlan holds the decision and draft plan from a single-pass
-// triage and planning turn.
-type CombinedTriagePlan = planner.CombinedTriagePlan
-
-// CombinedTriager runs triage and planning in a single repository pass when
-// paired with a compatible Planner.
-type CombinedTriager interface {
-	CanCombine(other any) bool
-	TriageAndPlan(ctx context.Context, in planner.Input) (CombinedTriagePlan, error)
-}
-
-// StageCombinedTriager returns pre-worker telemetry alongside a single-pass
-// triage and planning result.
-type StageCombinedTriager interface {
-	CanCombine(other any) bool
-	TriageAndPlanStage(ctx context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error)
-}
-
 // CheckoutHydrator reports whether a Triager or Planner runs unified
 // post-route hydration (native Layer 1 + opt-in Layer 2 MCP) itself on its
 // shared read-only repository checkout.
@@ -131,24 +113,22 @@ type CheckoutHydrator interface {
 }
 
 var (
-	_ Triager              = planner.Agents{}
-	_ StageTriager         = planner.Agents{}
-	_ Router               = planner.Agents{}
-	_ StageRouter          = planner.Agents{}
-	_ Planner              = planner.Agents{}
-	_ StagePlanner         = planner.Agents{}
-	_ Triager              = (*planner.Agy)(nil)
-	_ StageTriager         = (*planner.Agy)(nil)
-	_ CombinedTriager      = (*planner.Agy)(nil)
-	_ StageCombinedTriager = (*planner.Agy)(nil)
-	_ Router               = (*planner.Agy)(nil)
-	_ StageRouter          = (*planner.Agy)(nil)
-	_ Planner              = (*planner.Agy)(nil)
-	_ StagePlanner         = (*planner.Agy)(nil)
-	_ Griller              = (*planner.Agy)(nil)
-	_ StageGriller         = (*planner.Agy)(nil)
-	_ StageTargetGriller   = (*planner.Agy)(nil)
-	_ CheckoutHydrator     = (*planner.Agy)(nil)
+	_ Triager            = planner.Agents{}
+	_ StageTriager       = planner.Agents{}
+	_ Router             = planner.Agents{}
+	_ StageRouter        = planner.Agents{}
+	_ Planner            = planner.Agents{}
+	_ StagePlanner       = planner.Agents{}
+	_ Triager            = (*planner.Agy)(nil)
+	_ StageTriager       = (*planner.Agy)(nil)
+	_ Router             = (*planner.Agy)(nil)
+	_ StageRouter        = (*planner.Agy)(nil)
+	_ Planner            = (*planner.Agy)(nil)
+	_ StagePlanner       = (*planner.Agy)(nil)
+	_ Griller            = (*planner.Agy)(nil)
+	_ StageGriller       = (*planner.Agy)(nil)
+	_ StageTargetGriller = (*planner.Agy)(nil)
+	_ CheckoutHydrator   = (*planner.Agy)(nil)
 )
 
 // TeamsPoster posts a record's root thread card and its state changes to a

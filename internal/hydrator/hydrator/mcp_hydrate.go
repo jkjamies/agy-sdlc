@@ -34,10 +34,9 @@ type MCPScope string
 
 // Supported MCPScope values for workflow stages.
 const (
-	MCPScopeDefault    MCPScope = ""
-	MCPScopeTriage     MCPScope = "triage"
-	MCPScopePlan       MCPScope = "plan"
-	MCPScopeTriagePlan MCPScope = "triage_plan"
+	MCPScopeDefault MCPScope = ""
+	MCPScopeTriage  MCPScope = "triage"
+	MCPScopePlan    MCPScope = "plan"
 )
 
 // MCPHydrateOptions supplies optional shared-checkout, repo-file, staged-context,

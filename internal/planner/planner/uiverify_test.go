@@ -99,16 +99,14 @@ func TestAgyPlannerVerificationPlanRequiredWhenEnabled(t *testing.T) {
 		t.Fatal("expected error when verification_plan missing on ui_verify repo")
 	}
 
-	// Combined triage+plan parses verification_plan when workable and ignores it when unworkable.
-	combReply := `{"workable":true,"kind":"bugfix","risk":"medium","reason":"clear","plan":"Fix it.","questions":[],"verification_plan":{"summary":"Verify fix.","scenarios":[{"id":"V1","title":"Repro fixed","kind":"bug_repro","steps":["Tap save"],"expected":["Saved"]}]}}`
-	comb, _, err := newPlanner(combReply, true).TriageAndPlanStage(context.Background(), in)
-	if err != nil || comb.VerificationPlan == nil || comb.VerificationPlan.Scenarios[0].Kind != uiverify.ScenarioBugRepro {
-		t.Fatalf("TriageAndPlanStage = %+v, %v", comb, err)
+	// TriageStage uses triage schema and does not require verification_plan even when ui_verify is enabled.
+	triageReply := `{"workable":true,"kind":"bugfix","risk":"medium","reason":"clear"}`
+	tr, _, err := newPlanner(triageReply, true).TriageStage(context.Background(), in)
+	if err != nil || !tr.Workable || tr.Kind != "bugfix" {
+		t.Fatalf("TriageStage = %+v, %v", tr, err)
 	}
-	unworkable := `{"workable":false,"kind":"other","risk":"low","reason":"ops","plan":"","questions":[]}`
-	combUnwork, _, err := newPlanner(unworkable, true).TriageAndPlanStage(context.Background(), in)
-	if err != nil || combUnwork.Triage.Workable || combUnwork.VerificationPlan != nil {
-		t.Fatalf("unworkable TriageAndPlanStage = %+v, %v", combUnwork, err)
+	if strings.Contains(sawSchema, `"verification_plan"`) {
+		t.Fatal("did not expect verification_plan in triage schema")
 	}
 
 	// Disabled repo keeps legacy schema and nil VerificationPlan.
@@ -118,5 +116,13 @@ func TestAgyPlannerVerificationPlanRequiredWhenEnabled(t *testing.T) {
 	}
 	if strings.Contains(sawSchema, `"verification_plan"`) {
 		t.Fatal("did not expect verification_plan in schema when ui_verify is off")
+	}
+
+	// Malformed JSON and invalid verification_plan payload fail parseVerificationPlan.
+	if _, err := parseVerificationPlan("not json", true); err == nil {
+		t.Fatal("parseVerificationPlan accepted malformed JSON")
+	}
+	if _, err := parseVerificationPlan(`{"verification_plan":{"summary":"","scenarios":[]}}`, true); err == nil {
+		t.Fatal("parseVerificationPlan accepted invalid verification_plan")
 	}
 }

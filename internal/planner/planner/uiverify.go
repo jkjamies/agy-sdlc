@@ -70,49 +70,11 @@ const planVerifyJSONSchema = `{
 }
 `
 
-const triagePlanVerifyJSONSchema = `{
-  "type": "object",
-  "required": ["workable", "kind", "risk", "reason", "plan", "questions"],
-  "properties": {
-    "workable": { "type": "boolean" },
-    "kind": { "type": "string", "enum": ["bugfix", "feature", "docs", "test", "deps", "refactor", "other"] },
-    "risk": { "type": "string", "enum": ["low", "medium", "high"] },
-    "reason": { "type": "string" },
-    "plan": { "type": "string" },
-    "questions": {
-      "type": "array",
-      "items": { "type": "string" }
-    },
-    "targets": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["path"],
-        "properties": {
-          "path": { "type": "string" },
-          "symbols": { "type": "array", "items": { "type": "string" } },
-          "why": { "type": "string" },
-          "new_file": { "type": "boolean" }
-        }
-      }
-    },
-    ` + verificationPlanSchemaProperty + `
-  }
-}
-`
-
 func planSchemaForConfig(cfg repoconfig.Config) string {
 	if cfg.UIVerify.Enabled() {
 		return planVerifyJSONSchema
 	}
 	return planJSONSchema
-}
-
-func triagePlanSchemaForConfig(cfg repoconfig.Config) string {
-	if cfg.UIVerify.Enabled() {
-		return triagePlanVerifyJSONSchema
-	}
-	return triagePlanJSONSchema
 }
 
 func verificationInstructionSection(cfg repoconfig.Config) string {

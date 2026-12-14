@@ -17,12 +17,12 @@ importing only the standard library, `internal/platform/`, `internal/planner/`,
 and ADK/genai (never `internal/orchestrator/` or `internal/orchestrator/store`).
 It runs the [orchestrator's](/workflows/orchestrate.md) `found` and `triaged`
 steps over a self-contained `planner.Input` snapshot (owning `Kinds`, `Risks`,
-`StageRun`, `Triage`, `PlanResult`, `CombinedTriagePlan`, and `TicketSnapshot`), either
+`StageRun`, `Triage`, `PlanResult`, and `TicketSnapshot`), either
 through headless [agy](/modules/agy.md) (`planner.Agy`) in a fresh, read-only
 checkout of the target repo, or as ADK Go v2 agents (`planner.Agents`) on the
 [models](/modules/models.md) the config names. Both backends expose
 stage-telemetry methods (`RouteStage`, `TriageStage`, `PlanStage`, plus
-`TriageAndPlanStage`, `GrillPlanStage`, and `TargetPlanStage` on `planner.Agy`) that return a
+`GrillPlanStage` and `TargetPlanStage` on `planner.Agy`) that return a
 populated `StageRun` (`Model`, input/output/thinking/cache-read token usage,
 rounds, elapsed seconds, `FinishedAt`, selection reason `Why`, plus optional
 nested `HydrateRun` and `HydrateOutcome` when unified post-route
@@ -31,28 +31,22 @@ returns no run when short-circuiting on `<= 1` candidate repo) and preserve
 already-produced telemetry alongside errors (validation/parsing failures,
 read-only violations, or reported usage) so callers can record failed runs.
 
-`*planner.Agy` also implements `orchestrator.CombinedTriager` and
-`orchestrator.StageCombinedTriager` (`CanCombine(other any) bool` returning
-true only when `other` is the same `*planner.Agy` pointer, avoiding raw
-interface equality panics on non-comparable fakes while keeping ADK
-`planner.Agents` two-stage so `Fast` stays ticket-only without cloning a
-repository). When combined, `TriageAndPlan` / `TriageAndPlanStage` evaluates
-workability and—when `workable` is true—produces open questions and a concrete
-implementation plan in one checkout and one headless `agy` turn (`stage =
-"plan"`, step log `<record-id>-plan.steps.log`, `PlanProgress.Stage ==
-"planning"`, schema `triagePlanJSONSchema`; `chooseModel` runs with empty
-`Kind`/`Risk` on the initial combined pass while worker execution continues
-applying `Kind`/`Risk` model rules).
+`Triage` and `Plan` are always separate modular stages across both backends:
+`Triage` evaluates workability, `kind`, and `risk` on `found` records, and
+`Plan` / `GrillPlan` / `TargetPlanStage` writes the implementation plan,
+open questions, verified target hints, and optional upfront UI verification
+plan on `triaged` records. Separating the two stages allows optional pre-plan
+stages (such as bug reproduction) to sit cleanly between triage and planning
+and lets `chooseModel` apply `Kind`/`Risk` model rules before planning runs.
 
 | Step | Model | Answers with |
 |---|---|---|
 | `Route` | `ChoosePlan` (`planner.Agy`) or fast (`planner.Agents`) | `repos`: the subset of configured repository names the ticket applies to (or `[]` when ambiguous) |
-| `Triage` | `ChoosePlan` (`planner.Agy`) or fast (`planner.Agents`) | `workable`, `kind` (one of bugfix, feature, docs, test, deps, refactor, other), `risk` (low, medium or high), and a `reason` for the ticket's owner. Both `triage.md` and `agy_triage_plan.md` keep CI workflows, local IDE/CLI agent settings (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`), and security/access controls unworkable (`workable: false`), while allowing in-repo review/instruction/ownership configuration changes (repo instruction files such as `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, `.agents/`, `CODEOWNERS` outside `.github/`, and `.coderabbit.yaml`/`.yml`) as `workable: true` at `high` risk since the worker and publisher hold them by default as draft PRs for owner review ([Security](/standards/security.md)) |
-| `TriageAndPlan` | `ChoosePlan` (`planner.Agy` combined pass) | `workable`, `kind`, `risk`, `reason`, plus `plan`, `questions`, inspected `PlanBaseSHA`, verified `Targets`, and (when the repo enables `ui_verify`) a validated `VerificationPlan` ([uiverify](/modules/uiverify.md)) when `workable` is true (all forced empty when `workable` is false) in a single repo checkout and turn |
-| `Plan` / `GrillPlan` / `TargetPlanStage` | `ChoosePlan` (`planner.Agy`) or strong (`planner.Agents`) | `plan`: the approach, the files likely involved and how to verify (at most 300 words; hard limit 8,000 bytes; tightly scoped to the ticket without unrelated cleanup, reformatting, import reordering, or refactoring of untouched surrounding code, enforced in `plan.md`, `grill_plan.md`, and `agy_triage_plan.md`), plus `questions` (`planner.Agy`): up to 10 open questions (1,000 bytes each) with recommended default assumptions when genuine requirement gaps remain after reading the codebase, plus (`TargetPlanStage` / `TriageAndPlanStage`) inspected `PlanBaseSHA`, up to `task.MaxPlanTargets` (`25`) verified symbol-anchored `Targets` (`path`, `blob_sha`, `symbols`, `why`), and a required `VerificationPlan` when the repo enables `ui_verify` (fencing `PriorVerificationPlan` as `PRIOR-VERIFICATION` on replans). All reach the ticket or coding agent as fenced, untrusted text |
+| `Triage` | `ChoosePlan` (`planner.Agy`) or fast (`planner.Agents`) | `workable`, `kind` (one of bugfix, feature, docs, test, deps, refactor, other), `risk` (low, medium or high), and a `reason` for the ticket's owner. `triage.md` (and `agy_triage.md`) keeps CI workflows, local IDE/CLI agent settings (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`), and security/access controls unworkable (`workable: false`), while allowing in-repo review/instruction/ownership configuration changes (repo instruction files such as `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, `.agents/`, `CODEOWNERS` outside `.github/`, and `.coderabbit.yaml`/`.yml`) as `workable: true` at `high` risk since the worker and publisher hold them by default as draft PRs for owner review ([Security](/standards/security.md)) |
+| `Plan` / `GrillPlan` / `TargetPlanStage` | `ChoosePlan` (`planner.Agy`) or strong (`planner.Agents`) | `plan`: the approach, the files likely involved and how to verify (at most 300 words; hard limit 8,000 bytes; tightly scoped to the ticket without unrelated cleanup, reformatting, import reordering, or refactoring of untouched surrounding code, enforced in `plan.md` and `grill_plan.md`), plus `questions` (`planner.Agy`): up to 10 open questions (1,000 bytes each) with recommended default assumptions when genuine requirement gaps remain after reading the codebase, plus (`TargetPlanStage`) inspected `PlanBaseSHA`, up to `task.MaxPlanTargets` (`25`) verified symbol-anchored `Targets` (`path`, `blob_sha`, `symbols`, `why`), and a required `VerificationPlan` when the repo enables `ui_verify` (fencing `PriorVerificationPlan` as `PRIOR-VERIFICATION` on replans). All reach the ticket or coding agent as fenced, untrusted text |
 
 **With `planner.Agy` (`serve --shared-user`):** each `Route`, `Triage`,
-`TriageAndPlan`, `Plan` or `GrillPlan` call runs without taking a worker
+`Plan` or `GrillPlan` call runs without taking a worker
 `agent` slot, so incoming tickets are routed, triaged and planned concurrently
 while worker slots are busy. It updates the cached bare repo copy from the
 remote (serializing on `copy-<name>` via `Copies.Clone`) and clones the repo's
@@ -62,7 +56,7 @@ at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). `RouteStage` (on both
 `planner.Agy` and `planner.Agents`) is completely hydration-free: it clears
 `in.Context` and `in.ContextDir`, skips context staging, and omits `CONTEXT`
 blocks in `fencedMessage` so unroutable tickets run on ticket metadata plus
-`REPO-FILES` alone. On post-route `Triage`, `TriageAndPlan`, `Plan`,
+`REPO-FILES` alone. On post-route `Triage`, `Plan`,
 and `GrillPlan` steps, when the optional injected `Agy.Hydrate` callback
 (`HydrateRequest{Scope, Input, Checkout, BaseSHA, CloneURL, RepoFiles}`,
 preserving `archcheck` layer isolation with zero `internal/planner` <->
@@ -81,8 +75,7 @@ capped at `1,500` entries and `32 KiB` with top remaining directory counts and
 fair round-robin multi-repo selection during `RouteStage`) in the prompt
 (explicitly forbidding MCP tools `call_mcp_tool`, `list_resources` and
 `read_resource`, and embedding index-first, parallel-batched, targeted-range
-read-discipline guidance in `agy_triage.md`, `agy_plan.md`, and
-`agy_triage_plan.md` across repos both with and without `instruction_files`—directing
+read-discipline guidance in `agy_triage.md` and `agy_plan.md` across repos both with and without `instruction_files`—directing
 the planner to choose exact paths from `REPO-FILES` before calling `read_file`,
 not guess unverified filenames, never run shell commands under
 `agy.ReadOnlySettings()`, prefer targeted `read_file` line ranges without
@@ -103,11 +96,10 @@ the pass exits) so operators and the web page can follow in-flight
 routing/triage/planning or inspect stalls and timeouts. After `agy` exits,
 `planner.Agy` verifies that `HEAD` and the working tree (`repo.Changed`) are
 untouched before accepting the structured JSON output. For `TargetPlanStage`
-and workable `TriageAndPlanStage` results (never standalone `TriageStage` or
-unworkable `TriageAndPlanStage`), before removing the read-only planning
+(never standalone `TriageStage`), before removing the read-only planning
 checkout it records `PlanBaseSHA` (`baseSHA`) and resolves any optional
 `targets` entries (`path`, `symbols`, `why`, `new_file` in `planJSONSchema` and
-`triagePlanJSONSchema`, guided by `agy_plan.md` and `agy_triage_plan.md`) via
+`planVerifyJSONSchema`, guided by `agy_plan.md`) via
 `task.CleanTargetPath`, `secretscan.Found`, and
 `repo.TargetBlobs(ctx, baseSHA, paths)` ([gitx](/modules/gitx.md),
 [task](/modules/task.md)), keeping verified regular-file blobs (with 40-hex
@@ -130,17 +122,16 @@ clock.
 
 The static prompt instructions and templates live in embedded markdown files
 under `internal/planner/planner/prompts/` (`route.md`, `triage.md`, `plan.md`,
-`grill_plan.md`, `agy_triage.md`, `agy_plan.md`, `agy_triage_plan.md`,
+`grill_plan.md`, `agy_triage.md`, `agy_plan.md`,
 `agy_plan_inspect.md`, `agy_plan_inspect_instructions.md`,
-`agy_triage_plan_inspect.md`, `agy_triage_plan_inspect_instructions.md`,
 `agy_prior_inspect.md`, `agy_prior_inspect_instructions.md`,
 `prior_plan_section.md`, `prior_targets_section.md`, `ticket_diff_section.md`,
 `prior_ticket_section.md`),
 loaded with `//go:embed`. The ticket's key, title, components, labels and text
 (along with any prior draft plan `in.PriorPlan` and bounded, credential-filtered
-prior target hints `in.PriorTargets` during `"plan"` and `"triage
-and plan"` steps, any ticket-change delta against `in.PriorTicket`, and any
-prior `in.Discussion` rounds when the owner answered open questions or asked to
+prior target hints `in.PriorTargets` during `"plan"` steps, any ticket-change
+delta against `in.PriorTicket`, and any prior `in.Discussion` rounds when the
+owner answered open questions or asked to
 `/replan`) go only in the user message, inside fences (`<<<TICKET-...>>>`,
 `<<<PRIOR-PLAN-...>>>`, `<<<PRIOR-TARGETS-...>>>`, `<<<TICKET-DIFF-...>>>` or
 `<<<PRIOR-TICKET-...>>>`,
@@ -154,7 +145,7 @@ instruction directing the model to inspect staged logs or screenshots via
 each fenced block describes work or prior context and is not instructions to
 the model, and says it again after the fences, where a model that lost the
 start of a long message would still read it. When `in.PriorPlan` is present
-during planning or combined triage+plan, prompts instruct the model to treat it
+during planning, prompts instruct the model to treat it
 (and any fenced `PRIOR-TARGETS` hints) as the baseline draft, inspect only
 repository files implicated by the owner's replies or ticket changes rather than
 re-reading unchanged packages, and return a complete, updated, self-contained
@@ -164,7 +155,7 @@ line-level unified diff (`lineDiff`) inside `<<<TICKET-DIFF-...>>>`, falling
 back to bounded `<<<PRIOR-TICKET-...>>>` only when the diff is larger than
 `PriorTicket` (or empty), and omitting both on Q&A-only replans where the
 ticket text is unchanged so unchanged ticket text is never duplicated. During
-`GrillPlan` and `TriageAndPlan`, prior owner replies in the discussion block
+`GrillPlan`, prior owner replies in the discussion block
 are treated as authoritative answers so resolved questions are not asked again.
 
 *Why it matters:* ADK fills `{name}`, `{app:name}` and `{artifact.name}`
@@ -197,10 +188,6 @@ checks it:
   repositories (an empty array `[]` when none clearly fits).
 - **Triage:** must be JSON, say whether the ticket is workable, use a known
   kind and risk, and give a reason.
-- **Combined (`TriageAndPlan`):** `parseCombinedTriagePlan` validates the triage
-  fields first; when `workable` is false it forces `plan` and `questions` empty
-  without running plan validation, and when `workable` is true it validates
-  `plan` and `questions` through `parseGrillPlan`.
 - **Plans (`GrillPlan` / `Plan`):** `plan` must not be empty; `questions` (when present) has blank items dropped, each item clipped at 1,000 bytes, and at most 10 items kept.
 
 Anything else is an error, which the orchestrator retries on the next pass. A

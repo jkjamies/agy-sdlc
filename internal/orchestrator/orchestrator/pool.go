@@ -62,7 +62,6 @@ type modelResult struct {
 	routed           []string
 	routeRun         *StageRun
 	triagedRepo      string
-	combined         bool
 	triage           Triage
 	triageRun        *StageRun
 	plan             string
@@ -81,7 +80,6 @@ type foundJobReq struct {
 	candidates []repoconfig.Config
 	claimed    map[string]bool
 	triager    Triager
-	combined   bool
 	hydrate    hydrateFunc
 	loadCtx    func(string) (*ctxbundle.Bundle, error)
 }
@@ -299,11 +297,7 @@ func executeFoundJob(ctx context.Context, gen uint64, req foundJobReq) modelResu
 		return res
 	}
 	res.triagedRepo = req.rec.Ticket.Repo
-	scope := planner.HydrateScopeTriage
-	if req.combined {
-		scope = planner.HydrateScopeTriagePlan
-	}
-	in, ok := prepareAsyncStageInput(ctx, req.rec, req.triager, scope, req.hydrate, req.loadCtx, &res)
+	in, ok := prepareAsyncStageInput(ctx, req.rec, req.triager, planner.HydrateScopeTriage, req.hydrate, req.loadCtx, &res)
 	if !ok {
 		return res
 	}
@@ -363,24 +357,6 @@ func recordAsyncHydrateRun(res *modelResult, hRun *StageRun, hOut string, err er
 }
 
 func executeFoundTriage(ctx context.Context, req foundJobReq, in planner.Input, res *modelResult) {
-	if req.combined {
-		res.combined = true
-		comb, rawRun, err := callCombinedInput(ctx, req.triager, in)
-		combRun, hRun, hOut := extractHydrateRun(rawRun)
-		res.triageRun = combRun
-		recordAsyncHydrateRun(res, hRun, hOut, err)
-		if err != nil {
-			res.err = err
-			return
-		}
-		res.triage = comb.Triage
-		res.plan = comb.Plan
-		res.quest = slices.Clone(comb.Questions)
-		res.planBaseSHA = comb.PlanBaseSHA
-		res.planTargets = task.ClonePlanTargets(comb.Targets)
-		res.verificationPlan = comb.VerificationPlan.Clone()
-		return
-	}
 	tr, rawRun, err := callTriageInput(ctx, req.triager, in)
 	triageRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.triageRun = triageRun

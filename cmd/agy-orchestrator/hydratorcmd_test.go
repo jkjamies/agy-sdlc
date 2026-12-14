@@ -683,7 +683,7 @@ func TestLiveUnifiedHydratorWiring(t *testing.T) {
 		sandbox:     true,
 	}).checkoutFunc()
 	got3, sr3, outcome3, err := fnCheckout(context.Background(), planner.HydrateRequest{
-		Scope: planner.HydrateScopeTriagePlan,
+		Scope: planner.HydrateScopeTriage,
 		Input: planner.Input{
 			ID:         "KW-62",
 			Source:     "jira",
