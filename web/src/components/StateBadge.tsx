@@ -20,6 +20,7 @@ function toneClass(cls: string): string {
     case "ok":
       return "pill-done";
     case "running":
+    case "reproducing":
     case "fixing":
     case "queued":
     case "found":

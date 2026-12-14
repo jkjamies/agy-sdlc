@@ -42,6 +42,25 @@ export interface HydratorLayout {
   returnArrow: string;
 }
 
+export interface VerifierLayout {
+  dockModuleId: string;
+  state: RolledStatus;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  reproCallPath: string;
+  reproCallArrow: string;
+  reproReturnPath: string;
+  reproReturnArrow: string;
+  verifyCallX: number;
+  verifyReturnX: number;
+  verifyCallPath: string;
+  verifyCallArrow: string;
+  verifyReturnPath: string;
+  verifyReturnArrow: string;
+}
+
 export interface CycleArcLayout {
   cycle: ApiWorkflowCycle;
   track: "top" | "bottom";
@@ -61,6 +80,7 @@ export interface WorkflowLayout {
   stages: StageSlot[];
   modules: ModuleBox[];
   hydrator: HydratorLayout;
+  verifier?: VerifierLayout;
   topCycles: CycleArcLayout[];
   bottomCycles: CycleArcLayout[];
   topHeight: number;
@@ -348,35 +368,110 @@ function bottomArcY(lane: number): number {
   return round1(BOTTOM_ARC_BASE_Y + lane * BOTTOM_ARC_LANE_STEP);
 }
 
-function detourXAroundHydrator(
-  x: number,
+function computeVerifierLayout(
+  wf: ApiWorkflow,
+  slots: StageSlot[],
+  indexById: Map<string, number>,
+  modules: ModuleBox[],
   hydrator: HydratorLayout,
+  colWidth: number,
+  viewBoxWidth: number,
+): VerifierLayout | undefined {
+  if (!wf.verifier) return undefined;
+  const dockId = wf.verifier.dockModuleId || "validator";
+  const dockMod = modules.find((m) => m.id === dockId);
+  const desiredWidth = Math.min(viewBoxWidth - 16, Math.max(220, colWidth * 2.5 - 8));
+  const minX = round1(hydrator.x + hydrator.width + 16);
+  const rawX = dockMod ? dockMod.x : round1(viewBoxWidth - desiredWidth - 8);
+  const x = round1(Math.max(minX, Math.min(rawX, viewBoxWidth - desiredWidth - 8)));
+  const width = round1(Math.min(desiredWidth, Math.max(160, viewBoxWidth - x - 8)));
+  const y = 34;
+  const height = 84;
+
+  // Repro connects between Triage and Plan (clear of hydrator center arrows) across top bus y=14/22 into Repro card.
+  const triageIdx = indexById.get("triage");
+  const planIdx = indexById.get("plan");
+  const reproSourceX =
+    triageIdx !== undefined && planIdx !== undefined
+      ? round1((slots[triageIdx].x + slots[planIdx].x) / 2)
+      : round1(hydrator.x + hydrator.width - 14);
+  const reproCallStartX = round1(Math.max(hydrator.returnX + 18, reproSourceX - 6));
+  const reproRetEndX = round1(Math.max(reproCallStartX + 12, reproSourceX + 6));
+  const reproTargetX = round1(x + width * 0.25);
+  const reproCallTargetX = round1(reproTargetX - 8);
+  const reproRetStartX = round1(reproTargetX + 8);
+  const callBusY = 12;
+  const retBusY = 22;
+
+  const reproCallPath = `M ${reproCallStartX} 0 L ${reproCallStartX} ${callBusY} L ${reproCallTargetX} ${callBusY} L ${reproCallTargetX} ${y - 6}`;
+  const reproCallArrow = `M ${round1(reproCallTargetX - 4)} ${y - 8} L ${reproCallTargetX} ${y - 1} L ${round1(reproCallTargetX + 4)} ${y - 8} Z`;
+  const reproReturnPath = `M ${reproRetStartX} ${y} L ${reproRetStartX} ${retBusY} L ${reproRetEndX} ${retBusY} L ${reproRetEndX} 7`;
+  const reproReturnArrow = `M ${round1(reproRetEndX - 4)} 9 L ${reproRetEndX} 2 L ${round1(reproRetEndX + 4)} 9 Z`;
+
+  // Verify connects vertically beneath Review / Validator into Verify sub-card.
+  const reviewIdx = indexById.get("review");
+  const verifyAnchorX =
+    reviewIdx !== undefined
+      ? round1(Math.max(x + width * 0.55, Math.min(x + width - 20, slots[reviewIdx].x)))
+      : round1(x + width * 0.75);
+  const verifyCallX = round1(verifyAnchorX - 10);
+  const verifyReturnX = round1(verifyAnchorX + 10);
+
+  const rolled = rollupStatus([wf.verifier.repro, wf.verifier.verify]);
+  const state = normalizeRolledStatus(wf.verifier.state, rolled);
+
+  return {
+    dockModuleId: dockId,
+    state,
+    x,
+    y,
+    width,
+    height,
+    reproCallPath,
+    reproCallArrow,
+    reproReturnPath,
+    reproReturnArrow,
+    verifyCallX,
+    verifyReturnX,
+    verifyCallPath: `M ${verifyCallX} 0 L ${verifyCallX} ${y - 6}`,
+    verifyCallArrow: `M ${round1(verifyCallX - 4)} ${y - 8} L ${verifyCallX} ${y - 1} L ${round1(verifyCallX + 4)} ${y - 8} Z`,
+    verifyReturnPath: `M ${verifyReturnX} ${y} L ${verifyReturnX} 7`,
+    verifyReturnArrow: `M ${round1(verifyReturnX - 4)} 9 L ${verifyReturnX} 2 L ${round1(verifyReturnX + 4)} 9 Z`,
+  };
+}
+
+function detourXAroundPods(
+  x: number,
+  pods: Array<{ x: number; width: number }>,
   viewBoxWidth: number,
 ): number {
-  const podLeft = hydrator.x - 6;
-  const podRight = hydrator.x + hydrator.width + 6;
-  if (x < podLeft || x > podRight) {
-    return x;
+  for (const pod of pods) {
+    const podLeft = pod.x - 6;
+    const podRight = pod.x + pod.width + 6;
+    if (x >= podLeft && x <= podRight) {
+      const leftEdge = round1(pod.x - 10);
+      const rightEdge = round1(pod.x + pod.width + 10);
+      const canLeft = leftEdge >= 8;
+      const canRight = rightEdge <= viewBoxWidth - 8;
+      if (canLeft && canRight) {
+        return Math.abs(x - leftEdge) <= Math.abs(rightEdge - x) ? leftEdge : rightEdge;
+      }
+      return canRight ? rightEdge : leftEdge;
+    }
   }
-  const leftEdge = round1(hydrator.x - 10);
-  const rightEdge = round1(hydrator.x + hydrator.width + 10);
-  const canLeft = leftEdge >= 8;
-  const canRight = rightEdge <= viewBoxWidth - 8;
-  if (canLeft && canRight) {
-    return Math.abs(x - leftEdge) <= Math.abs(rightEdge - x) ? leftEdge : rightEdge;
-  }
-  return canRight ? rightEdge : leftEdge;
+  return x;
 }
 
 function buildBottomArc(
   item: PlacedCycle,
-  hydrator: HydratorLayout,
+  pods: Array<{ x: number; y: number; width: number }>,
   viewBoxWidth: number,
 ): CycleArcLayout {
   const arcY = bottomArcY(item.lane);
-  const channelY = round1(Math.max(14, hydrator.y - 12));
-  const startLegX = detourXAroundHydrator(item.fromX, hydrator, viewBoxWidth);
-  const endLegX = detourXAroundHydrator(item.toX, hydrator, viewBoxWidth);
+  const minPodY = pods.reduce((m, p) => Math.min(m, p.y), 34);
+  const channelY = round1(Math.max(14, minPodY - 12));
+  const startLegX = detourXAroundPods(item.fromX, pods, viewBoxWidth);
+  const endLegX = detourXAroundPods(item.toX, pods, viewBoxWidth);
 
   const dx = endLegX - startLegX;
   const sign = dx >= 0 ? 1 : -1;
@@ -436,15 +531,23 @@ export function computeWorkflowLayout(
 
   const modules = buildModuleBoxes(wf.modules, slots, indexById, colWidth);
   const hydrator = computeHydratorLayout(wf, modules, colWidth, viewBoxWidth);
+  const verifier = computeVerifierLayout(wf, slots, indexById, modules, hydrator, colWidth, viewBoxWidth);
 
   const rawTop = wf.cycles.filter((c) => c.track === "top");
   const rawBottom = wf.cycles.filter((c) => c.track !== "top");
 
   const placedTop = assignFanAndLanes(rawTop, slots, indexById, colWidth);
-  const hydratorClearanceY = hydrator.y + hydrator.height + 18;
+  const pods: Array<{ x: number; y: number; width: number; height: number }> = [hydrator];
+  if (verifier) {
+    pods.push(verifier);
+  }
+  const podClearanceY = pods.reduce((m, p) => Math.max(m, p.y + p.height + 18), 0);
   const bottomObstacles = new Map<number, Array<[number, number]>>();
-  for (let l = 0; bottomArcY(l) < hydratorClearanceY; l++) {
-    bottomObstacles.set(l, [[hydrator.x - 6, hydrator.x + hydrator.width + 6]]);
+  for (let l = 0; bottomArcY(l) < podClearanceY; l++) {
+    bottomObstacles.set(
+      l,
+      pods.map((p) => [p.x - 6, p.x + p.width + 6] as [number, number]),
+    );
   }
   const placedBottom = assignFanAndLanes(rawBottom, slots, indexById, colWidth, bottomObstacles);
 
@@ -452,10 +555,11 @@ export function computeWorkflowLayout(
   const topHeight = maxTopLane >= 0 ? Math.max(58, 46 + maxTopLane * 30) : 28;
   const topCycles = placedTop.map((item) => buildTopArc(item, topHeight));
 
-  const bottomCycles = placedBottom.map((item) => buildBottomArc(item, hydrator, viewBoxWidth));
+  const bottomCycles = placedBottom.map((item) => buildBottomArc(item, pods, viewBoxWidth));
   const maxBottomArcY = bottomCycles.reduce((m, c) => Math.max(m, c.arcY), 0);
+  const maxPodBottomY = pods.reduce((m, p) => Math.max(m, p.y + p.height), 0);
   const bottomHeight = Math.max(
-    hydrator.y + hydrator.height + 16,
+    maxPodBottomY + 16,
     maxBottomArcY > 0 ? maxBottomArcY + 26 : 134,
   );
 
@@ -465,6 +569,7 @@ export function computeWorkflowLayout(
     stages: slots,
     modules,
     hydrator,
+    verifier,
     topCycles,
     bottomCycles,
     topHeight,

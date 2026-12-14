@@ -30,6 +30,8 @@ type RunLeft struct {
 	Usage               task.Usage
 	UIVerification      *uiverify.Result
 	VerifySeconds       float64
+	Repro               *uiverify.ReproResult
+	ReproSeconds        float64
 	Steps               string // the end of the last round's agent step log, when no check failed
 	StepsAt             string // where the agent's step log is
 	Patch               string

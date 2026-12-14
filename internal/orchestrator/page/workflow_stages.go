@@ -280,6 +280,10 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 		} else {
 			st.State, st.Caption = StageTodo, "pending"
 		}
+	case row.State == store.Reproducing:
+		st.State, st.Caption = StageTodo, "waiting repro"
+	case row.State == store.Waiting && row.Repro != nil && row.Repro.Held() && !hasPlan(row, ctx.runs):
+		st.State, st.Caption = StageTodo, "repro held"
 	case (row.State == store.Waiting || row.State == store.Closed || row.State == store.Dropped) && !ctx.workerReached:
 		stop := stoppedAtPreStage(row, ctx.recent, ctx.runs)
 		switch stop {
@@ -310,7 +314,7 @@ func fillApprovalStage(st *WorkflowStage, ctx workflowCtx) {
 		st.State, st.Caption = StageSkipped, "schedule"
 	case ctx.isAdoptedPR:
 		st.State, st.Caption = StageSkipped, "adopted PR"
-	case row.State == store.Found || row.State == store.Triaged || row.State == store.Declined:
+	case row.State == store.Found || row.State == store.Triaged || row.State == store.Reproducing || row.State == store.Declined:
 		st.State, st.Caption = StageTodo, "pending"
 	case row.State == store.Planned:
 		if row.Spinning {

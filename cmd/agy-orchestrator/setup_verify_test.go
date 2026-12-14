@@ -205,6 +205,7 @@ func TestVerifierAndRepoVerifyHaveCLIAndSetupPageParity(t *testing.T) {
 		"--build", "npm run build:ios",
 		"--record-video=true",
 		"--strict-deviations=true",
+		"--reproduce-bugs=true",
 		"--max-verify-fixes", "1",
 		"--timeout", "12m",
 		"--model", "gemini-4")
@@ -244,6 +245,7 @@ func TestVerifierAndRepoVerifyHaveCLIAndSetupPageParity(t *testing.T) {
 		Build:            "npm run build:ios",
 		RecordVideo:      "true",
 		StrictDeviations: true,
+		ReproduceBugs:    true,
 		MaxVerifyFixes:   "1",
 		Timeout:          "12m",
 		Model:            "gemini-4",

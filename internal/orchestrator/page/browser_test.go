@@ -334,6 +334,15 @@ func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
 				{ID: "login-1", Title: "Sign in", Kind: "happy_path", Steps: []string{"Enter email"}, Expected: []string{"Home visible"}},
 			},
 		},
+		Repro: &store.ReproState{
+			Status:      uiverify.ReproStatusReproduced,
+			BaseSHA:     "abcdef1234567890",
+			Summary:     "Login button froze after tapping Sign in on base branch.",
+			StepsTried:  []string{"Open app", "Tap Sign in"},
+			FlowPath:    "repro.yaml",
+			Screenshots: []string{"screenshots/01-freeze.png"},
+			Attempts:    1,
+		},
 	}
 	f.recs = []store.Record{rec}
 	f.page.Left = func(string) (RunLeft, error) {
@@ -341,11 +350,13 @@ func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
 			TaskID:  "kw-90",
 			Outcome: "ready_for_pr",
 			UIVerification: &uiverify.Result{
-				Provider:       "maestro",
-				Platform:       "ios",
-				Status:         uiverify.StatusPassed,
-				Summary:        "Verified login on iOS simulator.",
-				ElapsedSeconds: 12.4,
+				Provider:           "maestro",
+				Platform:           "ios",
+				Status:             uiverify.StatusPassed,
+				Summary:            "Verified login on iOS simulator.",
+				ElapsedSeconds:     12.4,
+				ReproReplayStatus:  uiverify.ReplayStatusPassed,
+				ReproReplaySummary: "Repro flow now passes on the patched build (Red -> Green).",
 				Criteria: []uiverify.CriterionVerdict{
 					{ID: "login-1", Status: uiverify.StatusPassed, Observed: "Home screen loaded", Deviation: "Used demo account"},
 				},
@@ -375,9 +386,25 @@ func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
 
 	base := startSPAServer(t, f, nil)
 
+	workflowDOM := dumpDOM(t, browser, base+"record/KW-90")
+	for _, want := range []string{
+		`data-testid="verifier-pod"`,
+		`data-testid="verifier-repro-card"`,
+		`data-testid="verifier-verify-card"`,
+	} {
+		if !strings.Contains(workflowDOM, want) {
+			t.Errorf("Record Workflow DOM missing %q", want)
+		}
+	}
+
 	verifyDOM := dumpDOM(t, browser, base+"record/KW-90#verification")
 	for _, want := range []string{
 		`data-testid="record-verification-tab"`,
+		`data-testid="repro-result-card"`,
+		`data-testid="verification-repro-replay"`,
+		"Bug Reproduction (base branch)",
+		"Login button froze after tapping Sign in on base branch.",
+		"Repro flow now passes on the patched build (Red -&gt; Green).",
 		"Automated agent UI verification",
 		"Verified login on iOS simulator.",
 		"Used demo account",

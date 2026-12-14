@@ -27,6 +27,7 @@ function emptyVerify(uv?: ApiRepoUIVerify): ApiRepoUIVerify {
     teardown: uv?.teardown ?? "",
     recordVideo: uv?.recordVideo || "inherit",
     strictDeviations: uv?.strictDeviations ?? false,
+    reproduceBugs: uv?.reproduceBugs ?? false,
     maxVerifyFixes: uv?.maxVerifyFixes ?? "",
     timeout: uv?.timeout ?? "",
     model: uv?.model ?? "",
@@ -62,6 +63,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
         teardown: form.teardown,
         recordVideo: form.recordVideo,
         strictDeviations: form.strictDeviations,
+        reproduceBugs: form.reproduceBugs,
         maxVerifyFixes: form.maxVerifyFixes,
         timeout: form.timeout,
         model: form.model,
@@ -218,6 +220,21 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
           disabled={busy}
           label="Strict deviations"
           onCheckedChange={(on) => setForm((f) => ({ ...f, strictDeviations: on }))}
+        />
+      </div>
+
+      <div className="surface-card p-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-semibold">Reproduce bugs before planning</div>
+          <p className="text-[11px] text-[var(--muted)] mt-0.5">
+            Run a clean base-branch Maestro reproduction pass on triaged UI bugs before writing a plan, and replay it Red → Green after review.
+          </p>
+        </div>
+        <SetupSwitch
+          checked={form.reproduceBugs ?? false}
+          disabled={busy}
+          label="Reproduce bugs before planning"
+          onCheckedChange={(on) => setForm((f) => ({ ...f, reproduceBugs: on }))}
         />
       </div>
 

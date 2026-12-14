@@ -75,6 +75,8 @@ type apiRowActions struct {
 	Cancel      bool `json:"cancel"`
 	Drop        bool `json:"drop"`
 	Adopt       bool `json:"adopt"`
+	RetryRepro  bool `json:"retryRepro"`
+	SkipRepro   bool `json:"skipRepro"`
 }
 
 type apiReviewStats struct {
@@ -177,6 +179,7 @@ type apiUsageLine struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	ReproSeconds  float64        `json:"reproSeconds"`
 	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
@@ -462,6 +465,8 @@ func toAPIRow(r Row) apiRow {
 			Cancel:      r.Can(ActionCancel),
 			Drop:        r.Can(ActionDrop),
 			Adopt:       r.Can(ActionAdopt),
+			RetryRepro:  r.Can(ActionRetryRepro),
+			SkipRepro:   r.Can(ActionSkipRepro),
 		},
 	}
 }
@@ -504,6 +509,7 @@ func toAPIUsageLine(l usage.Line) apiUsageLine {
 		ReviewStats:   toAPIReviewStats(l.ReviewStats),
 		AgentSeconds:  l.AgentSeconds,
 		CheckSeconds:  l.CheckSeconds,
+		ReproSeconds:  l.ReproSeconds,
 		VerifySeconds: l.VerifySeconds,
 		ReviewSeconds: l.ReviewSeconds,
 	}
@@ -560,6 +566,7 @@ func toAPIRuns(runs []store.Run) []apiRun {
 			ReviewStats:   toAPIReviewStats(r.ReviewStats),
 			AgentSeconds:  r.AgentSeconds,
 			CheckSeconds:  r.CheckSeconds,
+			ReproSeconds:  r.ReproSeconds,
 			VerifySeconds: r.VerifySeconds,
 			ReviewSeconds: r.ReviewSeconds,
 		}

@@ -35,9 +35,9 @@ sanitized setup state types,
 build run outputs, live progress, round histories, and patch diffs,
 `addressing.go` builds stacked addressing row views with deterministic hashed
 disclosure keys,
-`workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_worker.go`/`workflow_cycles.go`
-derive the semantic workflow graph, `api.go`/`api_board.go`/`api_record.go`/`api_verify.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
-expose the loopback JSON, confined verification-media, and Server-Sent Events (SSE) API under `/<key>/api/*`,
+`workflow.go`/`workflow_stages.go`/`workflow_hydrator.go`/`workflow_verifier.go`/`workflow_worker.go`/`workflow_cycles.go`
+derive the semantic workflow graph, `api.go`/`api_board.go`/`api_record.go`/`api_verify.go`/`api_repro.go`/`api_setup.go`/`api_setup_types.go`/`api_events.go`
+expose the loopback JSON, confined verification/reproduction-media, and Server-Sent Events (SSE) API under `/<key>/api/*`,
 and `spa.go` embeds the TypeScript SPA built from `web/` into `dist/`
 (`//go:embed all:dist`, served at `/<key>/` and `/<key>/assets/*`, redirecting
 legacy `/<key>/v2*` paths to `/<key>/*`). Legacy server-rendered Go HTML
@@ -54,7 +54,9 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   `Row.DisplayStateClass()` present honest live display badges without mutating
   persisted `store.Record.State` or `History` timeline entries (`queued` with
   a running or live unclaimed task displays `running` with class `running` and
-  omits redundant muted `running` text on Work rows; `fixing` displays `fixing`;
+  omits redundant muted `running` text on Work rows; `reproducing` displays
+  `reproducing` with class `reproducing` while a pre-planning Maestro bug
+  reproduction task runs or waits in the queue; `fixing` displays `fixing`;
   unpaused `found` and `triaged` while `(ModelActive || LiveActive) && Spinning
   && !ModelWaiting` (requiring `PlanProgress` or `ModelInFlight`) display
   `triaging` and `planning` with class `running`; `planned`, `verified`,
@@ -150,14 +152,23 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   `GET /<key>/api/records/<ID>`. Deep links to `/<key>/record/<ID>#plan` open
   `Overview & Plan`, `/<key>/record/<ID>#verification` opens `Verification`,
   and `/<key>/record/<ID>/left` opens `Workflow & Live`. When a record carries
-  an upfront `VerificationPlan` or post-edit `UIVerification` result (read from
-  `RunLeft` or confined `os.OpenRoot` fallback to `verify/verification.json` on
-  unpruned records), the **Verification** tab (`RecordVerificationTab.tsx`)
-  displays an explicit automated non-sign-off banner, provider/platform/model/
-  duration metadata, deviations callout, harness warnings, per-criterion
-  verdicts, an inline `<video controls preload="metadata">` player, screenshot
-  gallery with Radix Dialog lightbox, Maestro flow links, and the upfront plan
-  scenarios, all scrubbed via `plain()` and `secretscan`. The sticky workspace header displays its ticket and
+  an upfront `VerificationPlan`, a pre-planning `Repro` result (merged from
+  `store.ReproState`, `RunLeft.Repro`, or confined `os.OpenRoot` fallback to
+  `repro/repro.json` on unpruned records), or a post-edit `UIVerification`
+  result (read from `RunLeft` or confined `os.OpenRoot` fallback to
+  `verify/verification.json` on unpruned records), the **Verification** tab
+  (`RecordVerificationTab.tsx`) displays an explicit automated non-sign-off
+  banner, an optional **Bug Reproduction (base branch)** card (status pill,
+  base SHA, attempt count, `reproSeconds`, summary/observed text, ordered
+  `stepsTried`, inline `<video controls preload="metadata">`, screenshot
+  gallery opening a Radix Dialog lightbox, `repro.yaml` flow link, and inline
+  **Retry repro** / **Plan without repro** buttons when held), and the post-edit
+  **Latest UI verification** card (provider/platform/model/duration metadata,
+  Red→Green `ReproReplayStatus`/`ReproReplaySummary` callout when a reproduced
+  flow was replayed, deviations callout, harness warnings, per-criterion
+  verdicts, inline `<video controls>`, screenshot gallery with lightbox,
+  Maestro flow links, and upfront plan scenarios), all scrubbed via `plain()`
+  and `secretscan`. The sticky workspace header displays its ticket and
   pull request links, identity badge (`OWNER/REPO` and `@owner`), live status
   pill (or `retrying in <d>`), contextual actions, and an inline model override
   control (**Use it from the next run** / **Let rules choose** via
@@ -179,19 +190,22 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   `workflowLayout.ts` render a dynamic arbitrary-`N` SVG workflow diagram
   directly from the semantic `WorkflowView` JSON produced by `BuildWorkflow`
   (`internal/orchestrator/page/workflow.go`, including layer-safe `HydrationInfo`
-  populated via `Page.Hydration` without linking `internal/hydrator/hydrator`)
+  populated via `Page.Hydration` without linking `internal/hydrator/hydrator`
+  and `WorkflowVerifier` derived in `workflow_verifier.go`)
   with no server-side hardcoded SVG paths. It draws all 10 declarative main-row
   orchestrator stages (`Intake`, `Route`, `Triage`, `Plan`, `Approval`, `Agent`,
   `Checks`, `Review`, `Open PR`, `Merged`), four rolled-up dotted Go-package
   outlines (`planner`, `worker`, `validator`, `publisher`; precedence `fail >
   need > active > done > todo`), the docked off-flow `hydrator` utility pod
-  (`Native` `Go (0 tok)` → `MCP` `LLM`) with planar vertical call/return
+  (`Native` `Go (0 tok)` → `MCP` `LLM`) under `planner` and the docked off-flow
+  `verifier` utility pod (`Repro` + `Verify`, clicking straight to the
+  `Verification` tab) under `validator` with planar vertical call/return
   connectors (`WorkflowConnector`), orthogonal status colors vs. executor
   micro-tags (`✦ LLM`, `▸ CLI`, `● Human`, `⚙ Go`) tallied in the legend across
-  all 12 cards, clickable stage-to-tab jumps, and four planar non-overlapping
+  all 14 cards, clickable stage-to-tab jumps, and four planar non-overlapping
   feedback arcs (`replan ×N` on top; nested `check-fix k/MaxCheckFixes`,
-  `review-fix k/1`, and `PR fix rN` on bottom with arrival-offset fanning on
-  shared targets). `BuildWorkflow` scopes run evidence and pre-worker stop
+  `review-fix k/1`, and `PR fix rN` on bottom routed cleanly below both docked
+  pods with arrival-offset fanning on shared targets). `BuildWorkflow` scopes run evidence and pre-worker stop
   detection (`recent`, current-attempt `Runs`, and `RunLeft`) to the current
   attempt across owner reset/retry and `closed -> found` re-pickup, requires
   publishable worker outcomes (`ready_for_pr` or `unreviewed` without a failed
@@ -307,8 +321,10 @@ and real headless Chrome execution with zero CSP violations.
 | Approve the plan | what `approve` and a `/approve` comment do (`POST /<key>/api/actions/approve`), offered once the request is on the ticket, and not once approved here. It approves the plan the page showed alone: a ticket planned again since has a request the owner hasn't seen, and is refused | between passes |
 | Continue | what `retry --id ID --continue` does (`POST /<key>/api/actions/continue`), offered alongside **Retry** on both the Work board and the Record workspace only when `Row.Can("continue")` holds: a `waiting` record with no pull request, at least one counted run, unpruned outputs, and `Row.Continuable` (`Page.CanContinue`, wired to `Orchestrator.CanContinue` in `serve` to check `sameTaskScope` and `flow.Dirs.HasPatch`, hiding **Continue** when no resumable `change.patch` exists—such as after an unrecovered credential stop—or when the saved patch is from a stale scope), resuming from its last run's saved patch and approved plan on a fresh run budget ([orchestrate](/workflows/orchestrate.md)) | between passes |
 | Retry | what `retry` does (`POST /<key>/api/actions/retry`), offered for a record waiting for a person or declined, before a pull request: for an in-scope `waiting` record that already reached execution, starts a clean checkout preserving the approved `Plan` and `Discussion` (invalidating back to `found` if the ticket changed); otherwise restarts from `found` | between passes |
+| Retry repro | what `retry --id ID --repro` does (`POST /<key>/api/actions/retry-repro`, `ActionRetryRepro`), offered when `Row.Can("retry-repro")` holds (a `waiting` pre-PR record held on `not_reproduced` or `unverifiable`): resets reproduction hold state and re-queues `task.KindRepro` on the next pass | between passes |
+| Plan without repro | what `retry --id ID --skip-repro` does (`POST /<key>/api/actions/skip-repro`, `ActionSkipRepro`), offered when `Row.Can("skip-repro")` holds (a `waiting` pre-PR record held on `not_reproduced` or `unverifiable`): marks reproduction skipped and advances the record straight to `triaged` for planning | between passes |
 | Start over | what `retry --id ID --reset` does (`POST /<key>/api/actions/reset`), offered as a destructive local reset on a `waiting` or `declined` record with no pull request: deletes the saved checkpoint (`change.patch`), attempt archives, and plan logs via `Orchestrator.ClearState` (`flow.Dirs.ClearReset`)—which cannot be undone or continued from—and clears `Kind`, `Risk`, `Plan`, `Questions`, `Discussion`, approval state and `Task` back to `found` without removing `AGY` | between passes |
-| Pause | what `pause ID` does (`POST /<key>/api/actions/pause-record`, `ActionPauseRecord`), offered for a record in `found` / `triaged` or whose task is queued or running (`queued` / `fixing`): a `found`/`triaged` record cancels any in-flight model call, one waiting in the queue leaves the queue, and a running worker task stops within seconds. Either way the record moves to `waiting` (`"paused by the owner"` for model steps, or `"The owner paused fix round N."` for a PR fix round), keeping its `AGY` label, plan, and checkpoint intact and not counted as a failure: a paused record without a pull request can resume via **Continue**, **Retry**, or **Start over**, whereas a paused fix round with a pull request hands the pull request to the owner so the round isn't planned straight back and resumes when the owner reviews it again | between passes |
+| Pause | what `pause ID` does (`POST /<key>/api/actions/pause-record`, `ActionPauseRecord`), offered for a record in `found` / `triaged` / `reproducing` or whose task is queued or running (`queued` / `fixing`): a `found`/`triaged` record cancels any in-flight model call, one waiting in the queue leaves the queue, and a running worker task stops within seconds. Either way the record moves to `waiting` (`"paused by the owner"` for model steps, or `"The owner paused fix round N."` for a PR fix round), keeping its `AGY` label, plan, and checkpoint intact and not counted as a failure: a paused record without a pull request can resume via **Continue**, **Retry**, or **Start over**, whereas a paused fix round with a pull request hands the pull request to the owner so the round isn't planned straight back and resumes when the owner reviews it again | between passes |
 | Cancel | what `cancel ID` does (`POST /<key>/api/actions/cancel`, `ActionCancel`, `Row.Can("cancel")`), offered as an abort action on every non-final, non-`dropped` pre-PR (`PR == 0`) record: first checks publisher state via `PublishedPR` when `Task.Kind == task.KindNew && !NoPR && Task.ID != ""`, persisting `PR`/`PRURL` and refusing with a pointer to `drop` pull request `#N` if an already-opened pull request is found (and refusing any record with `PR > 0`); otherwise removes the trigger label (`AGY`) or `repo:<repo>` when an active sibling remains (persisting `CancelPending` and `UnlabelPending` on unknown-outcome remote errors and setting `SuppressRepickup` when routing still matches the cancelled repository; leaving scheduled records unlabeled), cancels any queued/running task or active model call, invokes `Orchestrator.ClearState` (`flow.Dirs.ClearReset`) immediately when `!cancelPending` (or in `cancelSettledTask` once draining work settles before `intake` may reopen the ticket) to remove worker outputs, archived attempts, plan logs, and cached context while keeping the JSON record and telemetry, clears pending notes and retry/plan state, and closes the record to `closed` (`"cancelled by the owner"`) | between passes |
 | Adopt a pull request / Adopt | what `adopt` does (`POST /<key>/api/actions/adopt`), from the sidebar **Adopt PR** modal (`OWNER/REPO#N` or pull request URL) or the **Adopt** button on a `dropped` record, taking over an open pull request or reconnecting a dropped one ([orchestrate](/workflows/orchestrate.md)) | between passes |
 | Drop | what `drop ID` does (`POST /<key>/api/actions/drop`, `ActionDrop`, `Row.Can("drop")`), offered as a non-destructive button on non-final, non-`dropped` records with an open pull request (`PR > 0`, including `published`, `waiting`, `fixing`, and resolve `verified`; refusing `PR == 0` with a pointer to `cancel`, after checking `PublishedPR` on `KindNew`): cancels any queued/claimed fix round (`Pending`/`Cancel`, ignoring `done/` readability), clears `CancelPending`/`UnlabelPending`, moves to `dropped`, and posts a best-effort disconnect comment on GitHub while keeping the pull request, `agy/<KEY>` branch, JSON record, and `AGY` label intact so **Adopt** can reconnect it | between passes |
@@ -319,7 +335,7 @@ and real headless Chrome execution with zero CSP violations.
 which a pass may be changing too. `serve` runs them between passes, never
 during one, and the page waits five seconds for that. Past five seconds it
 says the action applies when the pass ends, and its record shows it then.
-The CLI's `retry` (`--continue` sent as `ActionContinue` `"continue"`, `--reset` sent as `ActionReset` `"reset"`), `approve` (`ActionApprove`), `model pick` (`ActionModel`), `pause ID` (`ActionPauseRecord` `"pause-record"`), `cancel` (`ActionCancel`), `adopt` (`ActionAdopt`), `drop` (`ActionDrop`) and `schedule run` (`ActionScheduleRun`, alongside board-level `ActionRetry`, `ActionPause`, and `ActionResume`; `Kinds` lists the 11 board actions excluding `ActionScheduleRun`, while bare global `ActionPause` remains excluded from `requestKinds`) take the same way while the
+The CLI's `retry` (`--continue` sent as `ActionContinue` `"continue"`, `--reset` sent as `ActionReset` `"reset"`, `--repro` sent as `ActionRetryRepro` `"retry-repro"`, `--skip-repro` sent as `ActionSkipRepro` `"skip-repro"`), `approve` (`ActionApprove`), `model pick` (`ActionModel`), `pause ID` (`ActionPauseRecord` `"pause-record"`), `cancel` (`ActionCancel`), `adopt` (`ActionAdopt`), `drop` (`ActionDrop`) and `schedule run` (`ActionScheduleRun`, alongside board-level `ActionRetry`, `ActionPause`, and `ActionResume`; `Kinds` lists the 13 board actions excluding `ActionScheduleRun`, while bare global `ActionPause` remains excluded from `requestKinds`) take the same way while the
 orchestrator runs: each writes a request into its own state, in
 `requests/`, which only the owner can use, and `serve` takes it up through
 these same actions, between passes, and answers beside it, for the CLI to
@@ -349,7 +365,7 @@ login under way.
 
 | Section | What it shows | What it does |
 |---|---|---|
-| Repositories (`repos`) | each repository from `orchestrator.json` and configured GitHub accounts, filtered by `Set up` / `Starred` / `All`, a categorized Account / Owner dropdown (`All accounts`, each configured account, and `Needs account` (`_needs-account`)), and live substring search; each card displays `OWNER/REPO`, bound account pill (or inline 1-click **Bind** selector for ambiguous/unbound repos), inline **Star**, **Issues**, and **CodeRabbit** switches, and a **Settings** trigger opening a 4-tab slide-over drawer (`General`, `Checks & Review`, `Budgets & Caps`, `UI Verify`) | **Star** (`api/setup/star`, inferring checks on GitHub for unconfigured repos), **Bind** (`api/setup/repo/account`), **Issues** (`api/setup/tickets`), **CodeRabbit** / **Deep** / **Verify** (`api/setup/coderabbit`, `api/setup/coderabbit-deep`, `api/setup/coderabbit-verify`), **Save settings** (`api/setup/repo`), **Save / Disable UI Verify** (`api/setup/repo/verify`), and **Infer toolchain** (`api/setup/infer`) matching `repo star`/`set`/`issues`/`coderabbit`/`verify`/`infer` ([repoconfig](/modules/repoconfig.md)) |
+| Repositories (`repos`) | each repository from `orchestrator.json` and configured GitHub accounts, filtered by `Set up` / `Starred` / `All`, a categorized Account / Owner dropdown (`All accounts`, each configured account, and `Needs account` (`_needs-account`)), and live substring search; each card displays `OWNER/REPO`, bound account pill (or inline 1-click **Bind** selector for ambiguous/unbound repos), inline **Star**, **Issues**, and **CodeRabbit** switches, and a **Settings** trigger opening a 4-tab slide-over drawer (`General`, `Checks & Review`, `Budgets & Caps`, `UI Verify` including **Reproduce bugs before planning** / `reproduce_bugs`) | **Star** (`api/setup/star`, inferring checks on GitHub for unconfigured repos), **Bind** (`api/setup/repo/account`), **Issues** (`api/setup/tickets`), **CodeRabbit** / **Deep** / **Verify** (`api/setup/coderabbit`, `api/setup/coderabbit-deep`, `api/setup/coderabbit-verify`), **Save settings** (`api/setup/repo`), **Save / Disable UI Verify** (`api/setup/repo/verify`, including `reproduceBugs`), and **Infer toolchain** (`api/setup/infer`) matching `repo star`/`set`/`issues`/`coderabbit`/`verify`/`infer` ([repoconfig](/modules/repoconfig.md)) |
 | GitHub & Auth (`github`) | every configured account under `~/.agy-sdlc/accounts/*.json` (`id`, `@owner`, `App` vs `PAT`, `authMode` `"app"` or `"token"`, bound repo count, live login health pill, token renewal/expiry timestamps) plus the **Global PR defaults** card (`github-app.json`) | **Sign in** launches an abortable single-flight Device Flow polling modal (`POST api/setup/account/login` + `GET api/setup/login?account=<id>`, `app` mode) or **Update PAT** modal (`api/setup/account/token`, `token` mode) without echoing tokens; **Refresh repos** (`api/setup/account/refresh`) and **Sync all repos** (`api/setup/accounts/sync-all`); **Add account** (`api/setup/account/add`), **Edit** (`api/setup/account/edit`), **Log out** (`api/setup/account/logout`), **Safe Remove** (`api/setup/account/remove` with opt-in `force` / `deleteSecrets`), and **Save defaults** (`api/setup/defaults`) |
 | Jira (`jira`) | Jira enable switch, site URL, email, optional cloud ID, token-saved pill (never echoing tokens), discovered and manual project switches (with Remove on manual projects), and Add project key(s) input | **Enable Jira** (`api/setup/jira-on`) toggles intake without losing credentials; **Test** / **Test and save** (`api/setup/jira`) verifies credentials and projects against Jira (bound to a per-form `previewId`), writes the token (`0600`) and project cache atomically, and rolls back on save failure ([tickets](/modules/tickets.md)) |
 | Agent Models (`models`) | default, plan, hydrator, and UI verifier (`agent_model.verify`) models (with built-in defaults), routing rules editor, and **Browse agy models** searchable modal (`GET api/setup/models`) | **Save models** (`api/setup/agent-model`) updates model defaults and routing rules matching `model set` |
@@ -441,24 +457,28 @@ login under way.
   `/<key>/api/records/{id}` (unified record payload merging `/record/{id}` and
   `/record/{id}/left` with live run overlay, reversed history, stacked
   `addressing`, declarative semantic `workflow` graph with rolled-up module
-  states `fail > need > active > done > todo`, `live`, `livePlan`, `left` with
-  classified `patchLines`, `verification` with scrubbed upfront plan and
-  verified artifact URLs, `multiPass`, `pastPasses`, `checkHistory`,
-  `reviewHistory`, and `patchStats`), `/<key>/api/records/{id}/verify-media/{relPath}`
-  (confined via `os.OpenRoot` on `Page.VerifyDir`, validating
-  `uiverify.ValidArtifactRelPath`, regular-file `Lstat` + `os.SameFile`,
-  `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes, and size caps,
-  responding with `Content-Security-Policy: default-src 'none'`,
+  states `fail > need > active > done > todo` and docked `hydrator` + `verifier`
+  pods, `live`, `livePlan`, `left` with classified `patchLines`, `verification`
+  with scrubbed upfront plan, Red→Green replay verdicts, and verified artifact
+  URLs, `repro` with scrubbed base-branch reproduction metadata and artifact
+  URLs, `multiPass`, `pastPasses`, `checkHistory`, `reviewHistory`, and
+  `patchStats`), `/<key>/api/records/{id}/verify-media/{relPath}` and
+  `/<key>/api/records/{id}/repro-media/{relPath}` (confined via `os.OpenRoot`
+  on `Page.VerifyDir` / `Page.ReproDir` through shared `apiConfinedMedia`,
+  validating `uiverify.ValidArtifactRelPath`, regular-file `Lstat` +
+  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes, and size
+  caps, responding with `Content-Security-Policy: default-src 'none'`,
   `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
   native HTTP `Range` streaming via `http.ServeContent`), `/<key>/api/archive`
   (windowed, filtered, paginated finished records at `50`/page),
-  `/<key>/api/usage` (`usage.Summary` DTOs including `verifySeconds`),
-  `/<key>/api/setup` (sanitized `SetupState` without tokens or webhook URLs,
-  including global `verifier` and per-repo `uiVerify`),
+  `/<key>/api/usage` (`usage.Summary` DTOs including `verifySeconds` and
+  `reproSeconds`), `/<key>/api/setup` (sanitized `SetupState` without tokens or
+  webhook URLs, including global `verifier` and per-repo `uiVerify` with
+  `reproduceBugs`),
   `/<key>/api/setup/login?account={id}`, `/<key>/api/setup/models`, and
   `/<key>/api/setup/file?kind=&name=`.
-- **Write endpoints (`POST`):** `/<key>/api/actions/{kind}` for all 11 board
-  actions (`Kinds`), and `/<key>/api/setup/{action}` covering every multi-account,
+- **Write endpoints (`POST`):** `/<key>/api/actions/{kind}` for all 13 board
+  actions (`Kinds`, including `retry-repro` and `skip-repro`), and `/<key>/api/setup/{action}` covering every multi-account,
   repository (including `repo/verify`), Jira, Teams, model (including `verify`),
   hydrator/MCP, global UI `verifier`, schedule, config-file,
   `agy-rules`, notification, `doctor`, and `restart`/`stop` action. Every

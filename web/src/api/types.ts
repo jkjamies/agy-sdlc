@@ -54,6 +54,8 @@ export interface ApiRowActions {
   cancel: boolean;
   drop: boolean;
   adopt: boolean;
+  retryRepro?: boolean;
+  skipRepro?: boolean;
 }
 
 export interface ApiReviewStats {
@@ -172,6 +174,7 @@ export interface ApiUsageLine {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  reproSeconds?: number;
   verifySeconds?: number;
   reviewSeconds: number;
 }
@@ -263,7 +266,9 @@ export type ActionKind =
   | "adopt"
   | "drop"
   | "pause"
-  | "resume";
+  | "resume"
+  | "retry-repro"
+  | "skip-repro";
 
 export interface SSEEventPayload {
   rev: number;
@@ -288,6 +293,7 @@ export interface ApiRun {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  reproSeconds?: number;
   verifySeconds?: number;
   reviewSeconds: number;
 }
@@ -299,6 +305,7 @@ export interface ApiTotal {
   reviewStats: ApiReviewStats;
   agentSeconds: number;
   checkSeconds: number;
+  reproSeconds?: number;
   verifySeconds?: number;
   reviewSeconds: number;
 }
@@ -374,6 +381,17 @@ export interface ApiWorkflowHydrator {
   ariaLabel: string;
 }
 
+export interface ApiWorkflowVerifier {
+  label: string;
+  triggers: string;
+  state: string;
+  dockModuleId: string;
+  repro: ApiWorkflowStage;
+  verify: ApiWorkflowStage;
+  connectors: ApiWorkflowConnector[];
+  ariaLabel: string;
+}
+
 export interface ApiWorkflowLegendItem {
   kind: WorkflowStageKind;
   label: string;
@@ -398,6 +416,7 @@ export interface ApiWorkflow {
   stages: ApiWorkflowStage[];
   modules: ApiWorkflowModule[];
   hydrator: ApiWorkflowHydrator;
+  verifier?: ApiWorkflowVerifier;
   legend: ApiWorkflowLegendItem[];
   cycles: ApiWorkflowCycle[];
   summary: string;
@@ -651,6 +670,8 @@ export interface ApiVerificationResult {
   summary: string;
   modelId: string;
   elapsedSeconds: number;
+  reproReplayStatus?: string;
+  reproReplaySummary?: string;
   warnings: string[];
   criteria: ApiVerificationCriterion[];
   videoUrl: string;
@@ -662,6 +683,23 @@ export interface ApiVerificationResult {
 export interface ApiVerificationView {
   plan?: ApiVerificationPlan;
   result?: ApiVerificationResult;
+}
+
+export interface ApiReproView {
+  needed: boolean;
+  status: string;
+  baseSha: string;
+  summary: string;
+  observed: string;
+  stepsTried: string[];
+  videoUrl: string;
+  videoBytes: number;
+  screenshots: ApiVerificationScreenshot[];
+  flowPath: string;
+  flowUrl: string;
+  attempts: number;
+  skipped: boolean;
+  reproSeconds: number;
 }
 
 export interface ApiRecordResponse {
@@ -679,6 +717,7 @@ export interface ApiRecordResponse {
   reviewHistory?: ApiReviewHistory;
   patchStats?: ApiPatchStats;
   verification?: ApiVerificationView;
+  repro?: ApiReproView;
   problem: string;
   progressProblem: string;
   liveRefresh: boolean;
@@ -824,6 +863,7 @@ export interface ApiRepoUIVerify {
   teardown: string;
   recordVideo: string;
   strictDeviations: boolean;
+  reproduceBugs?: boolean;
   maxVerifyFixes: string;
   timeout: string;
   model: string;

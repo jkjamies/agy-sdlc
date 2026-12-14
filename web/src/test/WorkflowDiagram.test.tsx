@@ -539,4 +539,70 @@ describe("WorkflowDiagram component", () => {
     expect(prLink).toHaveAttribute("href", "https://github.com/octo/app/pull/77");
     expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
   });
+
+  it("renders docked off-flow verifier pod (Repro & Verify) and jumps to verification tab on click", () => {
+    const wf = sampleWorkflow(false);
+    wf.verifier = {
+      label: "verifier",
+      triggers: "repro · verify",
+      state: "active",
+      dockModuleId: "validator",
+      repro: {
+        id: "verifier_repro",
+        label: "Repro",
+        group: "pre",
+        moduleId: "verifier",
+        moduleLabel: "verifier",
+        kind: "llm",
+        kindLabel: "LLM",
+        state: "done",
+        stateLabel: "done",
+        tone: "",
+        icon: "check",
+        caption: "reproduced",
+        href: "",
+        external: false,
+        ariaLabel: "Repro done",
+      },
+      verify: {
+        id: "verifier_verify",
+        label: "Verify",
+        group: "worker",
+        moduleId: "verifier",
+        moduleLabel: "verifier",
+        kind: "llm",
+        kindLabel: "LLM",
+        state: "active",
+        stateLabel: "active",
+        tone: "",
+        icon: "run",
+        caption: "verifying UI",
+        href: "",
+        external: false,
+        ariaLabel: "Verify active",
+      },
+      connectors: [
+        { id: "repro-call", label: "triage calls repro", state: "done" },
+        { id: "repro-return", label: "repro returns to plan", state: "done" },
+        { id: "verify-call", label: "validator calls verify", state: "active" },
+        { id: "verify-return", label: "verify returns to publisher", state: "active" },
+      ],
+      ariaLabel: "Verifier pod",
+    };
+    const layout = computeWorkflowLayout(wf);
+    expect(layout.verifier).toBeTruthy();
+    expect(layout.verifier!.x).toBeGreaterThan(layout.hydrator.x + layout.hydrator.width);
+    for (const arc of layout.bottomCycles) {
+      expect(arc.arcY).toBeGreaterThanOrEqual(layout.verifier!.y + layout.verifier!.height + 18);
+    }
+
+    const onSelectTab = vi.fn();
+    render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
+    const pod = screen.getByTestId("verifier-pod");
+    expect(pod).toHaveAttribute("data-verifier-state", "active");
+    expect(screen.getByTestId("verifier-repro-card")).toHaveAttribute("data-stage-state", "done");
+    expect(screen.getByTestId("verifier-verify-card")).toHaveAttribute("data-stage-state", "active");
+    fireEvent.click(pod);
+    expect(onSelectTab).toHaveBeenCalledWith("verification");
+  });
 });

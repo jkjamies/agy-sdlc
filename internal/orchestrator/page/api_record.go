@@ -26,6 +26,7 @@ type apiRun struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	ReproSeconds  float64        `json:"reproSeconds"`
 	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
@@ -37,6 +38,7 @@ type apiTotal struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	ReproSeconds  float64        `json:"reproSeconds"`
 	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
@@ -133,6 +135,7 @@ type apiWorkflow struct {
 	Stages   []apiWorkflowStage      `json:"stages"`
 	Modules  []apiWorkflowModule     `json:"modules"`
 	Hydrator apiWorkflowHydrator     `json:"hydrator"`
+	Verifier *apiWorkflowVerifier    `json:"verifier,omitempty"`
 	Legend   []apiWorkflowLegendItem `json:"legend"`
 	Cycles   []apiWorkflowCycle      `json:"cycles"`
 	Summary  string                  `json:"summary"`
@@ -356,6 +359,7 @@ type apiRecordResponse struct {
 	ReviewHistory   *apiReviewHistory    `json:"reviewHistory,omitempty"`
 	PatchStats      *apiPatchStats       `json:"patchStats,omitempty"`
 	Verification    *apiVerificationView `json:"verification,omitempty"`
+	Repro           *apiReproView        `json:"repro,omitempty"`
 	Problem         string               `json:"problem"`
 	ProgressProblem string               `json:"progressProblem"`
 	LiveRefresh     bool                 `json:"liveRefresh"`
@@ -402,6 +406,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 		}
 		resp.Problem = "Its files were cleared some days after it finished, as every finished record's are. The record stays, with its history and its runs' figures."
 		resp.Verification = p.buildAPIVerification(row, nil)
+		resp.Repro = p.buildAPIRepro(row, nil)
 		resp.Workflow = toAPIWorkflow(BuildWorkflow(row, nil))
 		resp.Row = toAPIRecordRow(row)
 		resp.LiveRefresh = row.live()
@@ -459,6 +464,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 		resp.PatchStats = ps
 	}
 	resp.Verification = p.buildAPIVerification(row, leftPtr)
+	resp.Repro = p.buildAPIRepro(row, leftPtr)
 	resp.Workflow = toAPIWorkflow(BuildWorkflow(row, leftPtr))
 	resp.LiveRefresh = hasLive || row.live()
 
@@ -534,6 +540,7 @@ func toAPIRecordRow(r Row) apiRecordRow {
 			ReviewStats:   toAPIReviewStats(r.Total.ReviewStats),
 			AgentSeconds:  r.Total.AgentSeconds,
 			CheckSeconds:  r.Total.CheckSeconds,
+			ReproSeconds:  r.Total.ReproSeconds,
 			VerifySeconds: r.Total.VerifySeconds,
 			ReviewSeconds: r.Total.ReviewSeconds,
 		},
@@ -636,9 +643,10 @@ func toAPIWorkflow(wf WorkflowView) apiWorkflow {
 			Connectors:   conns,
 			AriaLabel:    plain(wf.Hydrator.AriaLabel),
 		},
-		Legend:  legend,
-		Cycles:  cycles,
-		Summary: plain(wf.Summary),
+		Verifier: toAPIWorkflowVerifier(wf.Verifier),
+		Legend:   legend,
+		Cycles:   cycles,
+		Summary:  plain(wf.Summary),
 	}
 }
 

@@ -144,6 +144,30 @@ export function RecordRow({
             </button>
           ) : null}
 
+          {row.actions.retryRepro ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={anyBusy}
+              onClick={() => onAction("retry-repro", row)}
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              {isBusy("retry-repro") ? "Retrying repro…" : "Retry repro"}
+            </button>
+          ) : null}
+
+          {row.actions.skipRepro ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={anyBusy}
+              onClick={() => onAction("skip-repro", row)}
+            >
+              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+              {isBusy("skip-repro") ? "Skipping…" : "Plan without repro"}
+            </button>
+          ) : null}
+
           {row.actions.retry ? (
             <button
               type="button"

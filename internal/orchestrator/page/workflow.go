@@ -124,6 +124,7 @@ type WorkflowView struct {
 	Stages   []WorkflowStage
 	Modules  []WorkflowModule
 	Hydrator WorkflowHydrator
+	Verifier *WorkflowVerifier
 	Legend   []WorkflowLegendItem
 	Cycles   []WorkflowCycle
 	Summary  string
@@ -236,14 +237,16 @@ func BuildWorkflow(row Row, left *RunLeft) WorkflowView {
 		stages = append(stages, deriveWorkflowStage(spec, ctx))
 	}
 	hyd := deriveWorkflowHydrator(ctx)
+	ver := deriveWorkflowVerifier(ctx)
 	cycles := deriveWorkflowCycles(ctx)
 	return WorkflowView{
 		Stages:   stages,
 		Modules:  deriveWorkflowModules(stages),
 		Hydrator: hyd,
-		Legend:   deriveWorkflowLegend(stages, hyd),
+		Verifier: ver,
+		Legend:   deriveWorkflowLegend(stages, hyd, ver),
 		Cycles:   cycles,
-		Summary:  workflowSummary(stages, hyd, cycles),
+		Summary:  workflowSummary(stages, hyd, ver, cycles),
 	}
 }
 
@@ -408,13 +411,17 @@ func deriveWorkflowModules(stages []WorkflowStage) []WorkflowModule {
 	return out
 }
 
-func deriveWorkflowLegend(stages []WorkflowStage, hyd WorkflowHydrator) []WorkflowLegendItem {
+func deriveWorkflowLegend(stages []WorkflowStage, hyd WorkflowHydrator, ver *WorkflowVerifier) []WorkflowLegendItem {
 	counts := make(map[StageKind]int, len(workflowKindOrder))
 	for _, st := range stages {
 		counts[st.Kind]++
 	}
 	counts[hyd.Native.Kind]++
 	counts[hyd.MCP.Kind]++
+	if ver != nil {
+		counts[ver.Repro.Kind]++
+		counts[ver.Verify.Kind]++
+	}
 	out := make([]WorkflowLegendItem, 0, len(workflowKindOrder))
 	for _, k := range workflowKindOrder {
 		out = append(out, WorkflowLegendItem{
