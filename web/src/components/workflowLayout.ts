@@ -189,7 +189,7 @@ function computeHydratorLayout(
   const width = dockMod
     ? round1(Math.min(viewBoxWidth - x - 8, dockMod.width))
     : round1(defaultWidth);
-  const y = 34;
+  const y = 46;
   const height = 84;
   const centerX = x + width / 2;
   const sep = Math.min(44, Math.max(20, width * 0.16));
@@ -385,23 +385,23 @@ function computeVerifierLayout(
   const rawX = dockMod ? dockMod.x : round1(viewBoxWidth - desiredWidth - 8);
   const x = round1(Math.max(minX, Math.min(rawX, viewBoxWidth - desiredWidth - 8)));
   const width = round1(Math.min(desiredWidth, Math.max(160, viewBoxWidth - x - 8)));
-  const y = 34;
+  const y = 46;
   const height = 84;
 
-  // Repro connects between Triage and Plan (clear of hydrator center arrows) across top bus y=14/22 into Repro card.
+  // Repro connects between Triage and Plan (clear of hydrator arrows and labels at y=36) across top bus y=10/18 into Repro card.
   const triageIdx = indexById.get("triage");
   const planIdx = indexById.get("plan");
   const reproSourceX =
     triageIdx !== undefined && planIdx !== undefined
       ? round1((slots[triageIdx].x + slots[planIdx].x) / 2)
       : round1(hydrator.x + hydrator.width - 14);
-  const reproCallStartX = round1(Math.max(hydrator.returnX + 18, reproSourceX - 6));
-  const reproRetEndX = round1(Math.max(reproCallStartX + 12, reproSourceX + 6));
+  const reproCallStartX = round1(Math.max(hydrator.returnX + 20, reproSourceX));
+  const reproRetEndX = round1(reproCallStartX + 12);
   const reproTargetX = round1(x + width * 0.25);
   const reproCallTargetX = round1(reproTargetX - 8);
   const reproRetStartX = round1(reproTargetX + 8);
-  const callBusY = 12;
-  const retBusY = 22;
+  const callBusY = 10;
+  const retBusY = 18;
 
   const reproCallPath = `M ${reproCallStartX} 0 L ${reproCallStartX} ${callBusY} L ${reproCallTargetX} ${callBusY} L ${reproCallTargetX} ${y - 6}`;
   const reproCallArrow = `M ${round1(reproCallTargetX - 4)} ${y - 8} L ${reproCallTargetX} ${y - 1} L ${round1(reproCallTargetX + 4)} ${y - 8} Z`;
@@ -559,8 +559,8 @@ export function computeWorkflowLayout(
   const maxBottomArcY = bottomCycles.reduce((m, c) => Math.max(m, c.arcY), 0);
   const maxPodBottomY = pods.reduce((m, p) => Math.max(m, p.y + p.height), 0);
   const bottomHeight = Math.max(
-    maxPodBottomY + 16,
-    maxBottomArcY > 0 ? maxBottomArcY + 26 : 134,
+    maxPodBottomY + 12,
+    maxBottomArcY > 0 ? maxBottomArcY + 26 : 0,
   );
 
   return {

@@ -423,7 +423,7 @@ export function WorkflowDiagram({ workflow, onSelectTab }: WorkflowDiagramProps)
               <path d={hyd.callArrow} fill={callVis.fill} />
               <text
                 x={hyd.callX - 6}
-                y={hyd.y / 2 + 3}
+                y={hyd.y - 10}
                 textAnchor="end"
                 fontSize={9.5}
                 fill="var(--muted)"
@@ -442,7 +442,7 @@ export function WorkflowDiagram({ workflow, onSelectTab }: WorkflowDiagramProps)
               <path d={hyd.returnArrow} fill={retVis.fill} />
               <text
                 x={hyd.returnX + 6}
-                y={hyd.y / 2 + 3}
+                y={hyd.y - 10}
                 textAnchor="start"
                 fontSize={9.5}
                 fill="var(--muted)"

@@ -187,7 +187,7 @@ var workflowCycleSpecs = []workflowCycleSpec{
 		label: "check-fix",
 		from:  "checks",
 		to:    "agent",
-		track: "bottom",
+		track: "top",
 		depth: 0,
 	},
 	{
@@ -195,7 +195,7 @@ var workflowCycleSpecs = []workflowCycleSpec{
 		label: "review-fix",
 		from:  "review",
 		to:    "agent",
-		track: "bottom",
+		track: "top",
 		depth: 1,
 	},
 	{
@@ -203,7 +203,7 @@ var workflowCycleSpecs = []workflowCycleSpec{
 		label: "PR fix",
 		from:  "open_pr",
 		to:    "agent",
-		track: "bottom",
+		track: "top",
 		depth: 2,
 	},
 }

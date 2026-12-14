@@ -203,9 +203,12 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   connectors (`WorkflowConnector`), orthogonal status colors vs. executor
   micro-tags (`✦ LLM`, `▸ CLI`, `● Human`, `⚙ Go`) tallied in the legend across
   all 14 cards, clickable stage-to-tab jumps, and four planar non-overlapping
-  feedback arcs (`replan ×N` on top; nested `check-fix k/MaxCheckFixes`,
-  `review-fix k/1`, and `PR fix rN` on bottom routed cleanly below both docked
-  pods with arrival-offset fanning on shared targets). `BuildWorkflow` scopes run evidence and pre-worker stop
+  top-track feedback arcs routed above the main stage sequence (`replan ×N`
+  above `Approval → Plan`, and nested `check-fix k/MaxCheckFixes`,
+  `review-fix k/1`, and `PR fix rN` fanning into `Agent`), leaving the space
+  below clean for the docked `hydrator` and `verifier` utility pods (while
+  keeping pod obstacle-avoidance in `workflowLayout.ts` for any custom bottom
+  cycles). `BuildWorkflow` scopes run evidence and pre-worker stop
   detection (`recent`, current-attempt `Runs`, and `RunLeft`) to the current
   attempt across owner reset/retry and `closed -> found` re-pickup, requires
   publishable worker outcomes (`ready_for_pr` or `unreviewed` without a failed

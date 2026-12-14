@@ -260,7 +260,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "check-fix",
         from: "checks",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 0,
         state: failed ? "warn" : "active",
         count: failed ? 3 : 1,
@@ -273,7 +273,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "review-fix",
         from: "review",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 1,
         state: "unused",
         count: 0,
@@ -286,7 +286,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "PR fix",
         from: "open_pr",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 2,
         state: "unused",
         count: 0,
@@ -299,7 +299,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
 }
 
 describe("computeWorkflowLayout", () => {
-  it("computes dynamic geometry for 10 stages with fanned arrival targets and docked hydrator", () => {
+  it("computes dynamic geometry for 10 stages with fanned top feedback arcs and docked hydrator below", () => {
     const layout = computeWorkflowLayout(sampleWorkflow(false));
     expect(layout.stages).toHaveLength(10);
     expect(layout.colWidth).toBe(100);
@@ -316,12 +316,14 @@ describe("computeWorkflowLayout", () => {
     expect(layout.hydrator.x).toBe(planner!.x);
     expect(layout.hydrator.callX).toBeLessThan(layout.hydrator.returnX);
 
-    // Bottom arcs targeting `agent` fan to distinct `toX` coordinates and strictly increasing `arcY`
-    expect(layout.bottomCycles).toHaveLength(3);
-    const toXs = layout.bottomCycles.map((c) => c.toX);
-    expect(new Set(toXs).size).toBe(3);
-    expect(layout.bottomCycles[0].arcY).toBeLessThan(layout.bottomCycles[1].arcY);
-    expect(layout.bottomCycles[1].arcY).toBeLessThan(layout.bottomCycles[2].arcY);
+    // All 4 feedback arcs sit on top; the 3 arcs targeting `agent` fan to distinct `toX` and strictly decreasing `arcY` (upward lanes)
+    expect(layout.topCycles).toHaveLength(4);
+    expect(layout.bottomCycles).toHaveLength(0);
+    const agentArcs = layout.topCycles.filter((c) => c.cycle.to === "agent");
+    expect(agentArcs).toHaveLength(3);
+    expect(new Set(agentArcs.map((c) => c.toX)).size).toBe(3);
+    expect(agentArcs[0].arcY).toBeGreaterThan(agentArcs[1].arcY);
+    expect(agentArcs[1].arcY).toBeGreaterThan(agentArcs[2].arcY);
   });
 
   it("scales cleanly to 12 stages with an extra injected stage and feedback cycle", () => {
@@ -372,7 +374,7 @@ describe("computeWorkflowLayout", () => {
       label: "sec-fix",
       from: "security",
       to: "agent",
-      track: "bottom",
+      track: "top",
       depth: 1, // Deliberately collides with review-fix depth to test auto-lane bump
       state: "unused",
       count: 0,
@@ -384,7 +386,7 @@ describe("computeWorkflowLayout", () => {
     const layout = computeWorkflowLayout(wf);
     expect(layout.stages).toHaveLength(12);
     expect(layout.colWidth).toBeCloseTo(83.3, 1);
-    expect(layout.bottomCycles).toHaveLength(4);
+    expect(layout.topCycles).toHaveLength(5);
     // Non-contiguous `publisher` (open_pr at 9, deploy at 11 with merged at 10) splits into 2 spans
     const pubSpans = layout.modules.filter((m) => m.id === "publisher");
     expect(pubSpans).toHaveLength(2);
@@ -392,9 +394,11 @@ describe("computeWorkflowLayout", () => {
       [9, 9],
       [11, 11],
     ]);
-    // All 4 bottom arcs arriving at `agent` must have unique fanned `toX` and unique `arcY`
-    expect(new Set(layout.bottomCycles.map((c) => c.toX)).size).toBe(4);
-    expect(new Set(layout.bottomCycles.map((c) => c.arcY)).size).toBe(4);
+    // All 4 top arcs arriving at `agent` must have unique fanned `toX` and unique `arcY`
+    const agentArcs = layout.topCycles.filter((c) => c.cycle.to === "agent");
+    expect(agentArcs).toHaveLength(4);
+    expect(new Set(agentArcs.map((c) => c.toX)).size).toBe(4);
+    expect(new Set(agentArcs.map((c) => c.arcY)).size).toBe(4);
   });
 
   it("keeps crossing and non-crossing bottom feedback arcs on distinct rows below the Hydrator pod", () => {
@@ -540,7 +544,7 @@ describe("WorkflowDiagram component", () => {
     expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("renders docked off-flow verifier pod (Repro & Verify) and jumps to verification tab on click", () => {
+  it("renders docked off-flow verifier pod (Repro & Verify) below while feedback arcs sit above, and jumps to verification tab on click", () => {
     const wf = sampleWorkflow(false);
     wf.verifier = {
       label: "verifier",
@@ -592,9 +596,11 @@ describe("WorkflowDiagram component", () => {
     const layout = computeWorkflowLayout(wf);
     expect(layout.verifier).toBeTruthy();
     expect(layout.verifier!.x).toBeGreaterThan(layout.hydrator.x + layout.hydrator.width);
-    for (const arc of layout.bottomCycles) {
-      expect(arc.arcY).toBeGreaterThanOrEqual(layout.verifier!.y + layout.verifier!.height + 18);
-    }
+    expect(layout.topCycles).toHaveLength(4);
+    expect(layout.bottomCycles).toHaveLength(0);
+    // Pods sit at y=46 so repro horizontal bus (y=10/18) clears hydrator labels at y=36
+    expect(layout.hydrator.y).toBe(46);
+    expect(layout.verifier!.y).toBe(46);
 
     const onSelectTab = vi.fn();
     render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
