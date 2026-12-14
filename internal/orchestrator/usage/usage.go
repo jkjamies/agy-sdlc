@@ -24,6 +24,7 @@ type Line struct {
 	ReviewStats   task.ReviewStats
 	AgentSeconds  float64
 	CheckSeconds  float64
+	ReproSeconds  float64
 	VerifySeconds float64
 	ReviewSeconds float64
 }
@@ -41,6 +42,7 @@ func (l *Line) add(t store.Total) {
 	l.ReviewStats.Add(t.ReviewStats)
 	l.AgentSeconds += t.AgentSeconds
 	l.CheckSeconds += t.CheckSeconds
+	l.ReproSeconds += t.ReproSeconds
 	l.VerifySeconds += t.VerifySeconds
 	l.ReviewSeconds += t.ReviewSeconds
 }

@@ -32,6 +32,8 @@ func (o *Orchestrator) step(ctx context.Context, rec *store.Record, sources []ti
 		return o.stepFound(ctx, rec, sources, now)
 	case store.Triaged:
 		return o.stepTriaged(ctx, rec, sources, now)
+	case store.Reproducing:
+		return o.stepReproducing(ctx, rec, sources, now)
 	case store.Planned:
 		return o.stepPlanned(ctx, rec, sources, now)
 	case store.Approval:
@@ -67,6 +69,12 @@ func (o *Orchestrator) stepFound(ctx context.Context, rec *store.Record, sources
 }
 
 func (o *Orchestrator) stepTriaged(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
+	if o.needsRepro(*rec) {
+		if o.isPaused() {
+			return nil
+		}
+		return o.startRepro(ctx, rec, now)
+	}
 	if o.Pool != nil {
 		return o.stepTriagedAsync(ctx, rec, sources, now)
 	}
@@ -315,6 +323,9 @@ func (o *Orchestrator) stepDropped(ctx context.Context, rec *store.Record, now t
 
 func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
 	if rec.PR == 0 {
+		if handled, err := o.stepWaitingRepro(ctx, rec, sources, now); handled || err != nil {
+			return err
+		}
 		return o.revisit(ctx, rec, sources)
 	}
 	// Linking is a courtesy: GitHub links the pull request through
@@ -663,6 +674,11 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		NoPR:             rec.NoPR,
 		ScheduleBranch:   schedBranch,
 		Issued:           o.Now(),
+	}
+	if rec.Repro != nil && rec.Repro.Status == "reproduced" {
+		rec.Task.ReproFlow = rec.Repro.FlowYAML
+		rec.Task.ReproSummary = rec.Repro.Summary
+		rec.Task.ReproScreenshots = slices.Clone(rec.Repro.Screenshots)
 	}
 	full := cfg.WithDefaults()
 	full.Account = cmp.Or(rec.Account, full.Account)

@@ -352,7 +352,7 @@ func isAgentTicketLead(line string) bool {
 	if slices.Contains(agentTicketLeads, line) {
 		return true
 	}
-	if strings.HasPrefix(line, "The agent stopped: ") || strings.HasPrefix(line, "The agent opened https://") {
+	if strings.HasPrefix(line, "The agent stopped: ") || strings.HasPrefix(line, "The agent opened https://") || strings.HasPrefix(line, "The agent could not reproduce ") {
 		return true
 	}
 	if strings.HasPrefix(line, "The agent failed ") && strings.HasSuffix(line, " and stopped.") {

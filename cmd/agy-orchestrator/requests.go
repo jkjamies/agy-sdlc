@@ -66,7 +66,7 @@ var requestName = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}\.json$`)
 
 // requestKinds are the actions a request may ask: those that change a
 // record, which the CLI otherwise makes with the orchestrator stopped.
-var requestKinds = []string{page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionPauseRecord, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun}
+var requestKinds = []string{page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionPauseRecord, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun, page.ActionRetryRepro, page.ActionSkipRepro}
 
 // requestsDir is the folder requests go in, made private if it isn't there
 // yet, and refused if it is anything but a folder only its owner can use.

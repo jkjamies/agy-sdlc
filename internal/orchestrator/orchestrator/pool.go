@@ -85,10 +85,11 @@ type foundJobReq struct {
 }
 
 type planJobReq struct {
-	rec     store.Record
-	pl      Planner
-	hydrate hydrateFunc
-	loadCtx func(string) (*ctxbundle.Bundle, error)
+	rec      store.Record
+	pl       Planner
+	hydrate  hydrateFunc
+	loadCtx  func(string) (*ctxbundle.Bundle, error)
+	reproDir string
 }
 
 // NewModelPool returns a bounded ModelPool that runs at most limit model calls
@@ -388,6 +389,9 @@ func executePlanJob(ctx context.Context, gen uint64, req planJobReq) modelResult
 	if !ok {
 		return res
 	}
+	if req.reproDir != "" && len(in.ReproScreenshots) > 0 {
+		in.ReproDir = req.reproDir
+	}
 	pr, rawRun, err := callPlanInput(ctx, req.pl, in)
 	planRun, hRun, hOut := extractHydrateRun(rawRun)
 	res.planRun = planRun
@@ -463,6 +467,7 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.Ticket.Repos = slices.Clone(rec.Ticket.Repos)
 	cp.Ticket.Components = slices.Clone(rec.Ticket.Components)
 	cp.Ticket.Labels = slices.Clone(rec.Ticket.Labels)
+	cp.Repro = store.CloneReproState(rec.Repro)
 	cp.PlanTargets = task.ClonePlanTargets(rec.PlanTargets)
 	cp.PriorTargets = task.ClonePlanTargets(rec.PriorTargets)
 	cp.VerificationPlan = rec.VerificationPlan.Clone()

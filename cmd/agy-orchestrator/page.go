@@ -197,7 +197,7 @@ func actWithNotify(o *orchestrator.Orchestrator, q queue.Dir, between chan<- fun
 			default:
 			}
 			return "Resumed. A pass starts within a minute.", nil
-		case page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionPauseRecord, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun:
+		case page.ActionRetry, page.ActionReset, page.ActionContinue, page.ActionApprove, page.ActionModel, page.ActionPauseRecord, page.ActionCancel, page.ActionAdopt, page.ActionDrop, page.ActionScheduleRun, page.ActionRetryRepro, page.ActionSkipRepro:
 		default:
 			return "", fmt.Errorf("there is no action %q", a.Kind)
 		}
@@ -227,6 +227,12 @@ func actWithNotify(o *orchestrator.Orchestrator, q queue.Dir, between chan<- fun
 			case page.ActionContinue:
 				r.err = o.Continue(a.ID)
 				r.said = a.ID + " continues from its saved patch " + next + "."
+			case page.ActionRetryRepro:
+				r.err = o.RetryRepro(a.ID)
+				r.said = a.ID + " retries bug reproduction " + next + "."
+			case page.ActionSkipRepro:
+				r.err = o.SkipRepro(a.ID)
+				r.said = a.ID + " skips bug reproduction and plans " + next + "."
 			case page.ActionModel:
 				var rec store.Record
 				if rec, r.err = o.Pick(a.ID, a.Model); r.err == nil {

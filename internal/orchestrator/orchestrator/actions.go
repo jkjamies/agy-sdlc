@@ -42,6 +42,7 @@ func (o *Orchestrator) Retry(id string) error {
 		return o.Table.Put(rec)
 	}
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
+	rec.Repro = nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	rec.Questions, rec.Discussion = nil, nil
 	rec.KeepPlan = false

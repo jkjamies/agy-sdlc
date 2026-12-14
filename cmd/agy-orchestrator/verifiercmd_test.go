@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 )
 
 func TestVerifierAndRepoVerifyCLI(t *testing.T) {
@@ -71,5 +73,45 @@ func TestVerifierAndRepoVerifyCLI(t *testing.T) {
 	c, err = loadConfig(orchPath)
 	if err != nil || c.AgentModel == nil || c.AgentModel.Verify != "gemini-3.8-flash-high" {
 		t.Fatalf("saved agent_model.verify = %+v, %v", c.AgentModel, err)
+	}
+}
+
+func TestRetryReproAndSkipReproCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("init = %d, %v", code, err)
+	}
+	orchDir := filepath.Join(home, ".agy-sdlc", "orchestrator")
+	table := store.Dir{Root: filepath.Join(orchDir, "table")}
+	rec := store.Record{
+		ID:    "BUG-1",
+		State: store.Waiting,
+		Repro: &store.ReproState{Needed: true, Status: "not_reproduced", Attempts: 2},
+	}
+	if err := table.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := retryCmd([]string{"--id", "BUG-1", "--repro", "--skip-repro"}); code == 0 || err == nil {
+		t.Fatal("expected mutual exclusion error for --repro and --skip-repro")
+	}
+	if code, err := retryCmd([]string{"--id", "BUG-1", "--repro"}); code != 0 || err != nil {
+		t.Fatalf("retry --repro = %d, %v", code, err)
+	}
+	got, _, _ := table.Get("BUG-1")
+	if got.State != store.Triaged || got.Repro.Attempts != 0 {
+		t.Fatalf("after --repro: state=%s repro=%+v", got.State, got.Repro)
+	}
+	got.State = store.Waiting
+	got.Repro.Status = "unverifiable"
+	if err := table.Put(got); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := retryCmd([]string{"--id", "BUG-1", "--skip-repro"}); code != 0 || err != nil {
+		t.Fatalf("retry --skip-repro = %d, %v", code, err)
+	}
+	got2, _, _ := table.Get("BUG-1")
+	if got2.State != store.Triaged || !got2.Repro.Skipped {
+		t.Fatalf("after --skip-repro: state=%s repro=%+v", got2.State, got2.Repro)
 	}
 }

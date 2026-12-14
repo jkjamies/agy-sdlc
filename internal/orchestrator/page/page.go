@@ -119,11 +119,13 @@ const (
 	ActionPause       = "pause"
 	ActionResume      = "resume"
 	ActionScheduleRun = "schedule-run"
+	ActionRetryRepro  = "retry-repro"
+	ActionSkipRepro   = "skip-repro"
 )
 
 // Action is something the owner asks of the page.
 type Action struct {
-	Kind string // ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, or ActionResume
+	Kind string // ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume, ActionRetryRepro, or ActionSkipRepro
 	ID   string // the record, or pull request reference for adopt
 	// Asked is when the request the page showed was recorded, for approve:
 	// a plan asked for since is one the owner hasn't seen.
@@ -134,7 +136,7 @@ type Action struct {
 }
 
 // Kinds are the actions there are.
-var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume}
+var Kinds = []string{ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionAdopt, ActionDrop, ActionPause, ActionResume, ActionRetryRepro, ActionSkipRepro}
 
 func setSecurityHeaders(w http.ResponseWriter) {
 	h := w.Header()
@@ -185,7 +187,7 @@ const (
 
 func needsRecordID(kind string) bool {
 	switch kind {
-	case ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionDrop:
+	case ActionRetry, ActionReset, ActionContinue, ActionApprove, ActionModel, ActionPauseRecord, ActionCancel, ActionDrop, ActionRetryRepro, ActionSkipRepro:
 		return true
 	default:
 		return false

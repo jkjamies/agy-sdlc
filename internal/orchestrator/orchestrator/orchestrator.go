@@ -158,6 +158,9 @@ type Orchestrator struct {
 	Hydrate func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
+	// ReproDir returns the local directory holding pre-planning bug reproduction
+	// artifacts for taskID (<record-id>-repro), or empty when unavailable.
+	ReproDir func(taskID string) string
 
 	// modelDown is set when a model call fails during a pass; the records
 	// still waiting for one wait for the next pass.
@@ -254,7 +257,7 @@ func (o *Orchestrator) advance(ctx context.Context, rec *store.Record, sources [
 }
 
 func (o *Orchestrator) advanceWithSkip(ctx context.Context, rec *store.Record, sources []tickets.Source, skip postSkip) error {
-	before := *rec
+	before := cloneRecord(*rec)
 	var errs []error
 	noteErr, handOffErr := o.post(ctx, rec, sources, skip.note, skip.handOff)
 	if err := errors.Join(noteErr, handOffErr); err != nil {
@@ -313,6 +316,7 @@ func changed(a, b store.Record) bool {
 		!slices.Equal(a.PRReviewThreadIDs, b.PRReviewThreadIDs) ||
 		!slices.Equal(a.PRReviewDispositions, b.PRReviewDispositions) ||
 		!store.EqualPRReview(a.PRReview, b.PRReview) ||
+		!store.EqualReproState(a.Repro, b.Repro) ||
 		!a.OwnerActivityAt.Equal(b.OwnerActivityAt) || !a.ReadFailingSince.Equal(b.ReadFailingSince) || a.CancelPending != b.CancelPending ||
 		a.UnlabelPending != b.UnlabelPending || a.SuppressRepickup != b.SuppressRepickup || !a.RetryAfter.Equal(b.RetryAfter)
 }
@@ -322,7 +326,7 @@ func (o *Orchestrator) usesModel(r store.Record) bool {
 	if IsSchedule(r) {
 		return false
 	}
-	return (r.State == store.Found && (o.Triager != nil || o.Hydrate != nil)) || (r.State == store.Triaged && o.Planner != nil)
+	return (r.State == store.Found && (o.Triager != nil || o.Hydrate != nil)) || (r.State == store.Triaged && !o.needsRepro(r) && o.Planner != nil)
 }
 
 func find(sources []tickets.Source, name string) (tickets.Source, error) {

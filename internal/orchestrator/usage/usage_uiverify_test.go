@@ -15,14 +15,15 @@ func TestOfAccumulatesVerifySeconds(t *testing.T) {
 		TaskID:        "UI-1",
 		Issued:        now.Add(-time.Hour),
 		FinishedAt:    now.Add(-30 * time.Minute),
-		Stage:         store.StageRun,
+		Stage:         store.StageRepro,
+		ReproSeconds:  14.0,
 		VerifySeconds: 22.5,
 	})
 	sum := Of([]store.Record{rec}, now)
-	if sum.AllTime.VerifySeconds != 22.5 {
-		t.Fatalf("AllTime.VerifySeconds = %v, want 22.5", sum.AllTime.VerifySeconds)
+	if sum.AllTime.VerifySeconds != 22.5 || sum.AllTime.ReproSeconds != 14.0 {
+		t.Fatalf("AllTime VerifySeconds=%v ReproSeconds=%v", sum.AllTime.VerifySeconds, sum.AllTime.ReproSeconds)
 	}
-	if len(sum.Windows) == 0 || sum.Windows[0].All.VerifySeconds != 22.5 {
-		t.Fatalf("Window[0].All.VerifySeconds = %v, want 22.5", sum.Windows[0].All.VerifySeconds)
+	if len(sum.Windows) == 0 || sum.Windows[0].All.VerifySeconds != 22.5 || sum.Windows[0].All.ReproSeconds != 14.0 {
+		t.Fatalf("Window[0].All VerifySeconds=%v ReproSeconds=%v", sum.Windows[0].All.VerifySeconds, sum.Windows[0].All.ReproSeconds)
 	}
 }

@@ -101,7 +101,7 @@ func waiting(recs []store.Record, id string) *store.Record {
 		if r.Task.ID != id {
 			continue
 		}
-		if (r.State == store.Queued && r.Task.Kind == task.KindNew) || (r.State == store.Fixing && r.Task.Kind == task.KindResolve) {
+		if (r.State == store.Queued && r.Task.Kind == task.KindNew) || (r.State == store.Fixing && r.Task.Kind == task.KindResolve) || (r.State == store.Reproducing && r.Task.Kind == task.KindRepro) {
 			return r
 		}
 	}
@@ -142,6 +142,9 @@ func leftFixing(rec store.Record) bool {
 func (o *Orchestrator) apply(ctx context.Context, rec *store.Record, r queue.Done) error {
 	o.count(rec, r)
 	now := o.Now()
+	if rec.Task.Kind == task.KindRepro {
+		return o.applyRepro(rec, r, now)
+	}
 	fix := rec.Task.Kind == task.KindResolve
 	reason := publish.Scrub(r.Reason)
 	switch r.Outcome {

@@ -303,6 +303,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		PrepareMirror:   e.prepareMirror(dirs.Outputs.State),
 		Hydrate:         fallbackHyd.fallbackFunc(),
 		LoadContext:     loadCachedContext(ctxStore),
+		ReproDir:        dirs.ReproDir,
 	}
 	if agents != nil {
 		o.Triager, o.Planner = agents, agents
