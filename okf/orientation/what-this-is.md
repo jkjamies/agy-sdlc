@@ -7,7 +7,7 @@ sensitivity: internal
 bundle: agy-sdlc
 status: stable
 generated: { by: human:jkjamies, at: 2026-11-09T20:30:00Z }
-verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T22:03:00Z }]
+verified: [{ by: human:jkjamies, at: 2026-11-10T22:00:00Z }, { by: agent:antigravity, at: 2026-11-14T01:26:00Z }, { by: human:jkjamies, at: 2026-11-18T15:52:00Z }, { by: agent:antigravity, at: 2026-11-30T15:30:00Z }, { by: agent:antigravity, at: 2026-12-09T22:03:00Z }, { by: agent:antigravity, at: 2026-12-17T15:37:00Z }]
 ---
 
 # What this is
@@ -125,8 +125,8 @@ intricacies of real engineering teams:
   ([run](/workflows/run.md), [publish](/workflows/publish.md)).
 - **Lifecycle controls & triggers:** global and per-record `pause`, pre-PR
   `cancel` (unlabeling and clearing local state), post-PR `drop` and `adopt`
-  for existing open PRs, and wake-aware `once`/`daily`/`weekly` scheduled
-  prompts in PR or branch-only (`pr: false`) mode.
+  for existing open PRs, and wake-aware `once`/`1h`/`3h`/`6h`/`12h`/`daily`/`weekly`
+  scheduled prompts in PR or branch-only (`pr: false`) mode.
 - **Local loopback Web UI:** a dark/light accessible control plane guarded by
   an ephemeral 32-byte key in the URL path, zero cookies, SHA-256 CSP, live
   modular workflow diagrams, and full setup parity with the CLI

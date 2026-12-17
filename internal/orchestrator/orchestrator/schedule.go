@@ -21,6 +21,10 @@ import (
 // Schedule cadences.
 const (
 	CadenceOnce   = "once"
+	Cadence1h     = "1h"
+	Cadence3h     = "3h"
+	Cadence6h     = "6h"
+	Cadence12h    = "12h"
 	CadenceDaily  = "daily"
 	CadenceWeekly = "weekly"
 
@@ -38,6 +42,13 @@ var (
 	scheduleAtPattern = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])$`)
 	slugNonAlnum      = regexp.MustCompile(`[^a-z0-9]+`)
 )
+
+var scheduleIntervals = map[string]int{
+	Cadence1h:  1,
+	Cadence3h:  3,
+	Cadence6h:  6,
+	Cadence12h: 12,
+}
 
 var scheduleWeekdays = map[string]time.Weekday{
 	"mon": time.Monday,
@@ -130,12 +141,12 @@ func (s Schedule) Validate() error {
 		errs = append(errs, fmt.Errorf("schedule %q prompt matched credential rule %s", s.ID, found[0]))
 	}
 	switch s.Cadence {
-	case CadenceOnce:
+	case CadenceOnce, Cadence1h, Cadence3h, Cadence6h, Cadence12h:
 		if s.At != "" {
-			errs = append(errs, fmt.Errorf("schedule %q with cadence once must not set at", s.ID))
+			errs = append(errs, fmt.Errorf("schedule %q with cadence %s must not set at", s.ID, s.Cadence))
 		}
 		if s.Day != "" {
-			errs = append(errs, fmt.Errorf("schedule %q with cadence once must not set day", s.ID))
+			errs = append(errs, fmt.Errorf("schedule %q with cadence %s must not set day", s.ID, s.Cadence))
 		}
 	case CadenceDaily:
 		if !scheduleAtPattern.MatchString(s.At) {
@@ -152,7 +163,7 @@ func (s Schedule) Validate() error {
 			errs = append(errs, fmt.Errorf("schedule %q with cadence weekly needs day (mon, tue, wed, thu, fri, sat, or sun)", s.ID))
 		}
 	default:
-		errs = append(errs, fmt.Errorf("schedule %q cadence %q must be once, daily, or weekly", s.ID, s.Cadence))
+		errs = append(errs, fmt.Errorf("schedule %q cadence %q must be once, 1h, 3h, 6h, 12h, daily, or weekly", s.ID, s.Cadence))
 	}
 	return errors.Join(errs...)
 }
@@ -209,6 +220,14 @@ func ScheduleSlug(title string, existing []Schedule) string {
 // When returns a human-readable description of when s runs.
 func (s Schedule) When() string {
 	switch s.Cadence {
+	case Cadence1h:
+		return "every hour"
+	case Cadence3h:
+		return "every 3 hours"
+	case Cadence6h:
+		return "every 6 hours"
+	case Cadence12h:
+		return "every 12 hours"
 	case CadenceDaily:
 		return "daily at " + s.At
 	case CadenceWeekly:
@@ -255,6 +274,10 @@ func (s Schedule) slotID(now time.Time) (string, bool) {
 		}
 		return fmt.Sprintf("SCHED-%s-%s", s.ID, slotDate.Format("20060102")), true
 	default:
+		if hours, ok := scheduleIntervals[s.Cadence]; ok {
+			bucket := (local.Hour() / hours) * hours
+			return fmt.Sprintf("SCHED-%s-%s-%02d", s.ID, local.Format("20060102"), bucket), true
+		}
 		return "", false
 	}
 }

@@ -40,7 +40,7 @@ flowchart TB
     subgraph Triggers["Untrusted Triggers & Inputs"]
         GH["GitHub Issues<br/>(assigned to owner + AGY)"]
         JIRA["Jira Cloud<br/>(scoped or unscoped token)"]
-        SCHED["Scheduled Prompts<br/>(once / daily / weekly)"]
+        SCHED["Scheduled Prompts<br/>(once / 1h / 3h / 6h / 12h / daily / weekly)"]
         PRIN["GitHub PR Events<br/>(threads, CI checks, owner comments, /sync)"]
         WH["Signed Webhooks<br/>(HMAC-SHA256 hint only)"]
     end
