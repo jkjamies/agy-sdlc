@@ -74,11 +74,19 @@ export function SchedulesSection({
     }
   };
 
+  const needsDay = drawerDraft?.cadence === "weekly";
+  const needsAt = drawerDraft?.cadence === "daily" || drawerDraft?.cadence === "weekly";
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!drawerDraft) return;
     const session = drawerSessionRef.current;
-    const { isEdit: _isEdit, ...payload } = drawerDraft;
+    const { isEdit: _isEdit, ...rest } = drawerDraft;
+    const payload = {
+      ...rest,
+      day: needsDay ? rest.day : "",
+      at: needsAt ? rest.at : "",
+    };
     const ok = await runAction("sched-save", "schedule", payload, "Saved schedule.");
     if (ok && drawerSessionRef.current === session) closeDrawer();
   };
@@ -120,7 +128,7 @@ export function SchedulesSection({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold">{s.title || s.id}</span>
                   <span className="pill pill-muted font-mono">{s.repo}</span>
-                  <span className="pill pill-brand">{s.when || `${s.cadence} ${s.at}`}</span>
+                  <span className="pill pill-brand">{s.when || (s.at ? `${s.cadence} ${s.at}` : s.cadence)}</span>
                   {s.pr ? <span className="pill pill-active">PR</span> : null}
                   {s.branch ? <span className="pill pill-muted font-mono">{s.branch}</span> : null}
                 </div>
@@ -286,6 +294,10 @@ export function SchedulesSection({
                         }
                       >
                         <option value="once">Once</option>
+                        <option value="1h">Every 1 hour</option>
+                        <option value="3h">Every 3 hours</option>
+                        <option value="6h">Every 6 hours</option>
+                        <option value="12h">Every 12 hours</option>
                         <option value="daily">Daily</option>
                         <option value="weekly">Weekly</option>
                       </select>
@@ -294,6 +306,7 @@ export function SchedulesSection({
                       <span className="font-semibold text-[var(--muted)]">Day</span>
                       <select
                         className="field-input w-full text-xs"
+                        disabled={!needsDay}
                         value={drawerDraft.day}
                         onChange={(e) =>
                           setDrawerDraft((d) => (d ? { ...d, day: e.target.value } : d))
@@ -312,6 +325,7 @@ export function SchedulesSection({
                       <span className="font-semibold text-[var(--muted)]">At (HH:MM)</span>
                       <input
                         type="text"
+                        disabled={!needsAt}
                         className="field-input w-full font-mono text-xs"
                         value={drawerDraft.at}
                         onChange={(e) =>
