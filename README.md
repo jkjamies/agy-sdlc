@@ -3,8 +3,9 @@
 A repo-agnostic framework that connects ticket sources (GitHub Issues and
 Jira), scheduled prompts, and adopted pull requests to GitHub repositories.
 - **When it runs:** for a ticket assigned to its owner and labeled `AGY`, for a
-  scheduled prompt (`once`, `daily` or `weekly`) in `orchestrator.json`, or
-  when the owner adopts an open pull request on GitHub (`adopt`).
+  scheduled prompt (`once`, `1h`, `3h`, `6h`, `12h`, `daily` or `weekly`) in
+  `orchestrator.json`, or when the owner adopts an open pull request on GitHub
+  (`adopt`).
 - **What it does:** hydrates ticket context (native comments/links/attachments
   plus opt-in read-only MCP tools), routes and plans the work in a read-only
   checkout (with interactive grill-me open questions and `/replan` discussion

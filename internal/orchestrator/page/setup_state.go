@@ -143,7 +143,7 @@ type ScheduleState struct {
 	Cadence string
 	Day     string
 	At      string
-	When    string // such as "once", "daily at 09:00", "weekly on Mon at 09:00"
+	When    string // such as "once", "every hour", "every 6 hours", "daily at 09:00", "weekly on Mon at 09:00"
 	PR      bool
 	Branch  string // such as "agy/sched-kt-to-go"
 	Off     bool
