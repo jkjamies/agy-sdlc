@@ -82,7 +82,37 @@ func TestScheduleValidationAndSlug(t *testing.T) {
 		t.Fatalf("once When() = %q", got)
 	}
 
-	if err := ValidateSchedules([]Schedule{valid, weekly, once}); err != nil {
+	allSchedules := []Schedule{valid, weekly, once}
+	for _, tc := range []struct {
+		id      string
+		raw     string
+		cadence string
+		when    string
+	}{
+		{"hourly-1h", " 1H ", Cadence1h, "every hour"},
+		{"hourly-3h", "3h", Cadence3h, "every 3 hours"},
+		{"hourly-6h", "6h", Cadence6h, "every 6 hours"},
+		{"hourly-12h", "12h", Cadence12h, "every 12 hours"},
+	} {
+		sc := valid
+		sc.ID = tc.id
+		sc.Cadence = tc.raw
+		sc.At = ""
+		sc.Day = ""
+		sc.Normalize()
+		if sc.Cadence != tc.cadence || sc.At != "" {
+			t.Fatalf("%s Normalize() = %+v", tc.id, sc)
+		}
+		if err := sc.Validate(); err != nil {
+			t.Fatalf("%s Validate() = %v", tc.id, err)
+		}
+		if got := sc.When(); got != tc.when {
+			t.Fatalf("%s When() = %q, want %q", tc.id, got, tc.when)
+		}
+		allSchedules = append(allSchedules, sc)
+	}
+
+	if err := ValidateSchedules(allSchedules); err != nil {
 		t.Fatalf("ValidateSchedules() = %v", err)
 	}
 	if err := ValidateSchedules([]Schedule{valid, valid}); err == nil || !strings.Contains(err.Error(), "duplicate") {
@@ -122,6 +152,13 @@ func TestScheduleValidationAndSlug(t *testing.T) {
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: strings.Repeat("a", 16001), Cadence: "daily", At: "09:00"},
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "ghp_0123456789abcdefghijklmnopqrstuvwxyz", Cadence: "daily", At: "09:00"},
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "hourly"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "2h"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "4h"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "24h"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "1h", At: "09:00"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "3h", Day: "mon"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "6h", At: "00:00"},
+		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "12h", Day: "fri"},
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "once", At: "09:00"},
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "daily", Day: "mon", At: "09:00"},
 		{ID: "ok", Repo: "kodalitywasm", Title: "t", Prompt: "p", Cadence: "daily", At: "25:00"},
@@ -398,5 +435,157 @@ func TestWeeklyAndOnceSchedulesAndRunSchedule(t *testing.T) {
 	}
 	if _, err := e.o.RunSchedule(ctx, "once-shot"); err == nil {
 		t.Fatal("RunSchedule with broken Schedules() succeeded")
+	}
+}
+
+func TestIntervalSchedulesWindowBoundariesAndAntiStacking(t *testing.T) {
+	t.Parallel()
+
+	// Table-test wall-clock bucket boundaries for 1h, 3h, 6h, and 12h cadences.
+	const maxID = "a2345678901234567890123456789012"
+	if len(maxID) != 32 || !ValidScheduleID(maxID) {
+		t.Fatalf("maxID %q len=%d valid=%v", maxID, len(maxID), ValidScheduleID(maxID))
+	}
+	day := func(hour, minute int) time.Time {
+		return time.Date(2026, 10, 13, hour, minute, 0, 0, time.Local)
+	}
+	for _, tc := range []struct {
+		cadence string
+		at      time.Time
+		want    string
+	}{
+		{Cadence1h, day(0, 0), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence1h, day(0, 59), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence1h, day(1, 0), "SCHED-" + maxID + "-20261013-01"},
+		{Cadence1h, day(14, 35), "SCHED-" + maxID + "-20261013-14"},
+		{Cadence1h, day(23, 59), "SCHED-" + maxID + "-20261013-23"},
+
+		{Cadence3h, day(0, 0), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence3h, day(2, 59), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence3h, day(3, 0), "SCHED-" + maxID + "-20261013-03"},
+		{Cadence3h, day(5, 59), "SCHED-" + maxID + "-20261013-03"},
+		{Cadence3h, day(6, 0), "SCHED-" + maxID + "-20261013-06"},
+		{Cadence3h, day(14, 35), "SCHED-" + maxID + "-20261013-12"},
+		{Cadence3h, day(21, 0), "SCHED-" + maxID + "-20261013-21"},
+		{Cadence3h, day(23, 59), "SCHED-" + maxID + "-20261013-21"},
+
+		{Cadence6h, day(0, 0), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence6h, day(5, 59), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence6h, day(6, 0), "SCHED-" + maxID + "-20261013-06"},
+		{Cadence6h, day(11, 59), "SCHED-" + maxID + "-20261013-06"},
+		{Cadence6h, day(12, 0), "SCHED-" + maxID + "-20261013-12"},
+		{Cadence6h, day(14, 35), "SCHED-" + maxID + "-20261013-12"},
+		{Cadence6h, day(18, 0), "SCHED-" + maxID + "-20261013-18"},
+		{Cadence6h, day(23, 59), "SCHED-" + maxID + "-20261013-18"},
+
+		{Cadence12h, day(0, 0), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence12h, day(11, 59), "SCHED-" + maxID + "-20261013-00"},
+		{Cadence12h, day(12, 0), "SCHED-" + maxID + "-20261013-12"},
+		{Cadence12h, day(14, 35), "SCHED-" + maxID + "-20261013-12"},
+		{Cadence12h, day(23, 59), "SCHED-" + maxID + "-20261013-12"},
+	} {
+		slot, due := (Schedule{ID: maxID, Cadence: tc.cadence}).slotID(tc.at)
+		if !due || slot != tc.want {
+			t.Errorf("slotID(%s, %v) = %q, %v; want %q, true", tc.cadence, tc.at, slot, due, tc.want)
+		}
+		if !store.ValidID(slot) || !task.ValidID(slot) {
+			t.Errorf("slot %q failed ValidID (len=%d)", slot, len(slot))
+		}
+	}
+
+	// End-to-end Orchestrator.Tick behavior for a 3h branch-only schedule.
+	e := newEnv(t)
+	e.src.tickets = nil
+
+	clock := time.Date(2026, 10, 13, 9, 15, 0, 0, time.Local)
+	e.o.Now = func() time.Time { return clock }
+	e.q.Now = e.o.Now
+
+	sched := Schedule{
+		ID:      "tidy-3h",
+		Repo:    "kodalitywasm",
+		Title:   "Periodic tidy",
+		Prompt:  "Run a quick cleanup pass.",
+		Cadence: Cadence3h,
+		PR:      false,
+	}
+	var branchOnRemote bool
+	disableCalls := 0
+	e.o.Repos = func(name string) (repoconfig.Config, error) {
+		return repoconfig.Config{Name: name, CloneURL: "https://github.com/o/r.git", BaseBranch: "main", Budget: task.Budget{MaxTokens: 750_000}}, nil
+	}
+	e.o.BranchExists = func(_ context.Context, _, branch string) (bool, error) {
+		return branchOnRemote && branch == "agy/sched-tidy-3h", nil
+	}
+	e.o.Schedules = func() ([]Schedule, error) { return []Schedule{sched}, nil }
+	e.o.DisableSchedule = func(string) error {
+		disableCalls++
+		return nil
+	}
+
+	// 09:15 triggers [09:00, 12:00) window and does not disable the schedule.
+	e.tick(t)
+	if disableCalls != 0 {
+		t.Fatalf("DisableSchedule called %d times for 3h schedule", disableCalls)
+	}
+	const win1 = "SCHED-tidy-3h-20261013-09"
+	rec1, ok, err := e.table.Get(win1)
+	if err != nil || !ok || rec1.State != store.Queued {
+		t.Fatalf("window 1 record = %+v, ok=%v, err=%v", rec1, ok, err)
+	}
+
+	// Re-ticking at 09:45 while active in the same window must not stack.
+	clock = time.Date(2026, 10, 13, 9, 45, 0, 0, time.Local)
+	e.tick(t)
+	if recs, _ := e.table.List(); len(recs) != 1 {
+		t.Fatalf("same-window active tick stacked records: %+v", recs)
+	}
+
+	// Complete win1 and re-tick at 11:59 (still inside [09:00, 12:00)) -> must not spawn again.
+	e.work(t, task.ReadyForPR, "tidied")
+	e.gh.unreviewed = "CodeRabbit CLI review is off for this repo"
+	e.tick(t)
+	e.gh.unreviewed = ""
+	branchOnRemote = true
+	rec1, _, _ = e.table.Get(win1)
+	if rec1.State != store.Merged {
+		t.Fatalf("win1 after publish = %+v; want merged", rec1)
+	}
+	clock = time.Date(2026, 10, 13, 11, 59, 0, 0, time.Local)
+	e.tick(t)
+	if recs, _ := e.table.List(); len(recs) != 1 {
+		t.Fatalf("same-window completed tick stacked records: %+v", recs)
+	}
+
+	// Advancing to 12:05 crosses into [12:00, 15:00) -> spawns SCHED-tidy-3h-20261013-12.
+	clock = time.Date(2026, 10, 13, 12, 5, 0, 0, time.Local)
+	e.tick(t)
+	const win2 = "SCHED-tidy-3h-20261013-12"
+	rec2, ok, _ := e.table.Get(win2)
+	if !ok || rec2.State != store.Queued || rec2.Task.BaseRef != "agy/sched-tidy-3h" {
+		t.Fatalf("window 2 record = %+v, ok=%v", rec2, ok)
+	}
+
+	// While win2 is still active, advancing across multiple windows to 19:00 must not spawn a new record.
+	clock = time.Date(2026, 10, 13, 19, 0, 0, 0, time.Local)
+	e.tick(t)
+	if recs, _ := e.table.List(); len(recs) != 2 {
+		t.Fatalf("active run failed to block later window: %+v", recs)
+	}
+
+	// Complete win2, then simulate waking after 2 days at 2026-10-15 16:20 -> spawns only current window -15.
+	e.work(t, task.ReadyForPR, "tidied again")
+	e.gh.unreviewed = "CodeRabbit CLI review is off for this repo"
+	e.tick(t)
+	e.gh.unreviewed = ""
+	clock = time.Date(2026, 10, 15, 16, 20, 0, 0, time.Local)
+	e.tick(t)
+	recs, _ := e.table.List()
+	if len(recs) != 3 {
+		t.Fatalf("expected 3 records after wake (no backfill), got %d: %+v", len(recs), recs)
+	}
+	const win3 = "SCHED-tidy-3h-20261015-15"
+	if rec3, ok, _ := e.table.Get(win3); !ok || rec3.State != store.Queued {
+		t.Fatalf("wake record = %+v, ok=%v; want %s queued", rec3, ok, win3)
 	}
 }
