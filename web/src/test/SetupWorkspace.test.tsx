@@ -407,4 +407,75 @@ describe("SetupWorkspace", () => {
     expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Restart" })).not.toBeInTheDocument();
   });
+
+  it("offers 1h, 3h, 6h, and 12h cadences, disables Day/At when unused, and submits cleared fields", async () => {
+    const client = new ApiClient("/k/api");
+    vi.spyOn(client, "getSetup").mockResolvedValue(makeSetupResponse());
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved schedule." });
+
+    render(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="schedules"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-schedules-section")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "New schedule" }));
+
+    const cadenceSelect = screen.getByLabelText("Cadence") as HTMLSelectElement;
+    const optionValues = Array.from(cadenceSelect.options).map((o) => ({ value: o.value, label: o.text }));
+    expect(optionValues).toEqual([
+      { value: "once", label: "Once" },
+      { value: "1h", label: "Every 1 hour" },
+      { value: "3h", label: "Every 3 hours" },
+      { value: "6h", label: "Every 6 hours" },
+      { value: "12h", label: "Every 12 hours" },
+      { value: "daily", label: "Daily" },
+      { value: "weekly", label: "Weekly" },
+    ]);
+
+    const daySelect = screen.getByLabelText("Day") as HTMLSelectElement;
+    const atInput = screen.getByLabelText("At (HH:MM)") as HTMLInputElement;
+
+    // Weekly enables both Day and At.
+    expect(daySelect).not.toBeDisabled();
+    expect(atInput).not.toBeDisabled();
+
+    // Daily disables Day only.
+    fireEvent.change(cadenceSelect, { target: { value: "daily" } });
+    expect(daySelect).toBeDisabled();
+    expect(atInput).not.toBeDisabled();
+
+    // 6h disables both Day and At.
+    fireEvent.change(cadenceSelect, { target: { value: "6h" } });
+    expect(daySelect).toBeDisabled();
+    expect(atInput).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("ID"), { target: { value: "six-hour-audit" } });
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Six hour audit" } });
+    fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Check build health." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save schedule" }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("schedule", {
+        id: "six-hour-audit",
+        repo: "api",
+        title: "Six hour audit",
+        prompt: "Check build health.",
+        cadence: "6h",
+        day: "",
+        at: "",
+        pr: true,
+      });
+    });
+  });
 });
