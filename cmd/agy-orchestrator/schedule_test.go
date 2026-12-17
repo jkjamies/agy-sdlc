@@ -156,6 +156,69 @@ func TestScheduleCLIAndSetupFlow(t *testing.T) {
 	if _, err := s.ScheduleRemove("weekly-audit"); err != nil {
 		t.Fatalf("s.ScheduleRemove = %v", err)
 	}
+	// Verify CLI and Setup page handling for 1h, 3h, 6h, and 12h cadences.
+	hourlyArgs := append([]string{
+		"set",
+		"--id", "six-hour-scan",
+		"--repo", "demo",
+		"--title", "Six hour scan",
+		"--prompt", "Scan repository every 6 hours.",
+		"--cadence", "6h",
+	}, flags...)
+	if code, err := scheduleCmd(hourlyArgs); code != 0 || err != nil {
+		t.Fatalf("schedule set 6h = %d, %v", code, err)
+	}
+	var found6h *page.ScheduleState
+	for _, sc := range s.State().Schedules {
+		if sc.ID == "six-hour-scan" {
+			found6h = &sc
+			break
+		}
+	}
+	if found6h == nil || found6h.Cadence != "6h" || found6h.When != "every 6 hours" || found6h.Day != "" || found6h.At != "" {
+		t.Fatalf("six-hour-scan state = %+v", found6h)
+	}
+	if _, err := s.ScheduleRemove("six-hour-scan"); err != nil {
+		t.Fatalf("s.ScheduleRemove(six-hour-scan) = %v", err)
+	}
+	for _, tc := range []struct {
+		cadence string
+		want    string
+	}{
+		{"1h", "every hour"},
+		{"3h", "every 3 hours"},
+		{"6h", "every 6 hours"},
+		{"12h", "every 12 hours"},
+	} {
+		sid := "sched-" + tc.cadence
+		said, err := s.ScheduleSet(page.ScheduleForm{
+			ID:      sid,
+			Repo:    "demo",
+			Title:   "Periodic " + tc.cadence,
+			Prompt:  "Check repo.",
+			Cadence: tc.cadence,
+			Day:     "mon",
+			At:      "09:00",
+			PR:      true,
+		})
+		if err != nil || !strings.Contains(said, tc.want) {
+			t.Fatalf("s.ScheduleSet(%s) = %q, %v", tc.cadence, said, err)
+		}
+		var saved *page.ScheduleState
+		for _, sc := range s.State().Schedules {
+			if sc.ID == sid {
+				saved = &sc
+				break
+			}
+		}
+		if saved == nil || saved.Cadence != tc.cadence || saved.When != tc.want || saved.Day != "" || saved.At != "" {
+			t.Fatalf("saved %s state = %+v", tc.cadence, saved)
+		}
+		if _, err := s.ScheduleRemove(sid); err != nil {
+			t.Fatalf("s.ScheduleRemove(%s) = %v", sid, err)
+		}
+	}
+
 	if code, err := scheduleCmd(append([]string{"remove", id}, flags...)); code != 0 || err != nil {
 		t.Fatalf("schedule remove = %d, %v", code, err)
 	}
@@ -171,6 +234,8 @@ func TestScheduleCLIAndSetupFlow(t *testing.T) {
 		append([]string{"set", "--prompt", "a", "--prompt-file", promptFile}, flags...),
 		append([]string{"set", "--repo", "bad/repo", "--title", "t", "--prompt", "p"}, flags...),
 		append([]string{"set", "--repo", "missing", "--title", "t", "--prompt", "p"}, flags...),
+		append([]string{"set", "--repo", "demo", "--title", "t", "--prompt", "p", "--cadence", "2h"}, flags...),
+		append([]string{"set", "--repo", "demo", "--title", "t", "--prompt", "p", "--cadence", "6h", "--at", "09:00"}, flags...),
 		append([]string{"on"}, flags...),
 		append([]string{"on", "Bad_ID"}, flags...),
 		append([]string{"on", "missing"}, flags...),

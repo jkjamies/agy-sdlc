@@ -2,14 +2,14 @@
   "darwin": {
     "total": 88.7,
     "packages": {
-      "cmd/agy-orchestrator": 86.5,
+      "cmd/agy-orchestrator": 86.7,
       "cmd/agy-worker": 69.2,
       "internal/hydrator/hydrator": 69.5,
       "internal/orchestrator/doctor": 95.2,
       "internal/orchestrator/intake": 90.4,
       "internal/orchestrator/launchd": 97,
       "internal/orchestrator/notify": 86.4,
-      "internal/orchestrator/orchestrator": 94.9,
+      "internal/orchestrator/orchestrator": 95.2,
       "internal/orchestrator/page": 98.3,
       "internal/orchestrator/store": 92.9,
       "internal/orchestrator/tickets": 93.8,

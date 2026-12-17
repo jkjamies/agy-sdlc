@@ -168,7 +168,7 @@ Every file setup writes changes from the CLI or the page, never by hand:
 | CodeRabbit Verify (PR-comment-only: posts `@coderabbitai verify` once per PR on Ready for `medium`/`high`-risk tickets; CodeRabbit-side Verify setup is manual per project) | `repo coderabbit-verify NAME on` or `off`, or `--coderabbit-verify=true` on `repo set` | Repos, **CodeRabbit Verify** switch |
 | how each ticket's model is chosen: the default, the plan model, the hydrator model and the rules | `model set --default M --plan P --hydrator H --rule "feature high = M"` | Agent models, **Save** |
 | ticket context hydrator attachment limits, MCP token ceiling and opt-in MCP tools | `hydrator status\|set [--max-file-mb N] [--max-total-mb N] [--max-files N] [--max-tokens N]` / `hydrator mcp sync\|status\|set [--tool SERVER/TOOL]... [--no-tools]` | Context hydrator, **Save** / **Hydrator MCP settings** |
-| scheduled prompts (`once`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
+| scheduled prompts (`once`, `1h`, `3h`, `6h`, `12h`, `daily` or `weekly`, with pull request or branch-only delivery) | `schedule set --repo R --title T --prompt P`, `schedule on\|off ID`, `schedule run ID`, `schedule remove ID` | Scheduled prompts |
 | one ticket's model | `model pick ID M`, or `auto` | the record's page, **Use it from the next run** |
 | Jira | `jira set` | Jira, **Test and save** |
 | Jira's tickets taken, or not | `jira on` or `off` | Jira, **Stop taking Jira tickets** |
