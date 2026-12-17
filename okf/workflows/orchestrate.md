@@ -82,9 +82,10 @@ others:
    the primary record). Each enabled scheduled prompt (`schedules` in
    `orchestrator.json`) is evaluated
    with wake-aware anti-stacking guards and spawns at most one record for the
-   current window (`SCHED-<id>-<YYYYMMDD>` for `daily`/`weekly`, or
-   `SCHED-<id>-1` for `once`, which then pauses itself), only when no record
-   for that schedule is still active.
+   current window (`SCHED-<id>-<YYYYMMDD>` for `daily`/`weekly`,
+   `SCHED-<id>-<YYYYMMDD>-<HH>` for `1h`/`3h`/`6h`/`12h`, or `SCHED-<id>-1` for
+   `once`, which then pauses itself), only when no record for that schedule is
+   still active.
 2. **Results.** Each report the worker left in the [queue](/modules/queue.md)
    moves its record on, and is then removed. A report moves only the record
    waiting for that very task, `queued` for a new task or `fixing` for a fix
@@ -535,10 +536,12 @@ one-shot prompts without a Jira or GitHub ticket:
   "schedule:<id>"`) is still active (not `merged`, `closed`, `declined` or
   `dropped`), and its deterministic current-window slot key
   (`SCHED-<id>-<YYYYMMDD>` for `daily` and `weekly` once local time has reached
-  `at`, or `SCHED-<id>-1` for `once`) runs at most once per window even if the
-  Mac wakes after days of sleep. A `once` schedule automatically sets `off:
-  true` once queued; **Run now** on the page or `schedule run ID` queues the
-  next `SCHED-<id>-<seq>` if none is active.
+  `at`, `SCHED-<id>-<YYYYMMDD>-<HH>` for `1h`, `3h`, `6h`, and `12h` in local
+  time with `HH` floored to a multiple of the interval—`00..23`, `00`/`03`..`21`,
+  `00`/`06`/`12`/`18`, and `00`/`12`—or `SCHED-<id>-1` for `once`) runs at most
+  once per window even if the Mac wakes after days of sleep. A `once` schedule
+  automatically sets `off: true` once queued; **Run now** on the page or
+  `schedule run ID` queues the next `SCHED-<id>-<seq>` if none is active.
 - **Direct to queue:** because the owner wrote the prompt in
   `orchestrator.json`, a scheduled record skips triage, planning and
   `/approve`, moving straight from `found` to `queued`. If the worker reports
