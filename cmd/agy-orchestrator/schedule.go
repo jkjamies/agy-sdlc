@@ -19,7 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 )
 
-const scheduleUsage = "usage: agy-orchestrator schedule list | schedule set --repo REPO --title TITLE --prompt PROMPT|--prompt-file FILE [--id ID] [--cadence once|daily|weekly] [--day DAY] [--at HH:MM] [--pr=true|false] | schedule on|off ID | schedule run ID | schedule remove ID"
+const scheduleUsage = "usage: agy-orchestrator schedule list | schedule set --repo REPO --title TITLE --prompt PROMPT|--prompt-file FILE [--id ID] [--cadence once|1h|3h|6h|12h|daily|weekly] [--day DAY] [--at HH:MM] [--pr=true|false] | schedule on|off ID | schedule run ID | schedule remove ID"
 
 // scheduleCmd lists, adds, updates, enables, pauses, runs, or removes
 // scheduled prompts in orchestrator.json.
@@ -82,7 +82,7 @@ func scheduleSetCmd(args []string) (int, error) {
 	title := fs.String("title", "", "commit and pull request title")
 	prompt := fs.String("prompt", "", "the prompt for the agent")
 	promptFile := fs.String("prompt-file", "", "read the prompt from this file")
-	cadence := fs.String("cadence", orchestrator.CadenceDaily, "schedule cadence: once, daily, or weekly")
+	cadence := fs.String("cadence", orchestrator.CadenceDaily, "schedule cadence: once, 1h, 3h, 6h, 12h, daily, or weekly")
 	day := fs.String("day", "", "day of week for weekly schedules: mon..sun")
 	at := fs.String("at", "", "24-hour time HH:MM for daily and weekly schedules (default 09:00)")
 	pr := fs.Bool("pr", true, "true opens a pull request; false pushes to agy/sched-<id> without a pull request")
@@ -373,7 +373,7 @@ func (s *setup) ScheduleSet(f page.ScheduleForm) (string, error) {
 	day := strings.ToLower(strings.TrimSpace(f.Day))
 	at := strings.TrimSpace(f.At)
 	switch cadence {
-	case orchestrator.CadenceOnce:
+	case orchestrator.CadenceOnce, orchestrator.Cadence1h, orchestrator.Cadence3h, orchestrator.Cadence6h, orchestrator.Cadence12h:
 		day, at = "", ""
 	case orchestrator.CadenceDaily:
 		day = ""
