@@ -328,9 +328,10 @@ ticket when no `Router` is configured or routing is ambiguous)
 - **`"picked_up": false`** stops the comment the orchestrator posts on a
   ticket when the agent starts its work ([orchestrate](/workflows/orchestrate.md)).
 - **`"schedules"`** lists scheduled prompts (`id`, `repo`, `title`, `prompt`,
-  `cadence` as `once`, `daily` or `weekly`, `day`, `at`, `pr`, and `off`),
-  added and managed from the page's **Scheduled prompts** panel or with
-  `agy-orchestrator schedule` ([orchestrate](/workflows/orchestrate.md)).
+  `cadence` as `once`, `1h`, `3h`, `6h`, `12h`, `daily` or `weekly`, `day`, `at`,
+  `pr`, and `off`), added and managed from the page's **Scheduled prompts**
+  panel or with `agy-orchestrator schedule`
+  ([orchestrate](/workflows/orchestrate.md)).
 - **`"teams"`** configures optional Microsoft Teams Workflows channel threads
   (`webhook_file`, `off`), managed via `teams set|test|on|off` and the Setup
   page ([notify](/modules/notify.md)).
