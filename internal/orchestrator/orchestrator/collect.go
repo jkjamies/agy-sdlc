@@ -44,7 +44,7 @@ func (o *Orchestrator) collect(ctx context.Context) error {
 		// A report the record already took, on a pass that saved it but
 		// couldn't acknowledge the report, is acknowledged and nothing more:
 		// a retry reuses its task's ID, so the record still waits for it.
-		if rec.Applied == names[i] || (rec.CancelPending && rec.PR == 0) {
+		if rec.Applied == names[i] || (rec.CancelPending && rec.PR == 0) || staleReproDone(*rec, r) {
 			if err := o.Queue.Ack(names[i]); err != nil {
 				errs = append(errs, err)
 			}

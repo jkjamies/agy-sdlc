@@ -357,7 +357,7 @@ func (r Row) Can(kind string) bool {
 	case ActionRetryRepro:
 		return r.State == store.Waiting && r.PR == 0 && r.Repro != nil && r.Repro.Held()
 	case ActionSkipRepro:
-		return r.PR == 0 && ((r.State == store.Waiting && r.Repro != nil && r.Repro.Held()) || r.State == store.Reproducing)
+		return r.PR == 0 && r.Repro != nil && ((r.State == store.Waiting && r.Repro.Held()) || r.State == store.Reproducing)
 	case ActionAdopt:
 		return r.State == store.Dropped && r.PR > 0
 	}

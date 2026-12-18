@@ -297,6 +297,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		Notify:          liveNotifier(e.orchPath, c),
 		Teams:           teamsPoster(e.orchPath, c, e.jiraHTTP),
 		AgentModel:      e.agentModel,
+		VerifierConfig:  e.configVerifier,
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
 		BranchExistsFor: e.branchExistsFor,

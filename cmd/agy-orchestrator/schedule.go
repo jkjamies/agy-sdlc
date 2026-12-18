@@ -352,6 +352,7 @@ func (e *env) runSchedule(ctx context.Context, id string) (string, error) {
 		Schedules:       e.schedules,
 		DisableSchedule: e.disableSchedule,
 		AgentModel:      e.agentModel,
+		VerifierConfig:  e.configVerifier,
 		Now:             time.Now,
 	}
 	if c, err := loadConfig(e.orchPath); err == nil {

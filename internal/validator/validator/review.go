@@ -88,6 +88,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		v.unreviewedReason = reason
 		return unreviewed(reason, patch, files)
 	}
+	v.unreviewedReason = ""
 	activeBlocking, activeMinors := v.classifyReview(review)
 	summary.Blocking = len(activeBlocking)
 	summary.BySeverity = review.BySeverity()

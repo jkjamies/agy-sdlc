@@ -153,15 +153,34 @@ func parseVerificationPlan(answer string, required bool) (*uiverify.Plan, error)
 	return out.VerificationPlan, nil
 }
 
+func isHexSHA(s string) bool {
+	if len(s) < 7 || len(s) > 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func formatBugReproForPlan(in Input) string {
 	summary := strings.TrimSpace(in.ReproSummary)
 	observed := strings.TrimSpace(in.ReproObserved)
 	flow := strings.TrimSpace(in.ReproFlow)
-	if summary == "" && observed == "" && flow == "" && len(in.stagedReproShots) == 0 {
+	var safeShots []string
+	for _, p := range in.stagedReproShots {
+		if len(secretscan.Found(p)) == 0 {
+			safeShots = append(safeShots, p)
+		}
+	}
+	if summary == "" && observed == "" && flow == "" && len(safeShots) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	if sha := strings.TrimSpace(in.ReproBaseSHA); sha != "" {
+	if sha := strings.TrimSpace(in.ReproBaseSHA); isHexSHA(sha) {
 		fmt.Fprintf(&b, "Reproduced on base commit: %s\n", sha)
 	}
 	if summary != "" {
@@ -182,20 +201,53 @@ func formatBugReproForPlan(in Input) string {
 		}
 		fmt.Fprintf(&b, "\nConfirmed failing Maestro repro flow (repro.yaml — fails on unpatched base_branch, should pass once fixed):\n```yaml\n%s\n```\n", clip(flow, uiverify.MaxReproFlowBytes))
 	}
-	if len(in.stagedReproShots) > 0 {
+	if len(safeShots) > 0 {
 		b.WriteString("\nRead-only reproduction screenshots (inspect with read_file):\n")
-		for _, p := range in.stagedReproShots {
+		for _, p := range safeShots {
 			fmt.Fprintf(&b, "- %s\n", p)
 		}
 	}
 	return strings.TrimSpace(b.String())
 }
 
+func openConfinedReproRoot(reproDir string) (*os.Root, error) {
+	clean := filepath.Clean(reproDir)
+	if clean == "" || clean == "." || clean == string(filepath.Separator) {
+		return nil, errors.New("empty repro dir")
+	}
+	base := filepath.Base(clean)
+	parent := filepath.Dir(clean)
+	rootDir := parent
+	segs := []string{base}
+	if base == "repro" && filepath.Base(parent) == "out" {
+		rootDir = filepath.Dir(parent)
+		segs = []string{"out", "repro"}
+	}
+	cur, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range segs {
+		info, lerr := cur.Lstat(seg)
+		if lerr != nil || !info.IsDir() {
+			_ = cur.Close()
+			return nil, errors.New("repro dir is not a real directory")
+		}
+		next, oerr := cur.OpenRoot(seg)
+		_ = cur.Close()
+		if oerr != nil {
+			return nil, oerr
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
 func stagePlanReproScreenshots(reproDir string, relPaths []string) (string, []string) {
 	if reproDir == "" || len(relPaths) == 0 {
 		return "", nil
 	}
-	root, err := os.OpenRoot(reproDir)
+	root, err := openConfinedReproRoot(reproDir)
 	if err != nil {
 		return "", nil
 	}
@@ -230,12 +282,20 @@ func stagePlanReproScreenshots(reproDir string, relPaths []string) (string, []st
 		if err != nil {
 			continue
 		}
+		got, serr := f.Stat()
+		if serr != nil || !os.SameFile(info, got) {
+			_ = f.Close()
+			continue
+		}
 		data, rerr := io.ReadAll(io.LimitReader(f, uiverify.DefaultMaxScreenshotSize+1))
 		_ = f.Close()
 		if rerr != nil || int64(len(data)) > uiverify.DefaultMaxScreenshotSize || !hasImageMagic(data, ext) {
 			continue
 		}
 		name := fmt.Sprintf("repro-%02d-%s", len(staged)+1, filepath.Base(rel))
+		if len(secretscan.Found(rel)) > 0 || len(secretscan.Found(name)) > 0 {
+			name = fmt.Sprintf("repro-%02d%s", len(staged)+1, ext)
+		}
 		dst := filepath.Join(stageDir, name)
 		if err := os.WriteFile(dst, data, 0o400); err != nil {
 			continue

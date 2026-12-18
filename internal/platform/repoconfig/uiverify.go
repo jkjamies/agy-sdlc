@@ -159,19 +159,19 @@ func (u *UIVerifyConfig) Validate() error {
 	}
 	var errs []error
 	if u.Provider != "" && !slices.Contains(uiverify.ValidProviders, u.Provider) {
-		errs = append(errs, fmt.Errorf("provider %q must be one of %v", u.Provider, uiverify.ValidProviders))
+		errs = append(errs, fmt.Errorf("provider must be one of %v", uiverify.ValidProviders))
 	}
 	if u.Mode != "" && !slices.Contains(uiverify.ValidModes, u.Mode) {
-		errs = append(errs, fmt.Errorf("mode %q must be one of %v", u.Mode, uiverify.ValidModes))
+		errs = append(errs, fmt.Errorf("mode must be one of %v", uiverify.ValidModes))
 	}
 	if u.Platform != "" && !slices.Contains(uiverify.ValidPlatforms, u.Platform) {
-		errs = append(errs, fmt.Errorf("platform %q must be one of %v", u.Platform, uiverify.ValidPlatforms))
+		errs = append(errs, fmt.Errorf("platform must be one of %v", uiverify.ValidPlatforms))
 	}
 	if u.MCPServer != "" && !uiverify.ValidMCPServer(u.MCPServer) {
-		errs = append(errs, fmt.Errorf("mcp_server %q is not a valid MCP server name", u.MCPServer))
+		errs = append(errs, errors.New("mcp_server is not a valid MCP server name"))
 	}
 	if u.Device != "" && (len(u.Device) > 128 || strings.ContainsFunc(u.Device, unicode.IsControl)) {
-		errs = append(errs, fmt.Errorf("device %q must be at most 128 printable characters", u.Device))
+		errs = append(errs, errors.New("device must be at most 128 printable characters"))
 	}
 	if u.MaxVerifyFixes != nil {
 		if n := *u.MaxVerifyFixes; n < MinVerifyFixes || n > MaxVerifyFixes {
@@ -182,7 +182,7 @@ func (u *UIVerifyConfig) Validate() error {
 		errs = append(errs, fmt.Errorf("timeout %s must be between %s and %s", d, uiverify.MinTimeout, uiverify.MaxTimeout))
 	}
 	if u.Model != "" && !ValidModel(u.Model) {
-		errs = append(errs, fmt.Errorf("model %q isn't a model's name, such as %s", u.Model, DefaultVerifyModel))
+		errs = append(errs, fmt.Errorf("model isn't a valid model name, such as %s", DefaultVerifyModel))
 	}
 	validateCommandList(&errs, "build", u.Build)
 	validateCommandList(&errs, "install", u.Install)
@@ -195,7 +195,7 @@ func (u *UIVerifyConfig) Validate() error {
 		}
 	}
 	if u.AppID != "" && (len(u.AppID) > 200 || strings.ContainsFunc(u.AppID, unicode.IsControl) || strings.ContainsAny(u.AppID, " \t")) {
-		errs = append(errs, fmt.Errorf("app_id %q must be a non-whitespace identifier", u.AppID))
+		errs = append(errs, errors.New("app_id must be a non-whitespace identifier"))
 	}
 
 	if u.Enabled() {
@@ -203,7 +203,7 @@ func (u *UIVerifyConfig) Validate() error {
 			errs = append(errs, errors.New("platform is required when ui_verify is enabled"))
 		}
 		if u.Provider == uiverify.ProviderPlaywright && u.Platform != "" && u.Platform != uiverify.PlatformWeb {
-			errs = append(errs, fmt.Errorf("provider %q only supports platform %q, got %q", u.Provider, uiverify.PlatformWeb, u.Platform))
+			errs = append(errs, fmt.Errorf("provider %q only supports platform %q", uiverify.ProviderPlaywright, uiverify.PlatformWeb))
 		}
 		switch u.Platform {
 		case uiverify.PlatformIOS, uiverify.PlatformAndroid:
@@ -233,10 +233,10 @@ func validateVerifyURL(raw string) error {
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return err
+		return errors.New("must be a valid URL")
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("scheme %q must be http or https", parsed.Scheme)
+		return errors.New("scheme must be http or https")
 	}
 	if parsed.Host == "" {
 		return errors.New("host is required")

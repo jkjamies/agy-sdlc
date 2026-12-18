@@ -41,6 +41,9 @@ var reviewDeltasSection string
 //go:embed prompts/repro_replay.md
 var reproReplaySection string
 
+//go:embed prompts/repro_replay_skipped.md
+var reproReplaySkippedSection string
+
 const verdictJSONSchema = `{
   "type": "object",
   "required": ["status", "summary", "criteria"],
@@ -205,9 +208,13 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 			replayStatus = uiverify.ReplayStatusSkipped
 			replaySummary = scrubLine("repro.yaml skipped: " + err.Error())
 			warnings = append(warnings, replaySummary)
+		} else if rules := secretscan.Found(flowYAML); len(rules) > 0 {
+			replayStatus = uiverify.ReplayStatusSkipped
+			replaySummary = fmt.Sprintf("repro.yaml skipped: matched credential rule %s", rules[0])
+			warnings = append(warnings, replaySummary)
 		} else {
 			flowAbs := filepath.Join(req.VerifyDir, "repro.yaml")
-			if werr := os.WriteFile(flowAbs, []byte(flowYAML+"\n"), layout.FileMode); werr != nil {
+			if werr := writeFileAtomic(flowAbs, []byte(flowYAML+"\n")); werr != nil {
 				replayStatus = uiverify.ReplayStatusSkipped
 				replaySummary = scrubLine("write repro.yaml: " + werr.Error())
 				warnings = append(warnings, replaySummary)
@@ -469,15 +476,21 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, dev driver.
 
 	if replayStatus != "" {
 		b.WriteString("\n\n")
-		b.WriteString(strings.TrimSpace(reproReplaySection))
+		if replayStatus == uiverify.ReplayStatusSkipped {
+			b.WriteString(strings.TrimSpace(reproReplaySkippedSection))
+		} else {
+			b.WriteString(strings.TrimSpace(reproReplaySection))
+		}
 		b.WriteString("\n")
 		var rbody strings.Builder
 		fmt.Fprintf(&rbody, "Replay status: %s\nSummary: %s\n", replayStatus, replaySummary)
 		if replayOutput != "" {
 			fmt.Fprintf(&rbody, "\nReplay output:\n%s\n", replayOutput)
 		}
-		if flow := strings.TrimSpace(req.ReproFlow); flow != "" {
-			fmt.Fprintf(&rbody, "\nReplayed repro.yaml:\n%s\n", flow)
+		if replayStatus != uiverify.ReplayStatusSkipped {
+			if flow := strings.TrimSpace(req.ReproFlow); flow != "" {
+				fmt.Fprintf(&rbody, "\nReplayed repro.yaml:\n%s\n", flow)
+			}
 		}
 		b.WriteString(v.fence("REPRO-REPLAY", scrubBlock(strings.TrimSpace(rbody.String()))))
 	}
