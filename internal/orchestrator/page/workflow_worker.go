@@ -33,6 +33,14 @@ func deriveWorkerStages(ctx workflowCtx) map[string]WorkflowStage {
 				out["agent"] = WorkflowStage{State: StageDone, Caption: roundCaption(p.Round)}
 				out["checks"] = WorkflowStage{State: StageDone, Caption: liveChecksDoneCaption(p)}
 				out["review"] = WorkflowStage{State: StageActive, Caption: liveReviewCaption(p)}
+			case string(task.StageVerify):
+				out["agent"] = WorkflowStage{State: StageDone, Caption: roundCaption(p.Round)}
+				out["checks"] = WorkflowStage{State: StageDone, Caption: liveChecksDoneCaption(p)}
+				if liveReviewRan(p) {
+					out["review"] = WorkflowStage{State: StageDone, Caption: liveReviewDoneCaption(p)}
+				} else {
+					out["review"] = WorkflowStage{State: StageSkipped, Caption: "skipped"}
+				}
 			default:
 				out["agent"] = WorkflowStage{State: StageActive, Caption: liveAgentCaption(p)}
 				if liveReviewRan(p) {

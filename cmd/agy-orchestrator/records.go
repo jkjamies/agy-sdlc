@@ -110,7 +110,7 @@ func planDisplayStage(state store.State, stage string) string {
 
 func liveListNote(dirs flow.Dirs, snap queue.Snapshot, r store.Record, nowTime time.Time) string {
 	switch r.State {
-	case store.Queued, store.Fixing:
+	case store.Queued, store.Fixing, store.Reproducing:
 		tid := flow.ActiveTaskID(activeRecord(r), snap)
 		qStatus := flow.TaskQueueStatus(tid, snap)
 		if r.State == store.Queued && qStatus == flow.QueueUnknown {

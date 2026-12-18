@@ -69,6 +69,18 @@ func (p *Page) apiRoute(w http.ResponseWriter, r *http.Request, rest string) boo
 			p.apiVerifyMedia(w, r, id, relPath)
 			return true
 		}
+		if id, relPath, ok := strings.Cut(tail, "/repro-media/"); ok {
+			if id == "" || strings.Contains(id, "/") || relPath == "" {
+				writeAPIError(w, http.StatusNotFound, "not found")
+				return true
+			}
+			if !isRead {
+				writeAPIMethodNotAllowed(w, "GET, HEAD")
+				return true
+			}
+			p.apiReproMedia(w, r, id, relPath)
+			return true
+		}
 		if strings.Contains(tail, "/") || tail == "" {
 			writeAPIError(w, http.StatusNotFound, "not found")
 			return true

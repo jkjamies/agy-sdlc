@@ -260,7 +260,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "check-fix",
         from: "checks",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 0,
         state: failed ? "warn" : "active",
         count: failed ? 3 : 1,
@@ -273,7 +273,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "review-fix",
         from: "review",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 1,
         state: "unused",
         count: 0,
@@ -286,7 +286,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
         label: "PR fix",
         from: "open_pr",
         to: "agent",
-        track: "bottom",
+        track: "top",
         depth: 2,
         state: "unused",
         count: 0,
@@ -299,7 +299,7 @@ function sampleWorkflow(failed = false): ApiWorkflow {
 }
 
 describe("computeWorkflowLayout", () => {
-  it("computes dynamic geometry for 10 stages with fanned arrival targets and docked hydrator", () => {
+  it("computes dynamic geometry for 10 stages with fanned top feedback arcs and docked hydrator below", () => {
     const layout = computeWorkflowLayout(sampleWorkflow(false));
     expect(layout.stages).toHaveLength(10);
     expect(layout.colWidth).toBe(100);
@@ -312,16 +312,20 @@ describe("computeWorkflowLayout", () => {
     expect(planner!.startIndex).toBe(1);
     expect(planner!.endIndex).toBe(3);
 
-    // Hydrator docks under planner with distinct call & return vertical arrows
-    expect(layout.hydrator.x).toBe(planner!.x);
+    // Hydrator shifts slightly left for breathing room while keeping call & return arrows anchored inside planner
+    expect(layout.hydrator.x).toBeLessThanOrEqual(planner!.x);
+    expect(layout.hydrator.callX).toBeGreaterThanOrEqual(planner!.x);
+    expect(layout.hydrator.returnX).toBeLessThanOrEqual(planner!.x + planner!.width);
     expect(layout.hydrator.callX).toBeLessThan(layout.hydrator.returnX);
 
-    // Bottom arcs targeting `agent` fan to distinct `toX` coordinates and strictly increasing `arcY`
-    expect(layout.bottomCycles).toHaveLength(3);
-    const toXs = layout.bottomCycles.map((c) => c.toX);
-    expect(new Set(toXs).size).toBe(3);
-    expect(layout.bottomCycles[0].arcY).toBeLessThan(layout.bottomCycles[1].arcY);
-    expect(layout.bottomCycles[1].arcY).toBeLessThan(layout.bottomCycles[2].arcY);
+    // All 4 feedback arcs sit on top; the 3 arcs targeting `agent` fan to distinct `toX` and strictly decreasing `arcY` (upward lanes)
+    expect(layout.topCycles).toHaveLength(4);
+    expect(layout.bottomCycles).toHaveLength(0);
+    const agentArcs = layout.topCycles.filter((c) => c.cycle.to === "agent");
+    expect(agentArcs).toHaveLength(3);
+    expect(new Set(agentArcs.map((c) => c.toX)).size).toBe(3);
+    expect(agentArcs[0].arcY).toBeGreaterThan(agentArcs[1].arcY);
+    expect(agentArcs[1].arcY).toBeGreaterThan(agentArcs[2].arcY);
   });
 
   it("scales cleanly to 12 stages with an extra injected stage and feedback cycle", () => {
@@ -372,7 +376,7 @@ describe("computeWorkflowLayout", () => {
       label: "sec-fix",
       from: "security",
       to: "agent",
-      track: "bottom",
+      track: "top",
       depth: 1, // Deliberately collides with review-fix depth to test auto-lane bump
       state: "unused",
       count: 0,
@@ -384,7 +388,7 @@ describe("computeWorkflowLayout", () => {
     const layout = computeWorkflowLayout(wf);
     expect(layout.stages).toHaveLength(12);
     expect(layout.colWidth).toBeCloseTo(83.3, 1);
-    expect(layout.bottomCycles).toHaveLength(4);
+    expect(layout.topCycles).toHaveLength(5);
     // Non-contiguous `publisher` (open_pr at 9, deploy at 11 with merged at 10) splits into 2 spans
     const pubSpans = layout.modules.filter((m) => m.id === "publisher");
     expect(pubSpans).toHaveLength(2);
@@ -392,9 +396,11 @@ describe("computeWorkflowLayout", () => {
       [9, 9],
       [11, 11],
     ]);
-    // All 4 bottom arcs arriving at `agent` must have unique fanned `toX` and unique `arcY`
-    expect(new Set(layout.bottomCycles.map((c) => c.toX)).size).toBe(4);
-    expect(new Set(layout.bottomCycles.map((c) => c.arcY)).size).toBe(4);
+    // All 4 top arcs arriving at `agent` must have unique fanned `toX` and unique `arcY`
+    const agentArcs = layout.topCycles.filter((c) => c.cycle.to === "agent");
+    expect(agentArcs).toHaveLength(4);
+    expect(new Set(agentArcs.map((c) => c.toX)).size).toBe(4);
+    expect(new Set(agentArcs.map((c) => c.arcY)).size).toBe(4);
   });
 
   it("keeps crossing and non-crossing bottom feedback arcs on distinct rows below the Hydrator pod", () => {
@@ -538,5 +544,111 @@ describe("WorkflowDiagram component", () => {
     expect(prLink?.tagName).toBe("A");
     expect(prLink).toHaveAttribute("href", "https://github.com/octo/app/pull/77");
     expect(prLink).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("renders docked off-flow verifier pod (Repro & Verify) below while feedback arcs sit above, and jumps to verification tab on click", () => {
+    const wf = sampleWorkflow(false);
+    wf.verifier = {
+      label: "verifier",
+      triggers: "repro · verify",
+      state: "active",
+      dockModuleId: "validator",
+      repro: {
+        id: "verifier_repro",
+        label: "Repro",
+        group: "pre",
+        moduleId: "verifier",
+        moduleLabel: "verifier",
+        kind: "llm",
+        kindLabel: "LLM",
+        state: "done",
+        stateLabel: "done",
+        tone: "",
+        icon: "check",
+        caption: "reproduced",
+        href: "",
+        external: false,
+        ariaLabel: "Repro done",
+      },
+      verify: {
+        id: "verifier_verify",
+        label: "Verify",
+        group: "worker",
+        moduleId: "verifier",
+        moduleLabel: "verifier",
+        kind: "llm",
+        kindLabel: "LLM",
+        state: "active",
+        stateLabel: "active",
+        tone: "",
+        icon: "run",
+        caption: "verifying UI",
+        href: "",
+        external: false,
+        ariaLabel: "Verify active",
+      },
+      connectors: [
+        { id: "repro-call", label: "triage calls repro", state: "done" },
+        { id: "repro-return", label: "repro returns to plan", state: "done" },
+        { id: "verify-call", label: "validator calls verify", state: "active" },
+        { id: "verify-return", label: "verify returns to publisher", state: "active" },
+      ],
+      ariaLabel: "Verifier pod",
+    };
+    const layout = computeWorkflowLayout(wf);
+    expect(layout.verifier).toBeTruthy();
+    expect(layout.verifier!.x).toBeGreaterThan(layout.hydrator.x + layout.hydrator.width);
+    expect(layout.topCycles).toHaveLength(4);
+    expect(layout.bottomCycles).toHaveLength(0);
+    // Option B: pods sit at y=56, verifier shifts left for short connectors, and Repro call/return have zero crossovers.
+    expect(layout.hydrator.y).toBe(56);
+    expect(layout.verifier!.y).toBe(56);
+    expect(layout.verifier!.x).toBeLessThan(430);
+
+    const parsePts = (d: string): Array<[number, number]> => {
+      const tokens = d.match(/[MLQ]|-?\d+(?:\.\d+)?/g) ?? [];
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i < tokens.length; ) {
+        const cmd = tokens[i++];
+        if (cmd === "M" || cmd === "L") {
+          pts.push([Number(tokens[i++]), Number(tokens[i++])]);
+        } else if (cmd === "Q") {
+          i += 2;
+          pts.push([Number(tokens[i++]), Number(tokens[i++])]);
+        }
+      }
+      return pts;
+    };
+    const orient = (a: [number, number], b: [number, number], c: [number, number]) =>
+      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    const segsCross = (
+      a1: [number, number],
+      a2: [number, number],
+      b1: [number, number],
+      b2: [number, number],
+    ) => {
+      const o1 = orient(a1, a2, b1);
+      const o2 = orient(a1, a2, b2);
+      const o3 = orient(b1, b2, a1);
+      const o4 = orient(b1, b2, a2);
+      return o1 * o2 < 0 && o3 * o4 < 0;
+    };
+    const callPts = parsePts(layout.verifier!.reproCallPath);
+    const retPts = parsePts(layout.verifier!.reproReturnPath);
+    for (let i = 1; i < callPts.length; i++) {
+      for (let j = 1; j < retPts.length; j++) {
+        expect(segsCross(callPts[i - 1], callPts[i], retPts[j - 1], retPts[j])).toBe(false);
+      }
+    }
+
+    const onSelectTab = vi.fn();
+    const { container } = render(<WorkflowDiagram workflow={wf} onSelectTab={onSelectTab} />);
+    expect(container.querySelectorAll('[data-testid="hydrator-connectors"] text')).toHaveLength(0);
+    const pod = screen.getByTestId("verifier-pod");
+    expect(pod).toHaveAttribute("data-verifier-state", "active");
+    expect(screen.getByTestId("verifier-repro-card")).toHaveAttribute("data-stage-state", "done");
+    expect(screen.getByTestId("verifier-verify-card")).toHaveAttribute("data-stage-state", "active");
+    fireEvent.click(pod);
+    expect(onSelectTab).toHaveBeenCalledWith("verification");
   });
 });

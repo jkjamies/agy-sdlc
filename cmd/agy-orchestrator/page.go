@@ -421,6 +421,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			return out, nil
 		},
 		VerifyDir: dirs.VerifyDir,
+		ReproDir:  dirs.ReproDir,
 		Setup:     setup,
 		Identity:  e.pageIdentityMap,
 	}

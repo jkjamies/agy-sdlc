@@ -42,6 +42,25 @@ export interface HydratorLayout {
   returnArrow: string;
 }
 
+export interface VerifierLayout {
+  dockModuleId: string;
+  state: RolledStatus;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  reproCallPath: string;
+  reproCallArrow: string;
+  reproReturnPath: string;
+  reproReturnArrow: string;
+  verifyCallX: number;
+  verifyReturnX: number;
+  verifyCallPath: string;
+  verifyCallArrow: string;
+  verifyReturnPath: string;
+  verifyReturnArrow: string;
+}
+
 export interface CycleArcLayout {
   cycle: ApiWorkflowCycle;
   track: "top" | "bottom";
@@ -61,6 +80,7 @@ export interface WorkflowLayout {
   stages: StageSlot[];
   modules: ModuleBox[];
   hydrator: HydratorLayout;
+  verifier?: VerifierLayout;
   topCycles: CycleArcLayout[];
   bottomCycles: CycleArcLayout[];
   topHeight: number;
@@ -164,15 +184,25 @@ function computeHydratorLayout(
 ): HydratorLayout {
   const dockId = wf.hydrator.dockModuleId || "triage";
   const dockMod = modules.find((m) => m.id === dockId);
-  const defaultWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 3 - 8));
-  const x = dockMod ? dockMod.x : round1(Math.min(colWidth + 4, Math.max(8, viewBoxWidth - defaultWidth - 8)));
+  const defaultWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.56));
   const width = dockMod
-    ? round1(Math.min(viewBoxWidth - x - 8, dockMod.width))
+    ? round1(Math.min(viewBoxWidth - 16, Math.max(240, dockMod.width - 36)))
     : round1(defaultWidth);
-  const y = 34;
+  const shiftLeft = dockMod ? round1(Math.min(Math.max(0, dockMod.x - 8), colWidth * 0.96)) : 0;
+  const x = dockMod
+    ? round1(Math.max(8, Math.min(dockMod.x - shiftLeft, viewBoxWidth - width - 8)))
+    : round1(Math.min(8, Math.max(8, viewBoxWidth - width - 8)));
+  const y = 56;
   const height = 84;
-  const centerX = x + width / 2;
-  const sep = Math.min(44, Math.max(20, width * 0.16));
+
+  // Keep call & return vertical connectors inside the overlap between hydrator and its dock module (planner).
+  const overlapLeft = dockMod ? Math.max(x + 16, dockMod.x + 12) : x + 16;
+  const overlapRight = dockMod
+    ? Math.min(x + width - 16, dockMod.x + dockMod.width - 12)
+    : x + width - 16;
+  const centerX = overlapRight > overlapLeft ? (overlapLeft + overlapRight) / 2 : x + width / 2;
+  const span = Math.max(44, overlapRight - overlapLeft);
+  const sep = Math.min(40, Math.max(22, span * 0.3));
   const callX = round1(centerX - sep);
   const returnX = round1(centerX + sep);
 
@@ -312,8 +342,11 @@ function assignFanAndLanes(
   return placed;
 }
 
+const TOP_ARC_BASE_OFFSET = 32;
+const TOP_ARC_LANE_STEP = 34;
+
 function buildTopArc(item: PlacedCycle, topHeight: number): CycleArcLayout {
-  const arcY = round1(topHeight - 28 - item.lane * 30);
+  const arcY = round1(topHeight - TOP_ARC_BASE_OFFSET - item.lane * TOP_ARC_LANE_STEP);
   const dx = item.toX - item.fromX;
   const sign = dx >= 0 ? 1 : -1;
   const r = round1(Math.min(12, Math.abs(dx) / 3, Math.max(4, (topHeight - arcY) / 2)));
@@ -348,35 +381,151 @@ function bottomArcY(lane: number): number {
   return round1(BOTTOM_ARC_BASE_Y + lane * BOTTOM_ARC_LANE_STEP);
 }
 
-function detourXAroundHydrator(
-  x: number,
+function buildSteppedConnector(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  busY: number,
+): string {
+  const dx = toX - fromX;
+  if (Math.abs(dx) < 2) {
+    return `M ${fromX} ${fromY} L ${toX} ${toY}`;
+  }
+  const signX = dx > 0 ? 1 : -1;
+  const signY1 = busY >= fromY ? 1 : -1;
+  const signY2 = toY >= busY ? 1 : -1;
+  const r = round1(
+    Math.min(
+      6,
+      Math.abs(dx) / 3,
+      Math.abs(busY - fromY) / 2,
+      Math.abs(toY - busY) / 2,
+    ),
+  );
+  if (r < 2) {
+    return `M ${fromX} ${fromY} L ${fromX} ${busY} L ${toX} ${busY} L ${toX} ${toY}`;
+  }
+  return (
+    `M ${fromX} ${fromY} ` +
+    `L ${fromX} ${round1(busY - signY1 * r)} ` +
+    `Q ${fromX} ${busY} ${round1(fromX + signX * r)} ${busY} ` +
+    `L ${round1(toX - signX * r)} ${busY} ` +
+    `Q ${toX} ${busY} ${toX} ${round1(busY + signY2 * r)} ` +
+    `L ${toX} ${toY}`
+  );
+}
+
+function computeVerifierLayout(
+  wf: ApiWorkflow,
+  slots: StageSlot[],
+  indexById: Map<string, number>,
+  modules: ModuleBox[],
   hydrator: HydratorLayout,
+  colWidth: number,
+  viewBoxWidth: number,
+): VerifierLayout | undefined {
+  if (!wf.verifier) return undefined;
+  const dockId = wf.verifier.dockModuleId || "validator";
+  const dockMod = modules.find((m) => m.id === dockId);
+  const desiredWidth = Math.min(viewBoxWidth - 16, Math.max(240, colWidth * 2.64));
+  const minX = round1(hydrator.x + hydrator.width + 24);
+  const rawX = dockMod
+    ? round1(dockMod.x - colWidth * 1.98)
+    : round1(viewBoxWidth - desiredWidth - 8);
+  const x = round1(Math.max(minX, Math.min(rawX, viewBoxWidth - desiredWidth - 8)));
+  const width = round1(Math.min(desiredWidth, Math.max(160, viewBoxWidth - x - 8)));
+  const y = 56;
+  const height = 84;
+
+  // Repro connects under Plan across two strictly planar horizontal buses (Call on lower-left y=26, Return on upper-right y=13 -> zero crossovers).
+  const triageIdx = indexById.get("triage");
+  const planIdx = indexById.get("plan");
+  const reproSourceX =
+    planIdx !== undefined
+      ? round1(slots[planIdx].x - colWidth * 0.13)
+      : triageIdx !== undefined
+        ? round1(slots[triageIdx].x + colWidth * 0.35)
+        : round1(hydrator.x + hydrator.width + 24);
+  const reproCallStartX = round1(Math.max(hydrator.returnX + 36, reproSourceX - 13));
+  const reproRetEndX = round1(reproCallStartX + 26);
+  const reproTargetX = round1(x + width * 0.254);
+  const reproCallTargetX = round1(reproTargetX - 13);
+  const reproRetStartX = round1(reproTargetX + 13);
+  const callBusY = reproCallStartX <= reproCallTargetX ? 26 : 13;
+  const retBusY = reproCallStartX <= reproCallTargetX ? 13 : 26;
+
+  const reproCallPath = buildSteppedConnector(reproCallStartX, 0, reproCallTargetX, y - 6, callBusY);
+  const reproCallArrow = `M ${round1(reproCallTargetX - 4.5)} ${y - 8} L ${reproCallTargetX} ${y - 1} L ${round1(reproCallTargetX + 4.5)} ${y - 8} Z`;
+  const reproReturnPath = buildSteppedConnector(reproRetStartX, y, reproRetEndX, 7, retBusY);
+  const reproReturnArrow = `M ${round1(reproRetEndX - 4.5)} 9 L ${reproRetEndX} 2 L ${round1(reproRetEndX + 4.5)} 9 Z`;
+
+  // Verify connects straight vertically inside the overlap between validator and the Verify sub-card.
+  const verifyLeft = dockMod ? Math.max(x + width * 0.54, dockMod.x + 10) : x + width * 0.58;
+  const verifyRight = dockMod
+    ? Math.min(x + width - 16, dockMod.x + dockMod.width - 10)
+    : x + width - 16;
+  const verifyAnchorX =
+    verifyRight > verifyLeft ? round1((verifyLeft + verifyRight) / 2) : round1(x + width * 0.74);
+  const verifyHalfGap = round1(Math.min(13, Math.max(8, (verifyRight - verifyLeft) * 0.32)));
+  const verifyCallX = round1(verifyAnchorX - verifyHalfGap);
+  const verifyReturnX = round1(verifyAnchorX + verifyHalfGap);
+
+  const rolled = rollupStatus([wf.verifier.repro, wf.verifier.verify]);
+  const state = normalizeRolledStatus(wf.verifier.state, rolled);
+
+  return {
+    dockModuleId: dockId,
+    state,
+    x,
+    y,
+    width,
+    height,
+    reproCallPath,
+    reproCallArrow,
+    reproReturnPath,
+    reproReturnArrow,
+    verifyCallX,
+    verifyReturnX,
+    verifyCallPath: `M ${verifyCallX} 0 L ${verifyCallX} ${y - 6}`,
+    verifyCallArrow: `M ${round1(verifyCallX - 4.5)} ${y - 8} L ${verifyCallX} ${y - 1} L ${round1(verifyCallX + 4.5)} ${y - 8} Z`,
+    verifyReturnPath: `M ${verifyReturnX} ${y} L ${verifyReturnX} 7`,
+    verifyReturnArrow: `M ${round1(verifyReturnX - 4.5)} 9 L ${verifyReturnX} 2 L ${round1(verifyReturnX + 4.5)} 9 Z`,
+  };
+}
+
+function detourXAroundPods(
+  x: number,
+  pods: Array<{ x: number; width: number }>,
   viewBoxWidth: number,
 ): number {
-  const podLeft = hydrator.x - 6;
-  const podRight = hydrator.x + hydrator.width + 6;
-  if (x < podLeft || x > podRight) {
-    return x;
+  for (const pod of pods) {
+    const podLeft = pod.x - 6;
+    const podRight = pod.x + pod.width + 6;
+    if (x >= podLeft && x <= podRight) {
+      const leftEdge = round1(pod.x - 10);
+      const rightEdge = round1(pod.x + pod.width + 10);
+      const canLeft = leftEdge >= 8;
+      const canRight = rightEdge <= viewBoxWidth - 8;
+      if (canLeft && canRight) {
+        return Math.abs(x - leftEdge) <= Math.abs(rightEdge - x) ? leftEdge : rightEdge;
+      }
+      return canRight ? rightEdge : leftEdge;
+    }
   }
-  const leftEdge = round1(hydrator.x - 10);
-  const rightEdge = round1(hydrator.x + hydrator.width + 10);
-  const canLeft = leftEdge >= 8;
-  const canRight = rightEdge <= viewBoxWidth - 8;
-  if (canLeft && canRight) {
-    return Math.abs(x - leftEdge) <= Math.abs(rightEdge - x) ? leftEdge : rightEdge;
-  }
-  return canRight ? rightEdge : leftEdge;
+  return x;
 }
 
 function buildBottomArc(
   item: PlacedCycle,
-  hydrator: HydratorLayout,
+  pods: Array<{ x: number; y: number; width: number }>,
   viewBoxWidth: number,
 ): CycleArcLayout {
   const arcY = bottomArcY(item.lane);
-  const channelY = round1(Math.max(14, hydrator.y - 12));
-  const startLegX = detourXAroundHydrator(item.fromX, hydrator, viewBoxWidth);
-  const endLegX = detourXAroundHydrator(item.toX, hydrator, viewBoxWidth);
+  const minPodY = pods.reduce((m, p) => Math.min(m, p.y), 34);
+  const channelY = round1(Math.max(14, minPodY - 12));
+  const startLegX = detourXAroundPods(item.fromX, pods, viewBoxWidth);
+  const endLegX = detourXAroundPods(item.toX, pods, viewBoxWidth);
 
   const dx = endLegX - startLegX;
   const sign = dx >= 0 ? 1 : -1;
@@ -436,27 +585,36 @@ export function computeWorkflowLayout(
 
   const modules = buildModuleBoxes(wf.modules, slots, indexById, colWidth);
   const hydrator = computeHydratorLayout(wf, modules, colWidth, viewBoxWidth);
+  const verifier = computeVerifierLayout(wf, slots, indexById, modules, hydrator, colWidth, viewBoxWidth);
 
   const rawTop = wf.cycles.filter((c) => c.track === "top");
   const rawBottom = wf.cycles.filter((c) => c.track !== "top");
 
   const placedTop = assignFanAndLanes(rawTop, slots, indexById, colWidth);
-  const hydratorClearanceY = hydrator.y + hydrator.height + 18;
+  const pods: Array<{ x: number; y: number; width: number; height: number }> = [hydrator];
+  if (verifier) {
+    pods.push(verifier);
+  }
+  const podClearanceY = pods.reduce((m, p) => Math.max(m, p.y + p.height + 18), 0);
   const bottomObstacles = new Map<number, Array<[number, number]>>();
-  for (let l = 0; bottomArcY(l) < hydratorClearanceY; l++) {
-    bottomObstacles.set(l, [[hydrator.x - 6, hydrator.x + hydrator.width + 6]]);
+  for (let l = 0; bottomArcY(l) < podClearanceY; l++) {
+    bottomObstacles.set(
+      l,
+      pods.map((p) => [p.x - 6, p.x + p.width + 6] as [number, number]),
+    );
   }
   const placedBottom = assignFanAndLanes(rawBottom, slots, indexById, colWidth, bottomObstacles);
 
   const maxTopLane = placedTop.reduce((m, c) => Math.max(m, c.lane), -1);
-  const topHeight = maxTopLane >= 0 ? Math.max(58, 46 + maxTopLane * 30) : 28;
+  const topHeight = maxTopLane >= 0 ? Math.max(64, 50 + maxTopLane * TOP_ARC_LANE_STEP) : 28;
   const topCycles = placedTop.map((item) => buildTopArc(item, topHeight));
 
-  const bottomCycles = placedBottom.map((item) => buildBottomArc(item, hydrator, viewBoxWidth));
+  const bottomCycles = placedBottom.map((item) => buildBottomArc(item, pods, viewBoxWidth));
   const maxBottomArcY = bottomCycles.reduce((m, c) => Math.max(m, c.arcY), 0);
+  const maxPodBottomY = pods.reduce((m, p) => Math.max(m, p.y + p.height), 0);
   const bottomHeight = Math.max(
-    hydrator.y + hydrator.height + 16,
-    maxBottomArcY > 0 ? maxBottomArcY + 26 : 134,
+    maxPodBottomY + 12,
+    maxBottomArcY > 0 ? maxBottomArcY + 26 : 0,
   );
 
   return {
@@ -465,6 +623,7 @@ export function computeWorkflowLayout(
     stages: slots,
     modules,
     hydrator,
+    verifier,
     topCycles,
     bottomCycles,
     topHeight,

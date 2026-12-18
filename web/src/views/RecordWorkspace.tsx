@@ -385,6 +385,26 @@ export function RecordWorkspace({
                 Continue
               </button>
             ) : null}
+            {row.actions.retryRepro ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busyKey !== null}
+                onClick={() => onAction("retry-repro", row)}
+              >
+                Retry repro
+              </button>
+            ) : null}
+            {row.actions.skipRepro ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busyKey !== null}
+                onClick={() => onAction("skip-repro", row)}
+              >
+                Plan without repro
+              </button>
+            ) : null}
             {row.actions.retry ? (
               <button
                 type="button"
@@ -572,7 +592,7 @@ export function RecordWorkspace({
             Checks &amp; Review
             {checksCount > 0 ? <span className="pill pill-muted ml-1">{checksCount}</span> : null}
           </Tabs.Trigger>
-          {data.verification || activeTab === "verification" ? (
+          {data.verification || data.repro || activeTab === "verification" ? (
             <Tabs.Trigger
               ref={(el) => {
                 tabRefs.current.verification = el;
@@ -581,17 +601,18 @@ export function RecordWorkspace({
               className={activeTab === "verification" ? "btn btn-sm btn-primary" : "btn btn-sm"}
             >
               Verification
-              {data.verification?.result?.status ? (
+              {data.verification?.result?.status || data.repro?.status ? (
                 <span
                   className={
-                    data.verification.result.status === "passed"
+                    (data.verification?.result?.status || data.repro?.status) === "passed" ||
+                    (data.verification?.result?.status || data.repro?.status) === "reproduced"
                       ? "pill pill-done ml-1"
-                      : data.verification.result.status === "failed"
+                      : (data.verification?.result?.status || data.repro?.status) === "failed"
                         ? "pill pill-fail ml-1"
                         : "pill pill-need ml-1"
                   }
                 >
-                  {data.verification.result.status}
+                  {data.verification?.result?.status || data.repro?.status}
                 </span>
               ) : null}
             </Tabs.Trigger>
@@ -634,7 +655,7 @@ export function RecordWorkspace({
           <RecordChecksReviewTab data={data} />
         </Tabs.Content>
         <Tabs.Content value="verification" className="pt-4">
-          <RecordVerificationTab data={data} />
+          <RecordVerificationTab data={data} busyKey={busyKey} onAction={onAction} />
         </Tabs.Content>
         <Tabs.Content value="patch" className="pt-4">
           <RecordPatchTab data={data} onToast={onToast} />

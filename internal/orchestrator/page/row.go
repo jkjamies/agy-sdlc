@@ -269,6 +269,8 @@ func (r Row) DisplayStateClass() string {
 	switch r.DisplayState() {
 	case "running", task.StageHydrating, task.StageTriaging, task.StagePlanning:
 		return "running"
+	case string(store.Reproducing):
+		return "reproducing"
 	default:
 		return string(r.State)
 	}
@@ -352,6 +354,10 @@ func (r Row) Can(kind string) bool {
 		return !r.State.Final() && r.State != store.Dropped && r.PR == 0
 	case ActionDrop:
 		return !r.State.Final() && r.State != store.Dropped && r.PR > 0
+	case ActionRetryRepro:
+		return r.State == store.Waiting && r.PR == 0 && r.Repro != nil && r.Repro.Held()
+	case ActionSkipRepro:
+		return r.PR == 0 && r.Repro != nil && ((r.State == store.Waiting && r.Repro.Held()) || r.State == store.Reproducing)
 	case ActionAdopt:
 		return r.State == store.Dropped && r.PR > 0
 	}
@@ -396,6 +402,8 @@ func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error, idm I
 		if id := activeTaskID(rec, snap); id != "" {
 			resolvedID = id
 		}
+	} else if rec.State == store.Reproducing && resolvedID == "" && rec.ID != "" {
+		resolvedID = rec.ID + "-repro"
 	}
 	if tid := strings.ToLower(resolvedID); tid != "" {
 		for i, e := range snap.Pending {
@@ -406,7 +414,7 @@ func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error, idm I
 		for _, e := range snap.Claimed {
 			row.Running = row.Running || e.TaskID == tid
 		}
-		if !row.Running && row.Waiting == 0 && (rec.State == store.Queued || rec.State == store.Fixing) {
+		if !row.Running && row.Waiting == 0 && (rec.State == store.Queued || rec.State == store.Fixing || rec.State == store.Reproducing) {
 			for _, e := range snap.Done {
 				if e.TaskID == tid {
 					row.Done = true
@@ -421,7 +429,7 @@ func (p *Page) buildRow(rec store.Record, snap queue.Snapshot, qerr error, idm I
 		row.RetryIn = RetryCooldown(row.Now, rec.RetryAfter)
 	}
 	switch rec.State {
-	case store.Queued, store.Fixing:
+	case store.Queued, store.Fixing, store.Reproducing:
 		row.Spinning = row.Running || (row.Done && !snap.Paused && qerr == nil)
 		if !row.Done && row.RetryIn == "" && p.Progress != nil && resolvedID != "" && (row.Running || (rec.RetryAfter.IsZero() && row.Waiting == 0)) {
 			prog, found, perr := p.Progress(resolvedID)
@@ -537,7 +545,9 @@ func overlayLiveRun(row *Row, prog RunProgress) {
 		issued = prog.StartedAt
 	}
 	stage := store.StageRun
-	if row.State == store.Fixing || row.Task.Kind == task.KindResolve {
+	if row.State == store.Reproducing || row.Task.Kind == task.KindRepro {
+		stage = store.StageRepro
+	} else if row.State == store.Fixing || row.Task.Kind == task.KindResolve {
 		stage = store.StageFix
 	}
 	mode := cutPage(plain(prog.Mode), maxPageShortRunes)

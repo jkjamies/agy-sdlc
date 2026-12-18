@@ -80,6 +80,9 @@ type Page struct {
 	// VerifyDir returns the local directory holding UI verification artifacts
 	// for a task ID; nil disables verification media serving.
 	VerifyDir func(taskID string) string
+	// ReproDir returns the local directory holding pre-planning bug
+	// reproduction artifacts for a task ID; nil disables repro media serving.
+	ReproDir func(taskID string) string
 	// Setup is the setup page's; nil leaves the page out.
 	Setup *Setup
 	Now   func() time.Time

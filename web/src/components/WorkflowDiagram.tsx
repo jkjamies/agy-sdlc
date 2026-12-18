@@ -412,43 +412,30 @@ export function WorkflowDiagram({ workflow, onSelectTab }: WorkflowDiagramProps)
           >
             {/* Hydrator vertical call & return connectors */}
             <g data-testid="hydrator-connectors">
-              <path
-                d={hyd.callPath}
-                stroke={callVis.stroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                fill="none"
-                className={callVis.animated ? "wf-arc-animated" : undefined}
-              />
-              <path d={hyd.callArrow} fill={callVis.fill} />
-              <text
-                x={hyd.callX - 6}
-                y={hyd.y / 2 + 3}
-                textAnchor="end"
-                fontSize={9.5}
-                fill="var(--muted)"
-              >
-                {callConn?.label || "hydrate"}
-              </text>
-
-              <path
-                d={hyd.returnPath}
-                stroke={retVis.stroke}
-                strokeWidth={1.5}
-                strokeDasharray="4 3"
-                fill="none"
-                className={retVis.animated ? "wf-arc-animated" : undefined}
-              />
-              <path d={hyd.returnArrow} fill={retVis.fill} />
-              <text
-                x={hyd.returnX + 6}
-                y={hyd.y / 2 + 3}
-                textAnchor="start"
-                fontSize={9.5}
-                fill="var(--muted)"
-              >
-                {retConn?.label || "context"}
-              </text>
+              <g>
+                <title>{callConn?.label || "hydrate"}</title>
+                <path
+                  d={hyd.callPath}
+                  stroke={callVis.stroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  fill="none"
+                  className={callVis.animated ? "wf-arc-animated" : undefined}
+                />
+                <path d={hyd.callArrow} fill={callVis.fill} />
+              </g>
+              <g>
+                <title>{retConn?.label || "context"}</title>
+                <path
+                  d={hyd.returnPath}
+                  stroke={retVis.stroke}
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                  fill="none"
+                  className={retVis.animated ? "wf-arc-animated" : undefined}
+                />
+                <path d={hyd.returnArrow} fill={retVis.fill} />
+              </g>
             </g>
 
             {/* Off-flow Hydrator pod docked under planner */}
@@ -581,6 +568,199 @@ export function WorkflowDiagram({ workflow, onSelectTab }: WorkflowDiagramProps)
                 </text>
               </g>
             </g>
+
+            {/* Off-flow Verifier pod docked under validator (Repro + Verify) */}
+            {workflow.verifier && layout.verifier ? (() => {
+              const ver = layout.verifier;
+              const vdata = workflow.verifier;
+              const rcConn = vdata.connectors.find((c) => c.id === "repro-call");
+              const rrConn = vdata.connectors.find((c) => c.id === "repro-return");
+              const vcConn = vdata.connectors.find((c) => c.id === "verify-call");
+              const vrConn = vdata.connectors.find((c) => c.id === "verify-return");
+              const rcVis = connectorStroke(rcConn?.state ?? "unused");
+              const rrVis = connectorStroke(rrConn?.state ?? "unused");
+              const vcVis = connectorStroke(vcConn?.state ?? "unused");
+              const vrVis = connectorStroke(vrConn?.state ?? "unused");
+              const reproMeta = EXEC_META[vdata.repro.kind] ?? EXEC_META.llm;
+              const verifyMeta = EXEC_META[vdata.verify.kind] ?? EXEC_META.llm;
+              const cardW = Math.max(60, (ver.width - 28) / 2);
+              const subStroke = (st: ApiWorkflowStage) =>
+                st.state === "done"
+                  ? "var(--st-done)"
+                  : st.state === "active"
+                    ? "var(--st-active)"
+                    : st.state === "need" && st.tone === "fail"
+                      ? "var(--st-fail)"
+                      : st.state === "need"
+                        ? "var(--st-need)"
+                        : "var(--line-strong)";
+
+              return (
+                <>
+                  <g data-testid="verifier-connectors">
+                    <path
+                      d={ver.reproCallPath}
+                      stroke={rcVis.stroke}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      fill="none"
+                      className={rcVis.animated ? "wf-arc-animated" : undefined}
+                    />
+                    <path d={ver.reproCallArrow} fill={rcVis.fill} />
+                    <path
+                      d={ver.reproReturnPath}
+                      stroke={rrVis.stroke}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      fill="none"
+                      className={rrVis.animated ? "wf-arc-animated" : undefined}
+                    />
+                    <path d={ver.reproReturnArrow} fill={rrVis.fill} />
+
+                    <path
+                      d={ver.verifyCallPath}
+                      stroke={vcVis.stroke}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      fill="none"
+                      className={vcVis.animated ? "wf-arc-animated" : undefined}
+                    />
+                    <path d={ver.verifyCallArrow} fill={vcVis.fill} />
+                    <path
+                      d={ver.verifyReturnPath}
+                      stroke={vrVis.stroke}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      fill="none"
+                      className={vrVis.animated ? "wf-arc-animated" : undefined}
+                    />
+                    <path d={ver.verifyReturnArrow} fill={vrVis.fill} />
+                  </g>
+
+                  <g
+                    data-testid="verifier-pod"
+                    data-verifier-state={ver.state}
+                    role={onSelectTab ? "button" : undefined}
+                    tabIndex={onSelectTab ? 0 : undefined}
+                    aria-label={vdata.ariaLabel || "Verifier pod"}
+                    className={onSelectTab ? "cursor-pointer" : undefined}
+                    onClick={onSelectTab ? () => onSelectTab("verification") : undefined}
+                    onKeyDown={
+                      onSelectTab
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onSelectTab("verification");
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <rect
+                      x={ver.x}
+                      y={ver.y}
+                      width={ver.width}
+                      height={ver.height}
+                      rx={10}
+                      fill="var(--surface)"
+                      className={moduleStrokeClass(ver.state)}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                    />
+                    <text
+                      x={ver.x + 10}
+                      y={ver.y + 16}
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill={moduleTextColor(ver.state)}
+                    >
+                      {vdata.label || "verifier"}
+                    </text>
+                    {vdata.triggers ? (
+                      <text
+                        x={ver.x + ver.width - 10}
+                        y={ver.y + 16}
+                        textAnchor="end"
+                        fontSize={9.5}
+                        fill="var(--faint)"
+                      >
+                        {vdata.triggers}
+                      </text>
+                    ) : null}
+
+                    {/* Repro sub-card */}
+                    <g data-testid="verifier-repro-card" data-stage-state={vdata.repro.state}>
+                      <rect
+                        x={ver.x + 10}
+                        y={ver.y + 24}
+                        width={cardW}
+                        height={50}
+                        rx={6}
+                        fill="var(--raised)"
+                        stroke={subStroke(vdata.repro)}
+                        strokeWidth={1.25}
+                      />
+                      <text
+                        x={ver.x + 18}
+                        y={ver.y + 40}
+                        fontSize={10.5}
+                        fontWeight={600}
+                        fill="var(--fg)"
+                      >
+                        {vdata.repro.label || "Repro"}
+                      </text>
+                      <text
+                        x={ver.x + 18}
+                        y={ver.y + 54}
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fill={`var(--ex-${vdata.repro.kind || "llm"})`}
+                      >
+                        {`${reproMeta.symbol} ${vdata.repro.kindLabel || reproMeta.label}`}
+                      </text>
+                      <text x={ver.x + 18} y={ver.y + 66} fontSize={9} fill="var(--muted)">
+                        {(vdata.repro.caption || vdata.repro.stateLabel).slice(0, 22)}
+                      </text>
+                    </g>
+
+                    {/* Verify sub-card */}
+                    <g data-testid="verifier-verify-card" data-stage-state={vdata.verify.state}>
+                      <rect
+                        x={ver.x + 18 + cardW}
+                        y={ver.y + 24}
+                        width={cardW}
+                        height={50}
+                        rx={6}
+                        fill="var(--raised)"
+                        stroke={subStroke(vdata.verify)}
+                        strokeWidth={1.25}
+                      />
+                      <text
+                        x={ver.x + 26 + cardW}
+                        y={ver.y + 40}
+                        fontSize={10.5}
+                        fontWeight={600}
+                        fill="var(--fg)"
+                      >
+                        {vdata.verify.label || "Verify"}
+                      </text>
+                      <text
+                        x={ver.x + 26 + cardW}
+                        y={ver.y + 54}
+                        fontSize={9.5}
+                        fontWeight={600}
+                        fill={`var(--ex-${vdata.verify.kind || "llm"})`}
+                      >
+                        {`${verifyMeta.symbol} ${vdata.verify.kindLabel || verifyMeta.label}`}
+                      </text>
+                      <text x={ver.x + 26 + cardW} y={ver.y + 66} fontSize={9} fill="var(--muted)">
+                        {(vdata.verify.caption || vdata.verify.stateLabel).slice(0, 22)}
+                      </text>
+                    </g>
+                  </g>
+                </>
+              );
+            })() : null}
 
             {/* Bottom nested feedback arcs (check-fix, review-fix, pr-fix, etc.) */}
             <ArcLayer arcs={layout.bottomCycles} />

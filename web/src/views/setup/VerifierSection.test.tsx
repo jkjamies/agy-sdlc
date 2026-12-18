@@ -59,6 +59,56 @@ describe("VerifierSection", () => {
     expect(onToast).toHaveBeenCalledWith("ok", "Saved.");
     expect(onRefresh).toHaveBeenCalled();
   });
+
+  it("toggles reproduceBugs in RepoUIVerifyTab and posts to repo/verify", async () => {
+    const client = new ApiClient("/k/api");
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved repo." });
+    const onToast = vi.fn();
+    const onRefresh = vi.fn();
+    const repo = {
+      name: "mobile-app",
+      uiVerify: {
+        enabled: true,
+        provider: "maestro",
+        platform: "ios",
+        mode: "gate",
+        appId: "com.acme.app",
+        url: "",
+        device: "",
+        mcpServer: "",
+        build: "",
+        install: "",
+        start: "",
+        readyCheck: "",
+        teardown: "",
+        recordVideo: "inherit",
+        strictDeviations: false,
+        reproduceBugs: false,
+        maxVerifyFixes: "1",
+        timeout: "",
+        model: "",
+      },
+    } as ApiRepoState;
+
+    render(
+      <RepoUIVerifyTab client={client} repo={repo} onToast={onToast} onRefresh={onRefresh} />,
+    );
+    const toggle = screen.getByRole("switch", { name: "Reproduce bugs before planning" });
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /Save UI Verify/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "repo/verify",
+        expect.objectContaining({
+          repo: "mobile-app",
+          provider: "maestro",
+          reproduceBugs: true,
+        }),
+      );
+    });
+    expect(onToast).toHaveBeenCalledWith("ok", "Saved repo.");
+  });
 });
 
 function sampleRepo(name: string, uiVerify?: Partial<ApiRepoUIVerify>): ApiRepoState {

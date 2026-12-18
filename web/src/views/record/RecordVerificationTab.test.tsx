@@ -240,4 +240,96 @@ describe("RecordVerificationTab", () => {
     expect(screen.getByTestId("verification-plan-card")).toBeTruthy();
     expect(screen.getByText(/not a human approval or sign-off/i)).toBeTruthy();
   });
+
+  it("renders Bug Reproduction card, Red->Green replay banner, and repro action buttons", () => {
+    const data = baseRecord();
+    data.row.actions.retryRepro = true;
+    data.row.actions.skipRepro = true;
+    data.repro = {
+      needed: true,
+      status: "not_reproduced",
+      baseSha: "0123456789abcdef1234",
+      summary: "Could not trigger login freeze on main",
+      observed: "Inline error rendered cleanly",
+      stepsTried: ["Launch app", "Tap Sign In"],
+      videoUrl: "/k/api/records/UI-1/repro-media/repro.mp4",
+      videoBytes: 102400,
+      screenshots: [
+        {
+          path: "bug.png",
+          url: "/k/api/records/UI-1/repro-media/bug.png",
+          label: "Login screen",
+          capturedBy: "harness",
+          bytes: 2048,
+        },
+      ],
+      flowPath: "repro.yaml",
+      flowUrl: "/k/api/records/UI-1/repro-media/repro.yaml",
+      attempts: 1,
+      skipped: false,
+      reproSeconds: 14.5,
+    };
+    data.verification = {
+      result: {
+        provider: "maestro",
+        platform: "ios",
+        phase: "verify",
+        status: "passed",
+        summary: "All good",
+        modelId: "gemini-4",
+        elapsedSeconds: 12,
+        reproReplayStatus: "fixed",
+        reproReplaySummary: "repro.yaml passed after fix",
+        warnings: [],
+        criteria: [],
+        videoUrl: "",
+        videoBytes: 0,
+        screenshots: [],
+        flows: [],
+      },
+    };
+    const calls: string[] = [];
+    render(
+      <RecordVerificationTab
+        data={data}
+        busyKey={null}
+        onAction={(kind) => calls.push(kind)}
+      />,
+    );
+    expect(screen.getByTestId("repro-result-card")).toBeTruthy();
+    expect(screen.getByTestId("repro-video")).toBeTruthy();
+    expect(screen.getByTestId("repro-screenshots")).toBeTruthy();
+    expect(screen.getByTestId("repro-flow")).toBeTruthy();
+    expect(screen.getByText("Reproduction flow")).toBeTruthy();
+    expect(screen.queryByText("Confirmed reproduction flow")).toBeNull();
+    expect(screen.getByTestId("verification-repro-replay")).toBeTruthy();
+    expect(screen.getByText("0123456789ab")).toBeTruthy();
+    expect(screen.getByText("repro.yaml passed after fix")).toBeTruthy();
+
+    screen.getByRole("button", { name: "Retry repro" }).click();
+    screen.getByRole("button", { name: "Plan without repro" }).click();
+    expect(calls).toEqual(["retry-repro", "skip-repro"]);
+  });
+
+  it("labels the reproduction flow as confirmed only when status is reproduced", () => {
+    const data = baseRecord();
+    data.repro = {
+      needed: true,
+      status: "reproduced",
+      baseSha: "0123456789abcdef1234",
+      summary: "Reproduced login freeze on main",
+      observed: "Spinner hung indefinitely",
+      stepsTried: ["Launch app", "Tap Sign In"],
+      videoUrl: "",
+      videoBytes: 0,
+      screenshots: [],
+      flowPath: "repro.yaml",
+      flowUrl: "/k/api/records/UI-1/repro-media/repro.yaml",
+      attempts: 1,
+      skipped: false,
+      reproSeconds: 8,
+    };
+    render(<RecordVerificationTab data={data} />);
+    expect(screen.getByText("Confirmed reproduction flow")).toBeTruthy();
+  });
 });

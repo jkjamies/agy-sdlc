@@ -214,7 +214,7 @@ func derivePRFixCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 	}
 }
 
-func workflowSummary(stages []WorkflowStage, hyd WorkflowHydrator, cycles []WorkflowCycle) string {
+func workflowSummary(stages []WorkflowStage, hyd WorkflowHydrator, ver *WorkflowVerifier, cycles []WorkflowCycle) string {
 	var head string
 	for _, st := range stages {
 		if st.State == StageActive || st.State == StageNeed {
@@ -224,6 +224,13 @@ func workflowSummary(stages []WorkflowStage, hyd WorkflowHydrator, cycles []Work
 	}
 	if head == "" && hyd.MCP.State == StageActive {
 		head = "Hydrator MCP (" + hyd.MCP.StateLabel + ")"
+	}
+	if head == "" && ver != nil {
+		if ver.Repro.State == StageActive || ver.Repro.State == StageNeed {
+			head = "Verifier Repro (" + ver.Repro.StateLabel + ")"
+		} else if ver.Verify.State == StageActive || ver.Verify.State == StageNeed {
+			head = "Verifier Verify (" + ver.Verify.StateLabel + ")"
+		}
 	}
 	if head == "" {
 		for i := len(stages) - 1; i >= 0; i-- {
@@ -285,7 +292,7 @@ func currentAttemptRuns(runs []store.Run, recent []store.Event) ([]store.Run, bo
 
 func lastWorkerRun(runs []store.Run) (store.Run, bool) {
 	for i := len(runs) - 1; i >= 0; i-- {
-		if runs[i].TaskID != "" && !runs[i].InProgress {
+		if runs[i].TaskID != "" && !runs[i].InProgress && runs[i].StageName() != store.StageRepro {
 			return runs[i], true
 		}
 	}

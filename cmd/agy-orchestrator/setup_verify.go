@@ -83,6 +83,7 @@ func fillRepoUIVerifyState(r *page.RepoState, g githubRepo) {
 		Teardown:         formatCommandLines(uv.Teardown),
 		RecordVideo:      rec,
 		StrictDeviations: uv.StrictDeviations,
+		ReproduceBugs:    uv.ReproduceBugs,
 		MaxVerifyFixes:   fixes,
 		Timeout:          timeoutStr,
 		Model:            uv.Model,
@@ -309,6 +310,7 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 				ReadyCheck:       readyCmds,
 				Teardown:         teardownCmds,
 				StrictDeviations: f.StrictDeviations,
+				ReproduceBugs:    f.ReproduceBugs,
 				Model:            strings.TrimSpace(f.Model),
 			}
 			switch strings.TrimSpace(f.RecordVideo) {

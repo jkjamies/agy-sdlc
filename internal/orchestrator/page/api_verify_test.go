@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
@@ -534,5 +535,345 @@ func TestAPISetupVerifierAndRepoVerifyEndpoints(t *testing.T) {
 	}
 	if w := f.apiPost(t, "/"+testKey+"/api/setup/repo/verify", map[string]any{"repo": "mobile-app"}, nil); w.Code != http.StatusConflict {
 		t.Fatalf("repo/verify error = %d; want 409", w.Code)
+	}
+}
+
+func TestAPIRecordReproConfinedMediaActionsAndVerifierPod(t *testing.T) {
+	t.Parallel()
+	leak := "gh" + "p_" + strings.Repeat("a1B2", 9)
+
+	reproDir := t.TempDir()
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	mp4Bytes := []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}
+	yamlBytes := []byte("appId: com.acme.app\n---\n- launchApp\n")
+	writeVerifyFile(t, reproDir, "bug.png", pngBytes)
+	writeVerifyFile(t, reproDir, "repro.mp4", mp4Bytes)
+	writeVerifyFile(t, reproDir, "repro.yaml", yamlBytes)
+	writeVerifyFile(t, reproDir, "fake.png", []byte("not-a-png"))
+	rawRepro, err := json.Marshal(uiverify.ReproResult{
+		Status:         uiverify.ReproStatusNotReproduced,
+		BaseSHA:        "0123456789abcdef1234",
+		Summary:        "Could not reproduce; token=" + leak,
+		Observed:       "Login succeeded normally",
+		StepsTried:     []string{"Open Login", "Tap Sign In"},
+		FlowPath:       "repro.yaml",
+		ElapsedSeconds: 14.2,
+		Artifacts: uiverify.ArtifactManifest{
+			Video:      "repro.mp4",
+			VideoBytes: int64(len(mp4Bytes)),
+			Screenshots: []uiverify.ScreenshotMeta{
+				{Path: "bug.png", Label: "After tap", CapturedBy: "harness", SizeBytes: int64(len(pngBytes))},
+				{Path: "../escape.png", Label: "Bad"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeVerifyFile(t, reproDir, "repro.json", rawRepro)
+
+	f := newFixture()
+	rec := record("BUG-7", store.Waiting, "Login freezes", "bug not reproduced on base_branch")
+	rec.Repro = &store.ReproState{
+		Needed:      true,
+		Status:      uiverify.ReproStatusNotReproduced,
+		BaseSHA:     "0123456789abcdef1234",
+		Summary:     "Could not reproduce; token=" + leak,
+		Observed:    "Login succeeded normally",
+		StepsTried:  []string{"Open Login", "Tap Sign In"},
+		Screenshots: []string{"bug.png"},
+		Video:       "repro.mp4",
+		FlowPath:    "repro.yaml",
+		Attempts:    1,
+	}
+	rec.Runs = []store.Run{{TaskID: "BUG-7-repro", Stage: store.StageRepro, Outcome: "needs_human", ReproSeconds: 14.2}}
+	rec.Total.ReproSeconds = 14.2
+	f.recs = []store.Record{rec}
+	f.page.ReproDir = func(taskID string) string {
+		if taskID == "BUG-7-repro" {
+			return reproDir
+		}
+		return ""
+	}
+
+	// 1. GET record exposes scrubbed Repro, Verifier pod, reproSeconds, and retryRepro/skipRepro actions.
+	w := f.get(t, "/"+testKey+"/api/records/BUG-7")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET record = %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), leak) {
+		t.Fatalf("record JSON leaked secret")
+	}
+	got := decodeJSON[apiRecordResponse](t, w)
+	if got.Repro == nil || got.Repro.Status != uiverify.ReproStatusNotReproduced || got.Repro.Attempts != 1 {
+		t.Fatalf("repro = %+v", got.Repro)
+	}
+	if !strings.Contains(got.Repro.Summary, "withheld") {
+		t.Errorf("repro summary not scrubbed: %q", got.Repro.Summary)
+	}
+	if got.Repro.VideoURL != "/"+testKey+"/api/records/BUG-7/repro-media/repro.mp4" || got.Repro.FlowURL != "/"+testKey+"/api/records/BUG-7/repro-media/repro.yaml" {
+		t.Errorf("repro media URLs = %+v", got.Repro)
+	}
+	if len(got.Repro.Screenshots) != 1 || got.Repro.Screenshots[0].Path != "bug.png" {
+		t.Errorf("repro screenshots = %+v", got.Repro.Screenshots)
+	}
+	if !got.Row.Actions.RetryRepro || !got.Row.Actions.SkipRepro {
+		t.Errorf("expected retryRepro & skipRepro true, got %+v", got.Row.Actions)
+	}
+	if got.Row.Total.ReproSeconds != 14.2 || got.Row.Runs[0].ReproSeconds != 14.2 {
+		t.Errorf("reproSeconds = %v / %v", got.Row.Total.ReproSeconds, got.Row.Runs[0].ReproSeconds)
+	}
+	if got.Workflow.Verifier == nil || got.Workflow.Verifier.Repro.State != string(StageNeed) {
+		t.Fatalf("workflow.verifier = %+v", got.Workflow.Verifier)
+	}
+
+	// 2. Confined /repro-media/ streams PNG/MP4/YAML with CSP/nosniff/Range and blocks traversal/bad magic/POST.
+	for _, tc := range []struct {
+		rel      string
+		wantType string
+	}{
+		{"bug.png", "image/png"},
+		{"repro.mp4", "video/mp4"},
+		{"repro.yaml", "text/plain; charset=utf-8"},
+	} {
+		wm := f.get(t, "/"+testKey+"/api/records/BUG-7/repro-media/"+tc.rel)
+		if wm.Code != http.StatusOK || wm.Header().Get("Content-Type") != tc.wantType {
+			t.Fatalf("GET repro-media/%s = %d ct=%q", tc.rel, wm.Code, wm.Header().Get("Content-Type"))
+		}
+		if wm.Header().Get("Content-Security-Policy") != "default-src 'none'" || wm.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("repro-media/%s headers = %v", tc.rel, wm.Header())
+		}
+	}
+	if wb := f.get(t, "/"+testKey+"/api/records/BUG-7/repro-media/fake.png"); wb.Code != http.StatusForbidden {
+		t.Errorf("bad magic repro-media = %d; want 403", wb.Code)
+	}
+	if wb := f.get(t, "/"+testKey+"/api/records/BUG-7/repro-media/..%2Fescape.png"); wb.Code != http.StatusBadRequest {
+		t.Errorf("traversal repro-media = %d; want 400", wb.Code)
+	}
+	if wb := f.get(t, "/"+testKey+"/api/records/BUG-7/repro-media/"); wb.Code != http.StatusNotFound {
+		t.Errorf("empty relPath repro-media = %d; want 404", wb.Code)
+	}
+	if wm := f.apiPost(t, "/"+testKey+"/api/records/BUG-7/repro-media/bug.png", map[string]any{}, nil); wm.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST repro-media = %d; want 405", wm.Code)
+	}
+	// Nil ReproDir returns 404.
+	fNil := newFixture()
+	fNil.recs = []store.Record{rec}
+	if wn := fNil.get(t, "/"+testKey+"/api/records/BUG-7/repro-media/bug.png"); wn.Code != http.StatusNotFound {
+		t.Errorf("nil ReproDir = %d; want 404", wn.Code)
+	}
+
+	// 3. POST retry-repro and skip-repro actions dispatch through Page.Act.
+	for _, kind := range []string{ActionRetryRepro, ActionSkipRepro} {
+		wa := f.apiPost(t, "/"+testKey+"/api/actions/"+kind, map[string]any{"id": "BUG-7"}, nil)
+		if wa.Code != http.StatusOK {
+			t.Fatalf("POST action %s = %d: %s", kind, wa.Code, wa.Body.String())
+		}
+	}
+
+	// 4. Reproducing live state, DisplayStateClass, overlayLiveRun, and WorkflowVerifier states.
+	reproRec := record("BUG-8", store.Reproducing, "Freeze on tap", "reproducing bug on main")
+	reproRec.Task = task.Task{ID: "BUG-8-repro", Kind: task.KindRepro, Issued: now, Budget: task.Budget{Model: "gemini-4-neon-high"}}
+	reproRec.Repro = &store.ReproState{Needed: true}
+	f2 := newFixture()
+	f2.recs = []store.Record{reproRec}
+	f2.page.Progress = func(id string) (RunProgress, bool, error) {
+		return RunProgress{TaskID: id, Stage: string(task.StageRepro), Round: 1, Usage: task.Usage{Input: 100, Output: 20}}, true, nil
+	}
+	board := f2.page.collectBoard()
+	if len(board.Working) != 1 || board.Working[0].DisplayState() != "reproducing" || board.Working[0].DisplayStateClass() != "reproducing" {
+		t.Fatalf("board.Working = %+v", board.Working)
+	}
+	wReproRec := f2.get(t, "/"+testKey+"/api/records/BUG-8")
+	if wReproRec.Code != http.StatusOK {
+		t.Fatalf("GET BUG-8 = %d: %s", wReproRec.Code, wReproRec.Body.String())
+	}
+	gotReproRec := decodeJSON[apiRecordResponse](t, wReproRec)
+	if len(gotReproRec.Row.Runs) != 1 || gotReproRec.Row.Runs[0].Stage != store.StageRepro {
+		t.Errorf("live repro overlaid runs = %+v", gotReproRec.Row.Runs)
+	}
+	if !strings.Contains(wReproRec.Body.String(), `"stepsTried":[]`) || !strings.Contains(wReproRec.Body.String(), `"screenshots":[]`) {
+		t.Errorf("pending repro JSON must encode empty arrays, got %s", wReproRec.Body.String())
+	}
+	if !board.Working[0].Can(ActionSkipRepro) || board.Working[0].Can(ActionRetryRepro) {
+		t.Errorf("reproducing actions: skip=%v retry=%v", board.Working[0].Can(ActionSkipRepro), board.Working[0].Can(ActionRetryRepro))
+	}
+	if (Row{Record: record("BUG-NO-REPRO", store.Reproducing, "Missing repro state", "running")}).Can(ActionSkipRepro) {
+		t.Error("Can(ActionSkipRepro) = true when Repro == nil; want false")
+	}
+	wfRepro := BuildWorkflow(board.Working[0], nil)
+	if wfRepro.Verifier == nil || wfRepro.Verifier.Repro.State != StageActive || stageByID(t, wfRepro, "plan").Caption != "waiting repro" {
+		t.Fatalf("wfRepro = %+v", wfRepro.Verifier)
+	}
+	// Live StageVerify and failed/passed/deviation/unverifiable verifier states.
+	verifyRec := record("BUG-9", store.Queued, "Verify live", "running")
+	verifyRec.Task = task.Task{ID: "BUG-9", Kind: task.KindNew}
+	verifyRec.Repro = &store.ReproState{Needed: true, Status: uiverify.ReproStatusReproduced}
+	verifyRow := Row{Record: verifyRec, LiveRun: &RunProgress{TaskID: "BUG-9", Stage: string(task.StageVerify), Round: 1}}
+	wfLiveV := BuildWorkflow(verifyRow, nil)
+	if wfLiveV.Verifier == nil || wfLiveV.Verifier.Repro.State != StageDone || wfLiveV.Verifier.Verify.State != StageActive {
+		t.Fatalf("wfLiveV = %+v", wfLiveV.Verifier)
+	}
+	for _, st := range []string{uiverify.StatusPassed, uiverify.StatusPassedWithDeviation, uiverify.StatusFailed, uiverify.StatusUnverifiable} {
+		wf := BuildWorkflow(Row{Record: record("BUG-10", store.Published, "Done", "ok")}, &RunLeft{
+			UIVerification: &uiverify.Result{Status: st},
+		})
+		if wf.Verifier == nil || wf.Verifier.Verify.Caption == "" {
+			t.Errorf("BuildWorkflow(verify=%s) = %+v", st, wf.Verifier)
+		}
+	}
+	// readReproResultJSON edge cases + nil toAPIWorkflowVerifier.
+	if readReproResultJSON("") != nil || readReproResultJSON(filepath.Join(t.TempDir(), "missing")) != nil {
+		t.Error("expected nil readReproResultJSON on empty/missing")
+	}
+	badDir := t.TempDir()
+	writeVerifyFile(t, badDir, "repro.json", []byte("{bad"))
+	if readReproResultJSON(badDir) != nil {
+		t.Error("expected nil readReproResultJSON on invalid json")
+	}
+	writeVerifyFile(t, badDir, "repro.json", []byte(`{"base_sha":"abc"}`))
+	if readReproResultJSON(badDir) != nil {
+		t.Error("expected nil readReproResultJSON on empty status")
+	}
+	if toAPIWorkflowVerifier(nil) != nil {
+		t.Error("expected nil toAPIWorkflowVerifier(nil)")
+	}
+}
+
+func TestReproViewAndVerifierPodBranches(t *testing.T) {
+	f := newFixture()
+	if got := f.page.reproDirForRecord(Row{Record: store.Record{ID: "BUG-1"}}); got != "" {
+		t.Errorf("reproDirForRecord(nil ReproDir) = %q; want empty", got)
+	}
+	f.page.ReproDir = func(taskID string) string { return filepath.Join("/tmp", taskID) }
+	if got := f.page.reproDirForRecord(Row{}); got != "" {
+		t.Errorf("reproDirForRecord(empty ID) = %q; want empty", got)
+	}
+
+	// buildAPIRepro prefers left.Repro, filters invalid screenshot paths, and falls back to left.ReproSeconds / row.Total.ReproSeconds.
+	leftRepro := &RunLeft{
+		ReproSeconds: 7.5,
+		Repro: &uiverify.ReproResult{
+			Status:     uiverify.ReproStatusReproduced,
+			BaseSHA:    "1234567890",
+			Summary:    "Reproduced crash",
+			Observed:   "Blank screen",
+			StepsTried: []string{"Launch", "Tap save"},
+			FlowPath:   "repro.yaml",
+			Artifacts: uiverify.ArtifactManifest{
+				Video:      "repro.mp4",
+				VideoBytes: 2048,
+				Screenshots: []uiverify.ScreenshotMeta{
+					{Path: "../escape.png", Label: "bad"},
+					{Path: "screenshots/01.png", Label: "Crash", CapturedBy: "verifier", SizeBytes: 512},
+				},
+			},
+		},
+	}
+	rowWithLeft := Row{Record: record("BUG-11", store.Triaged, "Crash", "ok")}
+	v := f.page.buildAPIRepro(rowWithLeft, leftRepro)
+	if v == nil || v.Status != uiverify.ReproStatusReproduced || v.VideoBytes != 2048 || v.ReproSeconds != 7.5 || len(v.Screenshots) != 1 || v.Screenshots[0].Path != "screenshots/01.png" || v.FlowURL == "" {
+		t.Fatalf("buildAPIRepro(left.Repro) = %+v", v)
+	}
+	// Pruned record hides media URLs and falls back to row.Total.ReproSeconds.
+	prunedRec := record("BUG-12", store.Merged, "Pruned crash", "merged")
+	prunedRec.Pruned = true
+	prunedRec.Total.ReproSeconds = 11.2
+	prunedRec.Repro = &store.ReproState{
+		Needed:      true,
+		Status:      uiverify.ReproStatusReproduced,
+		Video:       "repro.mp4",
+		FlowPath:    "repro.yaml",
+		Screenshots: []string{"01.png"},
+	}
+	vp := f.page.buildAPIRepro(Row{Record: prunedRec}, nil)
+	if vp == nil || vp.VideoURL != "" || vp.FlowURL != "" || len(vp.Screenshots) != 0 || vp.ReproSeconds != 11.2 {
+		t.Fatalf("buildAPIRepro(pruned) = %+v", vp)
+	}
+
+	// Cover all remaining deriveVerifierRepro / deriveVerifierVerify branches.
+	schedRec := record("SCHED-1", store.Queued, "Nightly", "running")
+	schedRec.Ticket.Source = "schedule"
+	if wf := BuildWorkflow(Row{Record: schedRec}, nil); wf.Verifier == nil || wf.Verifier.Repro.Caption != "schedule" {
+		t.Errorf("schedule verifier = %+v", wf.Verifier)
+	}
+	adoptRec := record("ADOPT-1", store.Published, "Adopted PR", "open")
+	adoptRec.Ticket.Source = task.SourceGitHubPR
+	adoptRec.History = nil
+	adoptRec.PR = 42
+	if wf := BuildWorkflow(Row{Record: adoptRec}, nil); wf.Verifier == nil || wf.Verifier.Repro.Caption != "adopted PR" {
+		t.Errorf("adopted verifier = %+v", wf.Verifier)
+	}
+	// Reproducing without LiveRun hits fallback "reproducing" caption and active summary.
+	reproNoLive := record("BUG-13", store.Reproducing, "No live", "waiting")
+	if wf := BuildWorkflow(Row{Record: reproNoLive}, nil); wf.Verifier == nil || wf.Verifier.Repro.Caption != "reproducing" {
+		t.Errorf("reproducing no live = %+v", wf.Verifier)
+	}
+	// buildAPIRepro reading repro.json from ReproDir directly when row.Repro and left are nil.
+	diskDir := t.TempDir()
+	writeVerifyFile(t, diskDir, "repro.json", []byte(`{"status":"reproduced","base_sha":"deadbeef","summary":"Disk repro","steps_tried":["Step 1"],"elapsed_seconds":4.2,"flow_path":"repro.yaml","artifacts":{"video":"repro.mp4","video_bytes":100}}`))
+	fDisk := newFixture()
+	fDisk.page.ReproDir = func(string) string { return diskDir }
+	vd := fDisk.page.buildAPIRepro(Row{Record: record("BUG-19", store.Triaged, "Disk", "ok")}, nil)
+	if vd == nil || vd.Summary != "Disk repro" || vd.ReproSeconds != 4.2 || vd.VideoURL == "" || vd.FlowURL == "" {
+		t.Fatalf("buildAPIRepro(disk fallback) = %+v", vd)
+	}
+	if fDisk.page.reproMediaURL("BUG-19", "../escape.png") != "" {
+		t.Error("expected empty reproMediaURL for invalid path")
+	}
+	// Reproducing with empty Task.ID resolves to "<id>-repro" and checks snap.Done while paused.
+	reproPaused := record("BUG-20", store.Reproducing, "Paused repro", "waiting")
+	reproPaused.Task.ID = ""
+	fPaused := newFixture()
+	fPaused.recs = []store.Record{reproPaused}
+	fPaused.snap.Paused = true
+	fPaused.snap.Done = []queue.Entry{{TaskID: "bug-20-repro"}}
+	bp := fPaused.page.collectBoard()
+	if len(bp.Working) != 1 || !bp.Working[0].Done || bp.Working[0].DoneTaskID != "BUG-20-repro" || bp.Working[0].Spinning {
+		t.Errorf("paused repro working = %+v", bp.Working)
+	}
+	// Skipped, Unverifiable, Needed-pending, and Found ("if bugfix").
+	for _, tc := range []struct {
+		name string
+		rec  store.Record
+		want string
+	}{
+		{"skipped", func() store.Record {
+			r := record("BUG-14", store.Triaged, "Skip", "ok")
+			r.Repro = &store.ReproState{Needed: true, Skipped: true}
+			return r
+		}(), "skipped"},
+		{"unverifiable", func() store.Record {
+			r := record("BUG-15", store.Waiting, "Unv", "unverifiable")
+			r.Repro = &store.ReproState{Needed: true, Status: uiverify.ReproStatusUnverifiable}
+			return r
+		}(), "unverifiable"},
+		{"pending", func() store.Record {
+			r := record("BUG-16", store.Triaged, "Pending", "ok")
+			r.Repro = &store.ReproState{Needed: true}
+			return r
+		}(), "pending"},
+		{"found", record("BUG-17", store.Found, "New", "new"), "if bugfix"},
+	} {
+		wf := BuildWorkflow(Row{Record: tc.rec}, nil)
+		if wf.Verifier == nil || wf.Verifier.Repro.Caption != tc.want {
+			t.Errorf("%s: got repro caption %q, want %q", tc.name, wf.Verifier.Repro.Caption, tc.want)
+		}
+	}
+	// VerificationPlan planned vs pruned.
+	planRec := record("BUG-18", store.Approval, "Planned", "approval")
+	planRec.VerificationPlan = &uiverify.Plan{Summary: "Check flow"}
+	if wf := BuildWorkflow(Row{Record: planRec}, nil); wf.Verifier == nil || wf.Verifier.Verify.Caption != "planned" {
+		t.Errorf("planned verify = %+v", wf.Verifier)
+	}
+	planRec.Pruned = true
+	if wf := BuildWorkflow(Row{Record: planRec}, nil); wf.Verifier == nil || wf.Verifier.Verify.Caption != "pruned" {
+		t.Errorf("pruned verify = %+v", wf.Verifier)
+	}
+	if s := workflowSummary(nil, WorkflowHydrator{}, &WorkflowVerifier{Repro: WorkflowStage{State: StageActive, StateLabel: "running"}}, nil); s != "Verifier Repro (running)" {
+		t.Errorf("workflowSummary(repro active) = %q", s)
+	}
+	if s := workflowSummary(nil, WorkflowHydrator{}, &WorkflowVerifier{Verify: WorkflowStage{State: StageNeed, StateLabel: "failed"}}, nil); s != "Verifier Verify (failed)" {
+		t.Errorf("workflowSummary(verify need) = %q", s)
 	}
 }

@@ -72,6 +72,7 @@ type RepoUIVerifyState struct {
 	Teardown         string
 	RecordVideo      string // "inherit", "true", or "false"
 	StrictDeviations bool
+	ReproduceBugs    bool
 	MaxVerifyFixes   string
 	Timeout          string
 	Model            string
@@ -96,6 +97,7 @@ type RepoUIVerifyForm struct {
 	Teardown         string
 	RecordVideo      string // "inherit", "true", or "false"
 	StrictDeviations bool
+	ReproduceBugs    bool
 	MaxVerifyFixes   string
 	Timeout          string
 	Model            string
@@ -135,6 +137,7 @@ type apiRepoUIVerify struct {
 	Teardown         string `json:"teardown"`
 	RecordVideo      string `json:"recordVideo"`
 	StrictDeviations bool   `json:"strictDeviations"`
+	ReproduceBugs    bool   `json:"reproduceBugs"`
 	MaxVerifyFixes   string `json:"maxVerifyFixes"`
 	Timeout          string `json:"timeout"`
 	Model            string `json:"model"`
@@ -178,19 +181,21 @@ type apiVerificationFlow struct {
 }
 
 type apiVerificationResult struct {
-	Provider       string                      `json:"provider"`
-	Platform       string                      `json:"platform"`
-	Phase          string                      `json:"phase"`
-	Status         string                      `json:"status"`
-	Summary        string                      `json:"summary"`
-	ModelID        string                      `json:"modelId"`
-	ElapsedSeconds float64                     `json:"elapsedSeconds"`
-	Warnings       []string                    `json:"warnings"`
-	Criteria       []apiVerificationCriterion  `json:"criteria"`
-	VideoURL       string                      `json:"videoUrl"`
-	VideoBytes     int64                       `json:"videoBytes"`
-	Screenshots    []apiVerificationScreenshot `json:"screenshots"`
-	Flows          []apiVerificationFlow       `json:"flows"`
+	Provider           string                      `json:"provider"`
+	Platform           string                      `json:"platform"`
+	Phase              string                      `json:"phase"`
+	Status             string                      `json:"status"`
+	Summary            string                      `json:"summary"`
+	ModelID            string                      `json:"modelId"`
+	ElapsedSeconds     float64                     `json:"elapsedSeconds"`
+	ReproReplayStatus  string                      `json:"reproReplayStatus,omitempty"`
+	ReproReplaySummary string                      `json:"reproReplaySummary,omitempty"`
+	Warnings           []string                    `json:"warnings"`
+	Criteria           []apiVerificationCriterion  `json:"criteria"`
+	VideoURL           string                      `json:"videoUrl"`
+	VideoBytes         int64                       `json:"videoBytes"`
+	Screenshots        []apiVerificationScreenshot `json:"screenshots"`
+	Flows              []apiVerificationFlow       `json:"flows"`
 }
 
 type apiVerificationView struct {
@@ -239,6 +244,7 @@ func toAPIRepoUIVerify(v RepoUIVerifyState) apiRepoUIVerify {
 		Teardown:         plain(v.Teardown),
 		RecordVideo:      plain(v.RecordVideo),
 		StrictDeviations: v.StrictDeviations,
+		ReproduceBugs:    v.ReproduceBugs,
 		MaxVerifyFixes:   plain(v.MaxVerifyFixes),
 		Timeout:          plain(v.Timeout),
 		Model:            plain(v.Model),
@@ -423,19 +429,21 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 		videoURL = p.verifyMediaURL(recordID, res.Artifacts.Video)
 	}
 	return &apiVerificationResult{
-		Provider:       scrubVerifyText(res.Provider),
-		Platform:       scrubVerifyText(res.Platform),
-		Phase:          scrubVerifyText(res.Phase),
-		Status:         scrubVerifyText(res.Status),
-		Summary:        scrubVerifyText(res.Summary),
-		ModelID:        scrubVerifyText(res.ModelID),
-		ElapsedSeconds: res.ElapsedSeconds,
-		Warnings:       scrubVerifySlice(res.Warnings),
-		Criteria:       criteria,
-		VideoURL:       videoURL,
-		VideoBytes:     res.Artifacts.VideoBytes,
-		Screenshots:    shots,
-		Flows:          flows,
+		Provider:           scrubVerifyText(res.Provider),
+		Platform:           scrubVerifyText(res.Platform),
+		Phase:              scrubVerifyText(res.Phase),
+		Status:             scrubVerifyText(res.Status),
+		Summary:            scrubVerifyText(res.Summary),
+		ModelID:            scrubVerifyText(res.ModelID),
+		ElapsedSeconds:     res.ElapsedSeconds,
+		ReproReplayStatus:  scrubVerifyText(res.ReproReplayStatus),
+		ReproReplaySummary: scrubVerifyText(res.ReproReplaySummary),
+		Warnings:           scrubVerifySlice(res.Warnings),
+		Criteria:           criteria,
+		VideoURL:           videoURL,
+		VideoBytes:         res.Artifacts.VideoBytes,
+		Screenshots:        shots,
+		Flows:              flows,
 	}
 }
 
@@ -448,6 +456,10 @@ func (p *Page) apiVerifyMedia(w http.ResponseWriter, r *http.Request, id, relPat
 		writeAPIError(w, http.StatusNotFound, "verification media is not available")
 		return
 	}
+	p.apiConfinedMedia(w, r, id, relPath, p.verifyDirForRecord, "verification")
+}
+
+func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relPath string, dirFor func(Row) string, label string) {
 	if !uiverify.ValidArtifactRelPath(relPath) {
 		writeAPIError(w, http.StatusBadRequest, "invalid artifact path")
 		return
@@ -463,13 +475,13 @@ func (p *Page) apiVerifyMedia(w http.ResponseWriter, r *http.Request, id, relPat
 		return
 	}
 	if row.Pruned {
-		writeAPIError(w, http.StatusNotFound, "verification artifacts were pruned")
+		writeAPIError(w, http.StatusNotFound, label+" artifacts were pruned")
 		return
 	}
-	verifyDir := p.verifyDirForRecord(row)
-	f, info, cleanup, ok := openConfinedRegularFile(verifyDir, relPath, maxBytes)
+	mediaDir := dirFor(row)
+	f, info, cleanup, ok := openConfinedRegularFile(mediaDir, relPath, maxBytes)
 	if !ok {
-		writeAPIError(w, http.StatusNotFound, "verification media not found")
+		writeAPIError(w, http.StatusNotFound, label+" media not found")
 		return
 	}
 	defer cleanup()
@@ -490,7 +502,7 @@ func (p *Page) apiVerifyMedia(w http.ResponseWriter, r *http.Request, id, relPat
 	head := make([]byte, 512)
 	n, rerr := f.ReadAt(head, 0)
 	if (rerr != nil && rerr != io.EOF) || !matchesVerifyMediaMagic(relPath, head[:n]) {
-		writeAPIError(w, http.StatusForbidden, "verification media failed content check")
+		writeAPIError(w, http.StatusForbidden, label+" media failed content check")
 		return
 	}
 	setVerifyMediaHeaders(w, contentType)
@@ -595,6 +607,7 @@ func (p *Page) apiSetupRepoVerifyAction(w http.ResponseWriter, r *http.Request) 
 		Teardown         string `json:"teardown"`
 		RecordVideo      string `json:"recordVideo"`
 		StrictDeviations bool   `json:"strictDeviations"`
+		ReproduceBugs    bool   `json:"reproduceBugs"`
 		MaxVerifyFixes   string `json:"maxVerifyFixes"`
 		Timeout          string `json:"timeout"`
 		Model            string `json:"model"`
@@ -619,6 +632,7 @@ func (p *Page) apiSetupRepoVerifyAction(w http.ResponseWriter, r *http.Request) 
 		Teardown:         req.Teardown,
 		RecordVideo:      req.RecordVideo,
 		StrictDeviations: req.StrictDeviations,
+		ReproduceBugs:    req.ReproduceBugs,
 		MaxVerifyFixes:   req.MaxVerifyFixes,
 		Timeout:          req.Timeout,
 		Model:            req.Model,

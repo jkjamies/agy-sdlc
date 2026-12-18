@@ -496,7 +496,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	}
 	wantFullLegend := []WorkflowLegendItem{
 		{Kind: KindLLM, Label: "LLM", Count: 4},
-		{Kind: KindGo, Label: "Go (0 tok)", Count: 5},
+		{Kind: KindGo, Label: "Go (0 tok)", Count: 7},
 		{Kind: KindCLI, Label: "AI CLI", Count: 1},
 		{Kind: KindHuman, Label: "Human", Count: 2},
 	}
@@ -514,7 +514,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	})
 	wantMCPLegend := []WorkflowLegendItem{
 		{Kind: KindLLM, Label: "LLM", Count: 5},
-		{Kind: KindGo, Label: "Go (0 tok)", Count: 4},
+		{Kind: KindGo, Label: "Go (0 tok)", Count: 6},
 		{Kind: KindCLI, Label: "AI CLI", Count: 1},
 		{Kind: KindHuman, Label: "Human", Count: 2},
 	}
@@ -552,7 +552,7 @@ func TestWorkflowExecutorKindsAndLegend(t *testing.T) {
 	}
 	wantShortLegend := []WorkflowLegendItem{
 		{Kind: KindLLM, Label: "LLM", Count: 3},
-		{Kind: KindGo, Label: "Go (0 tok)", Count: 8},
+		{Kind: KindGo, Label: "Go (0 tok)", Count: 10},
 		{Kind: KindCLI, Label: "AI CLI", Count: 0},
 		{Kind: KindHuman, Label: "Human", Count: 1},
 	}
