@@ -121,6 +121,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 		Session:          sess,
 		Target: driver.TargetConfig{
 			AppID:      uv.AppID,
+			URL:        uv.URL,
 			Build:      uv.Build,
 			Install:    uv.Install,
 			Start:      uv.Start,
@@ -159,6 +160,7 @@ func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIV
 		Provider: uv.Provider,
 		Platform: uv.Platform,
 		Device:   uv.Device,
+		URL:      uv.URL,
 		LockDir:  u.lockDir,
 		Sandbox:  u.sandbox,
 		Limits:   u.global.Limits,

@@ -24,26 +24,24 @@ const (
 	defaultWarmupTimeout  = 60 * time.Second
 )
 
-// WarmupDriver pre-warms Maestro's on-device driver (Android driver APKs or
-// iOS XCTest runner) once per session so cold driver installation happens
-// before screen recording starts.
+// WarmupDriver pre-warms the active provider's target driver (such as
+// Maestro's Android driver APKs or iOS XCTest runner) once per session so cold
+// driver installation happens before screen recording starts.
 func (s *Session) WarmupDriver(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		return errors.New("session is closed")
 	}
-	if s.warmed || s.cfg.Provider != uiverify.ProviderMaestro {
+	if s.warmed {
 		s.mu.Unlock()
 		return nil
 	}
+	prov := s.providerOrDefault()
 	s.mu.Unlock()
 
-	warmCtx, cancel := context.WithTimeout(ctx, defaultWarmupTimeout)
-	defer cancel()
-	_, stderr, err := s.cfg.Exec(warmCtx, "", nil, []string{s.cfg.MaestroBin, "--device", s.device.ID, "hierarchy"})
-	if err != nil {
-		return fmt.Errorf("maestro driver warmup (%s): %w", strings.TrimSpace(string(stderr)), err)
+	if err := prov.Warmup(ctx, s.cfg, s.device); err != nil && !errors.Is(err, ErrUnsupported) {
+		return err
 	}
 	s.mu.Lock()
 	s.warmed = true
@@ -151,7 +149,7 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	}
 	var syncWarnings []string
 	if ephemeralDir != "" {
-		syncWarnings = syncEphemeralArtifacts(ephemeralDir, req.VerifyDir, s.cfg.Limits, req.AllowRunScript)
+		syncWarnings = syncEphemeralArtifacts(ephemeralDir, req.VerifyDir, s.cfg.Limits, req.AllowRunScript, s.providerOrDefault())
 	}
 	elapsed := s.cfg.Now().Sub(start)
 	if elapsed < 0 {
@@ -257,8 +255,12 @@ func isPathWithin(child, parent string) bool {
 	return strings.HasPrefix(child, parent+string(filepath.Separator))
 }
 
-func isReservedHarnessArtifact(rel string) bool {
-	switch strings.ToLower(rel) {
+func isReservedHarnessArtifact(rel, defaultReproFlow string) bool {
+	lower := strings.ToLower(rel)
+	if defaultReproFlow != "" && lower == strings.ToLower(defaultReproFlow) {
+		return true
+	}
+	switch lower {
 	case "repro.yaml", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
 		return true
 	default:
@@ -266,12 +268,15 @@ func isReservedHarnessArtifact(rel string) bool {
 	}
 }
 
-// syncEphemeralArtifacts safely copies validated regular screenshot and YAML
-// files written inside an ephemeral verifier turn directory into verifyDir via
-// confined os.OpenRoot handles, publishing atomically while rejecting symlinks,
-// path traversal, oversized files, unsafe Maestro YAML, and reserved harness
-// filenames.
-func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allowRunScript bool) []string {
+// syncEphemeralArtifacts safely copies validated regular screenshot and
+// provider flow files written inside an ephemeral verifier turn directory into
+// verifyDir via confined os.OpenRoot handles, publishing atomically while
+// rejecting symlinks, path traversal, oversized files, unsafe flows, and
+// reserved harness filenames.
+func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allowRunScript bool, prov Provider) []string {
+	if prov == nil {
+		prov = maestroProvider{}
+	}
 	_, maxShotBytes, _, _ := limits.EffectiveLimits()
 	srcRoot, err := os.OpenRoot(srcDir)
 	if err != nil {
@@ -284,6 +289,9 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 	}
 	defer dstRoot.Close()
 
+	flowExts := flowExtSet(prov.FlowExtensions())
+	defaultReproFlow := prov.DefaultReproFlowFile()
+
 	var warnings []string
 	_ = fs.WalkDir(srcRoot.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || p == "." || d.IsDir() || !d.Type().IsRegular() || d.Type()&os.ModeSymlink != 0 {
@@ -293,16 +301,18 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 			warnings = append(warnings, fmt.Sprintf("skipped syncing invalid artifact path %q", p))
 			return nil
 		}
-		if isReservedHarnessArtifact(p) {
+		if isReservedHarnessArtifact(p, defaultReproFlow) {
 			warnings = append(warnings, fmt.Sprintf("skipped syncing %s: reserved harness artifact", p))
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(p))
+		isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg"
+		isFlow := flowExts[ext]
 		var maxBytes int64
-		switch ext {
-		case ".png", ".jpg", ".jpeg":
+		switch {
+		case isImg:
 			maxBytes = maxShotBytes
-		case ".yaml", ".yml":
+		case isFlow:
 			maxBytes = maxMaestroYAMLBytes
 		default:
 			return nil
@@ -316,14 +326,13 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 			warnings = append(warnings, fmt.Sprintf("read ephemeral artifact %s: %v", p, err))
 			return nil
 		}
-		switch ext {
-		case ".png", ".jpg", ".jpeg":
+		if isImg {
 			if !hasImageMagic(data, ext) {
 				warnings = append(warnings, fmt.Sprintf("skipped syncing %s: invalid %s header", p, ext))
 				return nil
 			}
-		case ".yaml", ".yml":
-			if err := uiverify.ValidateMaestroYAML(string(data), allowRunScript); err != nil {
+		} else if isFlow {
+			if err := prov.ValidateFlow(string(data), allowRunScript); err != nil {
 				warnings = append(warnings, fmt.Sprintf("skipped syncing %s: %v", p, err))
 				return nil
 			}
@@ -361,32 +370,8 @@ func writeFileAtomicRoot(root *os.Root, rel string, data []byte) error {
 	return nil
 }
 
-// ReplayFlow validates flowRelPath inside verifyDir via os.OpenRoot and
-// uiverify.ValidateMaestroYAML before replaying it deterministically through
-// the maestro CLI against the session's resolved device.
+// ReplayFlow validates and replays flowRelPath inside verifyDir using the
+// active provider's deterministic replay runner.
 func (s *Session) ReplayFlow(ctx context.Context, verifyDir, flowRelPath string, allowRunScript bool) ([]byte, error) {
-	if !uiverify.ValidArtifactRelPath(flowRelPath) {
-		return nil, fmt.Errorf("invalid Maestro flow path %q", flowRelPath)
-	}
-	root, err := os.OpenRoot(verifyDir)
-	if err != nil {
-		return nil, fmt.Errorf("open verify directory: %w", err)
-	}
-	defer root.Close()
-
-	data, err := root.ReadFile(flowRelPath)
-	if err != nil {
-		return nil, fmt.Errorf("read Maestro flow %q: %w", flowRelPath, err)
-	}
-	if err := uiverify.ValidateMaestroYAML(string(data), allowRunScript); err != nil {
-		return nil, fmt.Errorf("unsafe Maestro flow %q: %w", flowRelPath, err)
-	}
-	absFlow := filepath.Join(verifyDir, filepath.FromSlash(flowRelPath))
-	argv := []string{s.cfg.MaestroBin, "--device", s.device.ID, "test", absFlow}
-	stdout, stderr, err := s.cfg.Exec(ctx, verifyDir, nil, argv)
-	combined := append(append([]byte(nil), stdout...), stderr...)
-	if err != nil {
-		return combined, fmt.Errorf("maestro replay %s: %w", flowRelPath, err)
-	}
-	return combined, nil
+	return s.providerOrDefault().ReplayFlow(ctx, s.cfg, s.device, verifyDir, flowRelPath, allowRunScript)
 }

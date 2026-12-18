@@ -19,8 +19,9 @@ const defaultTargetStepTimeout = 10 * time.Minute
 
 // PrepareTarget runs the target's build, install, start, and ready_check argv
 // command sequences in order inside checkoutDir, substituting $AGY_DEVICE_ID,
-// $AGY_APP_ID, $AGY_PLATFORM, $AGY_VERIFY_DIR, and $AGY_CHECKOUT element-wise
-// without ever invoking a shell. Scrubbed logs are persisted under verifyDir/logs/.
+// $AGY_APP_ID, $AGY_TARGET_URL, $AGY_PLATFORM, $AGY_VERIFY_DIR, and
+// $AGY_CHECKOUT element-wise without ever invoking a shell. Scrubbed logs are
+// persisted under verifyDir/logs/.
 func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir string, target TargetConfig) error {
 	s.mu.Lock()
 	if s.closed {
@@ -74,7 +75,7 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 	if timeout <= 0 {
 		timeout = defaultTargetStepTimeout
 	}
-	vars := targetVars(s.device, target.AppID, verifyDir, checkoutDir)
+	vars := targetVars(s.device, target.AppID, target.URL, verifyDir, checkoutDir)
 	env := targetEnv(target.Env, vars)
 
 	for i, raw := range cmds {
@@ -94,10 +95,11 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 	return nil
 }
 
-func targetVars(dev DeviceInfo, appID, verifyDir, checkoutDir string) map[string]string {
+func targetVars(dev DeviceInfo, appID, targetURL, verifyDir, checkoutDir string) map[string]string {
 	return map[string]string{
 		"AGY_DEVICE_ID":  dev.ID,
 		"AGY_APP_ID":     appID,
+		"AGY_TARGET_URL": targetURL,
 		"AGY_PLATFORM":   dev.Platform,
 		"AGY_VERIFY_DIR": verifyDir,
 		"AGY_CHECKOUT":   checkoutDir,
@@ -127,14 +129,27 @@ func targetEnv(extra map[string]string, vars map[string]string) []string {
 }
 
 func expandArgv(argv repoconfig.Command, vars map[string]string) []string {
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	// Longer variable names first so prefix-sharing keys match deterministically
+	// in a single pass without ever re-expanding tokens inside inserted values.
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	pairs := make([]string, 0, len(keys)*4)
+	for _, k := range keys {
+		val := vars[k]
+		pairs = append(pairs, "${"+k+"}", val, "$"+k, val)
+	}
+	repl := strings.NewReplacer(pairs...)
 	out := make([]string, len(argv))
 	for i, arg := range argv {
-		v := arg
-		for k, val := range vars {
-			v = strings.ReplaceAll(v, "$"+k, val)
-			v = strings.ReplaceAll(v, "${"+k+"}", val)
-		}
-		out[i] = v
+		out[i] = repl.Replace(arg)
 	}
 	return out
 }

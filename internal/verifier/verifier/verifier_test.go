@@ -388,14 +388,18 @@ func TestVerifyErrorAndFailureModes(t *testing.T) {
 }
 
 func TestIsUIActionTool(t *testing.T) {
+	prov, ok := driver.LookupProvider(uiverify.ProviderMaestro)
+	if !ok {
+		t.Fatal("LookupProvider(maestro) = false")
+	}
 	for _, wantTrue := range []string{"call_mcp_tool", "maestro/run", "run", "maestro/inspect_screen", "take_screenshot"} {
-		if !isUIActionTool(wantTrue) {
-			t.Errorf("isUIActionTool(%q) = false, want true", wantTrue)
+		if !prov.IsActionTool(wantTrue) {
+			t.Errorf("IsActionTool(%q) = false, want true", wantTrue)
 		}
 	}
 	for _, wantFalse := range []string{"", "read_file", "agent_response", "maestro/list_devices", "cheat_sheet"} {
-		if isUIActionTool(wantFalse) {
-			t.Errorf("isUIActionTool(%q) = true, want false", wantFalse)
+		if prov.IsActionTool(wantFalse) {
+			t.Errorf("IsActionTool(%q) = true, want false", wantFalse)
 		}
 	}
 }
@@ -438,7 +442,7 @@ func TestExecutedFlowPathVsProseWarnings(t *testing.T) {
 	if sawProseWarn {
 		t.Fatalf("did not expect warning for prose executed_flow summary; warnings=%q", resp.Result.Warnings)
 	}
-	if looksLikeFlowPath("") || !looksLikeFlowPath("flows/v1.yaml") {
+	if looksLikeFlowPath("", nil) || !looksLikeFlowPath("flows/v1.yaml", []string{".yaml"}) || !looksLikeFlowPath("flows/v1.spec.ts", []string{"spec.ts"}) {
 		t.Fatal("unexpected looksLikeFlowPath result")
 	}
 

@@ -1,0 +1,335 @@
+package verifier
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
+)
+
+type stubBFFPlatform struct {
+	name string
+}
+
+func (p stubBFFPlatform) Name() string          { return p.name }
+func (p stubBFFPlatform) NeedsDeviceLock() bool { return false }
+func (p stubBFFPlatform) Acquire(_ context.Context, cfg driver.SessionConfig) (driver.DeviceInfo, driver.RunningProc, error) {
+	return driver.DeviceInfo{Platform: p.name, ID: cfg.URL, Name: "bff-local"}, nil, nil
+}
+func (p stubBFFPlatform) Shutdown(_ context.Context, _ driver.SessionConfig, _ driver.DeviceInfo, _ driver.RunningProc) error {
+	return nil
+}
+func (p stubBFFPlatform) CaptureScreenshot(_ context.Context, _ driver.SessionConfig, _ driver.DeviceInfo, _, _ string) error {
+	return driver.ErrUnsupported
+}
+func (p stubBFFPlatform) StartRecording(_ context.Context, _ driver.SessionConfig, _ driver.DeviceInfo, _, _ string) (driver.Recording, error) {
+	return nil, driver.ErrUnsupported
+}
+
+type stubBFFProvider struct {
+	name             string
+	platform         string
+	defaultReproFlow string
+	replayErr        error
+	hints            driver.PromptHints
+}
+
+func (p stubBFFProvider) Name() string                      { return p.name }
+func (p stubBFFProvider) SupportsPlatform(plat string) bool { return plat == p.platform }
+func (p stubBFFProvider) FlowExtensions() []string          { return []string{".http"} }
+func (p stubBFFProvider) DefaultReproFlowFile() string      { return p.defaultReproFlow }
+func (p stubBFFProvider) IsActionTool(toolName string) bool { return toolName == "call_mcp_tool" }
+func (p stubBFFProvider) PromptHints() driver.PromptHints   { return p.hints }
+func (p stubBFFProvider) ValidateFlow(string, bool) error   { return nil }
+func (p stubBFFProvider) Warmup(context.Context, driver.SessionConfig, driver.DeviceInfo) error {
+	return driver.ErrUnsupported
+}
+func (p stubBFFProvider) ReplayFlow(context.Context, driver.SessionConfig, driver.DeviceInfo, string, string, bool) ([]byte, error) {
+	return nil, p.replayErr
+}
+
+func TestVerifyAndReproduceWithHeadlessBFFProvider(t *testing.T) {
+	var capturedVerifyPrompt, capturedReproPrompt string
+	verifyReply := `{
+		"status": "passed",
+		"summary": "All BFF endpoints returned expected payloads.",
+		"criteria": [
+			{"id": "V1", "status": "passed", "observed": "GET /items returned 200"},
+			{"id": "V2", "status": "passed", "observed": "POST /items returned 201"}
+		]
+	}`
+	reproReply := `{
+		"status": "reproduced",
+		"summary": "POST /items returned 500 on empty title",
+		"observed": "HTTP 500 Internal Server Error",
+		"steps_tried": ["POST /items with empty title"]
+	}`
+
+	vVerify := Verifier{
+		SessionConfig: driver.SessionConfig{
+			ProviderImpl: stubBFFProvider{
+				name:             "http-bff",
+				platform:         "bff",
+				defaultReproFlow: "repro.http",
+				replayErr:        driver.ErrUnsupported,
+				hints: driver.PromptHints{
+					VerifyEvidence:   "Invoke the HTTP MCP tool and verify status codes and JSON payloads.",
+					VerifyTargetNote: "Target base URL is {{TARGET_URL}}.",
+				},
+			},
+			PlatformImpl: stubBFFPlatform{name: "bff"},
+			RunAgy: func(_ context.Context, _ agy.Runner, _, prompt string) (agy.Run, error) {
+				capturedVerifyPrompt = prompt
+				return agy.Run{
+					Envelope: agy.Envelope{
+						StructuredOutput: json.RawMessage(verifyReply),
+					},
+				}, nil
+			},
+		},
+	}
+
+	verifyDir := t.TempDir()
+	resp, err := vVerify.Verify(t.Context(), Request{
+		TicketKey:   "BFF-1",
+		TicketTitle: "Fix item creation",
+		Plan:        samplePlan(),
+		ReproFlow:   "POST /items",
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   verifyDir,
+		Provider:    "http-bff",
+		Platform:    "bff",
+		RecordVideo: true,
+		Target:      driver.TargetConfig{URL: "http://127.0.0.1:8080"},
+	})
+	if err != nil {
+		t.Fatalf("Verify(bff) = %v", err)
+	}
+	if resp.Result.Status != uiverify.StatusPassed {
+		t.Fatalf("Verify status = %q, warnings=%q", resp.Result.Status, resp.Result.Warnings)
+	}
+	if resp.Result.Provider != "http-bff" || resp.Result.Platform != "bff" {
+		t.Fatalf("provider/platform = %q/%q", resp.Result.Provider, resp.Result.Platform)
+	}
+	if resp.Result.ReproReplayStatus != uiverify.ReplayStatusSkipped {
+		t.Fatalf("ReproReplayStatus = %q, want skipped", resp.Result.ReproReplayStatus)
+	}
+	// ErrUnsupported for screenshots, video, and warmup must produce zero warnings.
+	if len(resp.Result.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings for ErrUnsupported capabilities, got %q", resp.Result.Warnings)
+	}
+	if !strings.Contains(capturedVerifyPrompt, "http://127.0.0.1:8080") || !strings.Contains(capturedVerifyPrompt, "HTTP MCP tool") {
+		t.Fatalf("prompt missing URL or provider hints:\n%s", capturedVerifyPrompt)
+	}
+
+	// Reproducer with provider that has no deterministic flow file (DefaultReproFlowFile == "").
+	vRepro := Verifier{
+		SessionConfig: driver.SessionConfig{
+			ProviderImpl: stubBFFProvider{
+				name:             "cloud-probe",
+				platform:         "cloud",
+				defaultReproFlow: "",
+				hints: driver.PromptHints{
+					ReproEvidence:   "record HTTP status and response body.",
+					ReproFlowRules:  "Document the exact failing request sequence.",
+					ReproTargetNote: "Probe {{TARGET_URL}}.",
+				},
+			},
+			PlatformImpl: stubBFFPlatform{name: "cloud"},
+			RunAgy: func(_ context.Context, _ agy.Runner, _, prompt string) (agy.Run, error) {
+				capturedReproPrompt = prompt
+				return agy.Run{
+					Envelope: agy.Envelope{
+						StructuredOutput: json.RawMessage(reproReply),
+					},
+				}, nil
+			},
+		},
+	}
+
+	reproRes, err := vRepro.Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "CLD-2",
+		TicketTitle: "Empty title returns 500",
+		BaseSHA:     "abc1234",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Provider:    "cloud-probe",
+		Platform:    "cloud",
+		RecordVideo: true,
+		Target:      driver.TargetConfig{URL: "https://staging.example.test"},
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(cloud) = %v", err)
+	}
+	if reproRes.Result.Status != uiverify.ReproStatusReproduced {
+		t.Fatalf("Reproduce status = %q, summary=%q", reproRes.Result.Status, reproRes.Result.Summary)
+	}
+	if len(reproRes.Result.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings on headless cloud repro, got %q", reproRes.Result.Warnings)
+	}
+	if !strings.Contains(capturedReproPrompt, "https://staging.example.test") || !strings.Contains(capturedReproPrompt, "Document the exact failing request sequence.") {
+		t.Fatalf("repro prompt missing URL or provider hints:\n%s", capturedReproPrompt)
+	}
+
+	// Reproducer with DefaultReproFlowFile set and ReplayFlow returning ErrUnsupported keeps flow without failing.
+	vReproNoReplay := Verifier{
+		SessionConfig: driver.SessionConfig{
+			ProviderImpl: stubBFFProvider{
+				name:             "http-bff",
+				platform:         "bff",
+				defaultReproFlow: "repro.http",
+				replayErr:        driver.ErrUnsupported,
+			},
+			PlatformImpl: stubBFFPlatform{name: "bff"},
+			RunAgy: func(_ context.Context, _ agy.Runner, _, _ string) (agy.Run, error) {
+				return agy.Run{
+					Envelope: agy.Envelope{
+						StructuredOutput: json.RawMessage(`{
+							"status": "reproduced",
+							"summary": "reproduced",
+							"observed": "500 error",
+							"steps_tried": ["POST /items"],
+							"flow_yaml": "POST /items\n"
+						}`),
+					},
+				}, nil
+			},
+		},
+	}
+	reproDir2 := t.TempDir()
+	reproRes2, err := vReproNoReplay.Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BFF-3",
+		TicketTitle: "No replay",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    reproDir2,
+		Provider:    "http-bff",
+		Platform:    "bff",
+		Target:      driver.TargetConfig{URL: "http://127.0.0.1:8080"},
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(no-replay) = %v", err)
+	}
+	if reproRes2.Result.Status != uiverify.ReproStatusReproduced || reproRes2.Result.FlowPath != "repro.http" || reproRes2.Result.ReplayConfirmedRed {
+		t.Fatalf("unexpected no-replay repro result: %+v", reproRes2.Result)
+	}
+	if !strings.Contains(strings.Join(reproRes2.Result.Warnings, "\n"), "not replay-confirmed") {
+		t.Fatalf("expected not replay-confirmed warning, got %q", reproRes2.Result.Warnings)
+	}
+	if _, err := os.Stat(filepath.Join(reproDir2, "repro.http")); err != nil {
+		t.Fatalf("expected repro.http to remain written: %v", err)
+	}
+	if !slices.Contains(reproRes2.Result.Artifacts.Flows, "repro.http") {
+		t.Fatalf("expected repro.http in manifest flows: %q", reproRes2.Result.Artifacts.Flows)
+	}
+
+	// ErrReplayInfra must downgrade Reproduce to unverifiable instead of confirming Red.
+	vReproInfra := Verifier{
+		SessionConfig: driver.SessionConfig{
+			ProviderImpl: stubBFFProvider{
+				name:             "http-bff",
+				platform:         "bff",
+				defaultReproFlow: "repro.http",
+				replayErr:        errors.Join(driver.ErrReplayInfra, errors.New("connection refused")),
+			},
+			PlatformImpl: stubBFFPlatform{name: "bff"},
+			RunAgy: func(_ context.Context, _ agy.Runner, _, _ string) (agy.Run, error) {
+				return agy.Run{
+					Envelope: agy.Envelope{
+						StructuredOutput: json.RawMessage(`{
+							"status": "reproduced",
+							"summary": "reproduced",
+							"observed": "500 error",
+							"steps_tried": ["POST /items"],
+							"flow_yaml": "POST /items\n"
+						}`),
+					},
+				}, nil
+			},
+		},
+	}
+	reproDir3 := t.TempDir()
+	reproRes3, err := vReproInfra.Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BFF-4",
+		TicketTitle: "Infra error",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    reproDir3,
+		Provider:    "http-bff",
+		Platform:    "bff",
+		Target:      driver.TargetConfig{URL: "http://127.0.0.1:8080"},
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(infra) = %v", err)
+	}
+	if reproRes3.Result.Status != uiverify.ReproStatusUnverifiable || reproRes3.Result.ReplayConfirmedRed {
+		t.Fatalf("expected unverifiable on ErrReplayInfra, got %+v", reproRes3.Result)
+	}
+	if _, statErr := os.Stat(filepath.Join(reproDir3, "repro.http")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected repro.http removed on ErrReplayInfra, statErr=%v", statErr)
+	}
+
+	// Secret-bearing Target.URL and DeviceInfo.ID must be redacted before reaching prompts.
+	fakeTok := "ghp_" + strings.Repeat("a", 36)
+	secretURL := "https://example.test/?token=" + fakeTok
+	var secretVerifyPrompt, secretReproPrompt string
+	vSecret := Verifier{
+		SessionConfig: driver.SessionConfig{
+			ProviderImpl: stubBFFProvider{
+				name:             "http-bff",
+				platform:         "bff",
+				defaultReproFlow: "",
+				hints: driver.PromptHints{
+					VerifyTargetNote: "Call {{TARGET_URL}} on {{DEVICE_ID}}.",
+					ReproTargetNote:  "Call {{TARGET_URL}} on {{DEVICE_ID}}.",
+				},
+			},
+			PlatformImpl: stubBFFPlatform{name: "bff"},
+			RunAgy: func(_ context.Context, _ agy.Runner, _, prompt string) (agy.Run, error) {
+				if strings.Contains(prompt, "Upfront Verification Plan") {
+					secretVerifyPrompt = prompt
+					return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(verifyReply)}}, nil
+				}
+				secretReproPrompt = prompt
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(reproReply)}}, nil
+			},
+		},
+	}
+	verifySecretReq := Request{
+		TicketKey:   "BFF-5",
+		TicketTitle: "Redact URL",
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Provider:    "http-bff",
+		Platform:    "bff",
+		Target:      driver.TargetConfig{URL: secretURL},
+	}
+	if _, err := vSecret.Verify(t.Context(), verifySecretReq); err != nil {
+		t.Fatalf("Verify(secret URL) = %v", err)
+	}
+	reproSecretReq := ReproRequest{
+		TicketKey:   "BFF-5",
+		TicketTitle: "Redact URL",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Provider:    "http-bff",
+		Platform:    "bff",
+		Target:      driver.TargetConfig{URL: secretURL},
+	}
+	if _, err := vSecret.Reproduce(t.Context(), reproSecretReq); err != nil {
+		t.Fatalf("Reproduce(secret URL) = %v", err)
+	}
+	if strings.Contains(secretVerifyPrompt, fakeTok) || strings.Contains(secretReproPrompt, fakeTok) {
+		t.Fatalf("secret token leaked into rendered prompt")
+	}
+	if !strings.Contains(secretVerifyPrompt, "[REDACTED:") || !strings.Contains(secretReproPrompt, "[REDACTED:") {
+		t.Fatalf("expected [REDACTED:...] marker in rendered prompts")
+	}
+}
