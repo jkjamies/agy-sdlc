@@ -143,6 +143,11 @@ func TestUIVerifyConfigWebFields(t *testing.T) {
 	if err := braced.Validate(); err != nil {
 		t.Fatalf("Validate(braced port template) = %v", err)
 	}
+	bracedV6 := valid.Clone()
+	bracedV6.URL = "http://[::1]:${AGY_TARGET_PORT}/login"
+	if err := bracedV6.Validate(); err != nil {
+		t.Fatalf("Validate(ipv6 braced port template) = %v", err)
+	}
 	validEight := make([]string, uiverify.MaxAllowedOrigins)
 	for i := range validEight {
 		validEight[i] = fmt.Sprintf("http://127.0.0.1:%d", 4000+i)
@@ -165,6 +170,10 @@ func TestUIVerifyConfigWebFields(t *testing.T) {
 	}{
 		{"maestro on web", UIVerifyConfig{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"}},
 		{"credentialed port template", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://user:pass@127.0.0.1:$AGY_TARGET_PORT/login"}},
+		{"partial port template suffix", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:${AGY_TARGET_PORT}1/login"}},
+		{"partial port template prefix", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:1$AGY_TARGET_PORT/login"}},
+		{"placeholder in path", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000/$AGY_TARGET_PORT"}},
+		{"duplicate ipv6 origins", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://[::1]:3000", "http://[0:0:0:0:0:0:0:1]:3000"}}},
 		{"metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254/latest"}},
 		{"hex metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://0xa9fea9fe/latest"}},
 		{"decimal metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://2852039166/latest"}},

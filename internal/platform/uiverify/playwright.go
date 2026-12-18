@@ -129,10 +129,11 @@ func NormalizeOrigin(raw string) (string, error) {
 	if (u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.Contains(s, "#") {
 		return "", errors.New("origin must not include a path, query, or fragment")
 	}
-	if err := rejectMetadataHost(u.Hostname()); err != nil {
+	normHost, err := normalizeAndCheckHost(u.Hostname())
+	if err != nil {
 		return "", err
 	}
-	return canonicalOrigin(scheme, u.Hostname(), u.Port())
+	return canonicalOrigin(scheme, normHost, u.Port())
 }
 
 // ValidateOrigin validates a single allowed_origins config entry.
@@ -165,10 +166,11 @@ func OriginFromURL(raw string) (string, error) {
 	if u.Host == "" || u.Hostname() == "" {
 		return "", errors.New("URL host is required")
 	}
-	if err := rejectMetadataHost(u.Hostname()); err != nil {
+	normHost, err := normalizeAndCheckHost(u.Hostname())
+	if err != nil {
 		return "", err
 	}
-	return canonicalOrigin(scheme, u.Hostname(), u.Port())
+	return canonicalOrigin(scheme, normHost, u.Port())
 }
 
 // IsLoopbackHost reports whether host is localhost, 127.0.0.0/8, or ::1.
@@ -211,8 +213,11 @@ func EffectiveAllowedOrigins(targetURL string, allowedOrigins []string) ([]strin
 // URLAllowed reports whether rawURL is a clean relative path or an http(s) URL
 // whose canonical origin is in allowedOrigins.
 func URLAllowed(rawURL string, allowedOrigins []string) error {
+	if hasControlRune(rawURL) {
+		return errors.New("url contains control characters")
+	}
 	s := strings.TrimSpace(rawURL)
-	if s == "" || hasControlRune(s) || strings.Contains(s, "\\") {
+	if s == "" || strings.Contains(s, "\\") {
 		return errors.New("url is empty or contains disallowed characters")
 	}
 	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
@@ -398,8 +403,7 @@ func validatePlaywrightLocator(idx int, loc PlaywrightLocator) error {
 	return nil
 }
 
-func canonicalOrigin(scheme, host, port string) (string, error) {
-	h := strings.ToLower(host)
+func canonicalOrigin(scheme, normHost, port string) (string, error) {
 	normPort := ""
 	if port != "" {
 		p, err := strconv.ParseUint(port, 10, 16)
@@ -410,40 +414,74 @@ func canonicalOrigin(scheme, host, port string) (string, error) {
 			normPort = strconv.FormatUint(p, 10)
 		}
 	}
-	if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
-		h = "[" + h + "]"
-	}
 	if normPort != "" {
-		return scheme + "://" + h + ":" + normPort, nil
+		return scheme + "://" + normHost + ":" + normPort, nil
 	}
-	return scheme + "://" + h, nil
+	return scheme + "://" + normHost, nil
 }
 
 var awsIMDSv6Addr = netip.MustParseAddr("fd00:ec2::254")
 
-func rejectMetadataHost(host string) error {
-	h := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+// normalizeAndCheckHost normalizes host to a browser-consistent ASCII form
+// (canonicalizing IP literals including IPv6 spellings and rejecting non-ASCII
+// or non-LDH spellings that stdlib-only parsing cannot safely IDNA-normalize),
+// then enforces cloud metadata, link-local, unspecified, and non-canonical
+// numeric IPv4 rejections on that same normalized host.
+func normalizeAndCheckHost(host string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(host))
+	if raw == "" {
+		return "", errors.New("host is required")
+	}
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		if addr.Zone() != "" {
+			return "", errors.New("host must not include an IPv6 zone identifier")
+		}
+		unmapped := addr.Unmap()
+		if unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsUnspecified() || unmapped.IsMulticast() {
+			return "", errors.New("host is a disallowed link-local or unspecified address")
+		}
+		if unmapped == awsIMDSv6Addr {
+			return "", errors.New("host is a disallowed cloud metadata address")
+		}
+		if addr.Is6() {
+			return "[" + addr.String() + "]", nil
+		}
+		return addr.String(), nil
+	}
+	// Strip at most one trailing dot for FQDN classification while rejecting
+	// multiple trailing dots, empty labels, or non-ASCII/non-LDH characters
+	// that browsers normalize via UTS #46 / IDNA.
+	if strings.HasPrefix(raw, ".") || strings.Contains(raw, "..") {
+		return "", errors.New("host contains an invalid empty label")
+	}
+	h := strings.TrimSuffix(raw, ".")
 	if h == "" {
-		return errors.New("host is required")
+		return "", errors.New("host is required")
+	}
+	for _, r := range h {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.') {
+			return "", errors.New("host must use canonical ASCII hostname characters")
+		}
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", errors.New("host contains an invalid hostname label")
+		}
 	}
 	switch h {
 	case "metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal":
-		return errors.New("host is a disallowed cloud metadata host")
+		return "", errors.New("host is a disallowed cloud metadata host")
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
-			return errors.New("host is a disallowed link-local or unspecified address")
-		}
-		if addr == awsIMDSv6Addr {
-			return errors.New("host is a disallowed cloud metadata address")
-		}
-		return nil
+		// Reject dotted-quad IP with trailing dot (e.g., "169.254.169.254.")
+		// as non-canonical so host classification and origin identity match.
+		_ = addr
+		return "", errors.New("host uses a disallowed non-canonical numeric IP form")
 	}
 	if looksLikeNumericIPv4Host(h) {
-		return errors.New("host uses a disallowed non-canonical numeric IP form")
+		return "", errors.New("host uses a disallowed non-canonical numeric IP form")
 	}
-	return nil
+	return raw, nil
 }
 
 // looksLikeNumericIPv4Host matches WHATWG URL "ends in a number" host forms

@@ -37,6 +37,7 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 		{"https://app.example.test:443", "https://app.example.test"},
 		{"https://app.example.test:00443", "https://app.example.test"},
 		{"http://[::1]:3000", "http://[::1]:3000"},
+		{"http://[0:0:0:0:0:0:0:1]:3000", "http://[::1]:3000"},
 	} {
 		got, err := NormalizeOrigin(tc.raw)
 		if err != nil || got != tc.want {
@@ -59,11 +60,15 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 		"https://app.example.test#",
 		"http://localhost:65536",
 		"http://169.254.169.254",
+		"http://169.254.169.254.",
 		"http://0xa9fea9fe",
 		"http://2852039166",
 		"http://0251.0376.0251.0376",
 		"http://169.254.43518",
 		"http://[::ffff:169.254.169.254]",
+		"http://[::1%25lo0]:3000",
+		"http://\uff11\uff16\uff19\u3002\uff12\uff15\uff14\u3002\uff11\uff16\uff19\u3002\uff12\uff15\uff14",
+		"http://169\u3002254\u3002169\u3002254",
 		"http://127.0.0.1:3000\\@evil.example",
 		"http://metadata.google.internal",
 		"http://[fd00:ec2::254]",
@@ -96,7 +101,17 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 	if err := URLAllowed("https://api.example.test:00443/v1", origins); err != nil {
 		t.Errorf("leading-zero default port on allowed origin rejected: %v", err)
 	}
-	for _, bad := range []string{"", "//evil.example/x", `/\evil.example/x`, `\/evil.example/x`, "https://evil.example/x", "http://127.0.0.1:65536/x", "http://169.254.169.254/latest", "http://0xa9fea9fe/latest", "http://2852039166/latest", "file:///etc/hosts", "http://u:p@127.0.0.1:3000"} {
+	v6Origins, err := EffectiveAllowedOrigins("http://[0:0:0:0:0:0:0:1]:3000/app", nil)
+	if err != nil || len(v6Origins) != 1 || v6Origins[0] != "http://[::1]:3000" {
+		t.Fatalf("EffectiveAllowedOrigins(expanded ipv6) = (%v, %v)", v6Origins, err)
+	}
+	if err := URLAllowed("http://[::1]:3000/login", v6Origins); err != nil {
+		t.Errorf("canonical IPv6 origin did not match expanded IPv6 target: %v", err)
+	}
+	if err := URLAllowed(" /dashboard ", origins); err != nil {
+		t.Errorf("space-padded relative path rejected: %v", err)
+	}
+	for _, bad := range []string{"", "/login\t", "\n/login", "//evil.example/x", `/\evil.example/x`, `\/evil.example/x`, "https://evil.example/x", "http://127.0.0.1:65536/x", "http://169.254.169.254/latest", "http://0xa9fea9fe/latest", "http://2852039166/latest", "http://169\u3002254\u3002169\u3002254/latest", "file:///etc/hosts", "http://u:p@127.0.0.1:3000"} {
 		if err := URLAllowed(bad, origins); err == nil {
 			t.Errorf("URLAllowed(%q) succeeded; want error", bad)
 		}
