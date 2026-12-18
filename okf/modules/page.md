@@ -469,8 +469,9 @@ login under way.
   `/<key>/api/records/{id}/repro-media/{relPath}` (confined via `os.OpenRoot`
   on `Page.VerifyDir` / `Page.ReproDir` through shared `apiConfinedMedia`,
   validating `uiverify.ValidArtifactRelPath`, regular-file `Lstat` +
-  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes, and size
-  caps, responding with `Content-Security-Policy: default-src 'none'`,
+  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes (full
+  bounded UTF-8 and `secretscan` withholding on `.yaml`/`.yml` artifacts), and
+  size caps, responding with `Content-Security-Policy: default-src 'none'`,
   `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
   native HTTP `Range` streaming via `http.ServeContent`), `/<key>/api/archive`
   (windowed, filtered, paginated finished records at `50`/page),

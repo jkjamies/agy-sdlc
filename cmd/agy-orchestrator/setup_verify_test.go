@@ -262,3 +262,96 @@ func TestVerifierAndRepoVerifyHaveCLIAndSetupPageParity(t *testing.T) {
 		t.Errorf("verifier Setup page wrote\n%#v\nwhere CLI wrote\n%#v", pageSnap, cliSnap)
 	}
 }
+
+func TestVerifyCommandLinesRoundTripAndErrors(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if code, err := initCmd([]string{"--client-id", "Iv23liTEST", "--owner", "jkjamies"}); code != 0 || err != nil {
+		t.Fatalf("init = %d, %v", code, err)
+	}
+	_, e := newFlags("serve")
+	s := &setup{e: e, work: filepath.Join(home, ".agy-sdlc", "work")}
+
+	cmds := []repoconfig.Command{
+		{"python3", "-c", "print('ready now')"},
+		{"xcodebuild", "-destination", "platform=iOS Simulator,name=iPhone 16", "build"},
+		{"cmd", "", `a\b`, `say "hi"`, "line1\nline2"},
+	}
+	formatted := formatCommandLines(cmds)
+	got, err := parseCommandLines("build", formatted)
+	if err != nil {
+		t.Fatalf("parseCommandLines(formatted) = %v", err)
+	}
+	if !reflect.DeepEqual(got, cmds) {
+		t.Fatalf("round-trip mismatch:\ngot:  %#v\nwant: %#v\nformatted:\n%s", got, cmds, formatted)
+	}
+
+	// Single-quoted and backslash-escaped hand-typed inputs also parse cleanly.
+	hand, err := parseCommandLines("ready_check", "python3 -c 'print(\"ready now\")'\necho hello\\ world\n")
+	if err != nil {
+		t.Fatalf("parseCommandLines(hand) = %v", err)
+	}
+	wantHand := []repoconfig.Command{
+		{"python3", "-c", `print("ready now")`},
+		{"echo", "hello world"},
+	}
+	if !reflect.DeepEqual(hand, wantHand) {
+		t.Fatalf("hand parse = %#v; want %#v", hand, wantHand)
+	}
+
+	// Empty command entries are skipped cleanly when formatting.
+	if s := formatCommandLines([]repoconfig.Command{{}, {"echo", "ok"}}); s != "echo ok" {
+		t.Fatalf("formatCommandLines(with empty) = %q", s)
+	}
+
+	// Round-trip through RepoVerify -> fillRepoUIVerifyState -> RepoVerify preserves all 5 command lists.
+	orig := &repoconfig.UIVerifyConfig{
+		Provider:   "maestro",
+		Platform:   "ios",
+		AppID:      "com.acme.mobile",
+		Build:      []repoconfig.Command{{"xcodebuild", "-destination", "platform=iOS Simulator,name=iPhone 16"}},
+		Install:    []repoconfig.Command{{"xcrun", "simctl", "install", "booted", "My App.app"}},
+		Start:      []repoconfig.Command{{"python3", "-c", "print('started app')"}},
+		ReadyCheck: []repoconfig.Command{{"python3", "-c", "print('ready now')"}},
+		Teardown:   []repoconfig.Command{{"sh", "-c", "echo 'done now'"}},
+	}
+	var rs page.RepoState
+	fillRepoUIVerifyState(&rs, githubRepo{Repo: "mobile", UIVerify: orig})
+	form := page.RepoUIVerifyForm{
+		Repo:       "mobile",
+		Provider:   rs.UIVerify.Provider,
+		Platform:   rs.UIVerify.Platform,
+		AppID:      rs.UIVerify.AppID,
+		Build:      rs.UIVerify.Build,
+		Install:    rs.UIVerify.Install,
+		Start:      rs.UIVerify.Start,
+		ReadyCheck: rs.UIVerify.ReadyCheck,
+		Teardown:   rs.UIVerify.Teardown,
+	}
+	if _, err := s.RepoVerify(form); err != nil {
+		t.Fatalf("RepoVerify(round-trip) = %v", err)
+	}
+	c, err := loadConfig(e.orchPath)
+	if err != nil || len(c.GitHub) != 1 || c.GitHub[0].UIVerify == nil {
+		t.Fatalf("loadConfig = %+v, %v", c.GitHub, err)
+	}
+	saved := c.GitHub[0].UIVerify
+	gotCmds := [][]repoconfig.Command{saved.Build, saved.Install, saved.Start, saved.ReadyCheck, saved.Teardown}
+	wantCmds := [][]repoconfig.Command{orig.Build, orig.Install, orig.Start, orig.ReadyCheck, orig.Teardown}
+	if !reflect.DeepEqual(gotCmds, wantCmds) {
+		t.Fatalf("saved commands drifted:\ngot:  %#v\nwant: %#v", gotCmds, wantCmds)
+	}
+
+	// Malformed quoting returns errors for every command field.
+	for _, tc := range []page.RepoUIVerifyForm{
+		{Repo: "mobile", Provider: "maestro", Platform: "ios", AppID: "com.acme.mobile", Build: `echo "unterminated`},
+		{Repo: "mobile", Provider: "maestro", Platform: "ios", AppID: "com.acme.mobile", Install: `echo 'unterminated`},
+		{Repo: "mobile", Provider: "maestro", Platform: "ios", AppID: "com.acme.mobile", Start: `echo trailing\`},
+		{Repo: "mobile", Provider: "maestro", Platform: "ios", AppID: "com.acme.mobile", ReadyCheck: `echo "\q"`},
+		{Repo: "mobile", Provider: "maestro", Platform: "ios", AppID: "com.acme.mobile", Teardown: `echo "unterminated`},
+	} {
+		if _, err := s.RepoVerify(tc); err == nil {
+			t.Errorf("RepoVerify(malformed %+v) = nil; want error", tc)
+		}
+	}
+}

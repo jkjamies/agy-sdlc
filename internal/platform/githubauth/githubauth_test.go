@@ -376,3 +376,17 @@ func TestDistinctLoginFilesHoldIndependentRenewalLocks(t *testing.T) {
 	}
 	rel2()
 }
+
+func TestSourceWhoReturnsLoginAndErrors(t *testing.T) {
+	f := &fakeGitHub{}
+	c := &clock{start}
+	s, _ := source(t, f, c, start.Add(time.Hour))
+	login, err := s.Who(t.Context())
+	if err != nil || login != "jkjamies" {
+		t.Fatalf("Who() = (%q, %v), want (jkjamies, nil)", login, err)
+	}
+	missing := Source{Store: Store{Path: filepath.Join(t.TempDir(), "missing.json")}}
+	if _, err := missing.Who(t.Context()); !errors.Is(err, ErrLoginNeeded) {
+		t.Fatalf("Who(missing) = %v, want ErrLoginNeeded", err)
+	}
+}

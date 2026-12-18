@@ -146,7 +146,11 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, ly layout.
 	p := ly.For(t.ID)
 	r := newRunner(t, cfg, p, d)
 	if r.uiCloser != nil {
-		defer r.uiCloser(context.Background())
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r.uiCloser(closeCtx)
+		}()
 	}
 
 	if res, done, err := r.prepareDirs(p); done {

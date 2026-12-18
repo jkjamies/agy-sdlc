@@ -1,6 +1,7 @@
 package task
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
@@ -61,6 +62,15 @@ func TestTaskValidateVerifyModel(t *testing.T) {
 		t.Fatal("invalid VerificationPlan accepted, want error")
 	}
 	tk.VerificationPlan = nil
+	tk.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "maestro-local"}
+	if err := tk.Validate(); err != nil {
+		t.Fatalf("valid VerifierConfig rejected: %v", err)
+	}
+	tk.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "bad server!"}
+	if err := tk.Validate(); err == nil {
+		t.Fatal("invalid VerifierConfig accepted, want error")
+	}
+	tk.VerifierConfig = nil
 	tk.Kind = KindResolve
 	tk.PR = &PullRequest{
 		Number:  7,
@@ -147,7 +157,13 @@ func TestKindReproTaskAndResultUsage(t *testing.T) {
 		t.Fatal("coding task with oversize ReproFlow accepted")
 	}
 	badCoding = coding
-	badCoding.ReproSummary = "leaked ghp_123456789012345678901234567890123456"
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	badCoding.ReproFlow = "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n"
+	if err := badCoding.Validate(); err == nil {
+		t.Fatal("coding task with secret in ReproFlow accepted")
+	}
+	badCoding = coding
+	badCoding.ReproSummary = "leaked " + fakeToken
 	if err := badCoding.Validate(); err == nil {
 		t.Fatal("coding task with secret in ReproSummary accepted")
 	}
@@ -157,9 +173,9 @@ func TestKindReproTaskAndResultUsage(t *testing.T) {
 		t.Fatal("coding task with oversize ReproSummary accepted")
 	}
 	badCoding = coding
-	badCoding.ReproScreenshots = []string{"../escape.png"}
-	if err := badCoding.Validate(); err == nil {
-		t.Fatal("coding task with escaping ReproScreenshots accepted")
+	badCoding.ReproScreenshots = []string{"../" + fakeToken}
+	if err := badCoding.Validate(); err == nil || strings.Contains(err.Error(), fakeToken) {
+		t.Fatalf("coding task with escaping ReproScreenshots accepted or leaked fixture (hasErr=%v)", err != nil)
 	}
 	badCoding = coding
 	badCoding.ReproScreenshots = make([]string, uiverify.MaxReproScreenshots+1)
@@ -175,5 +191,32 @@ func TestKindReproTaskAndResultUsage(t *testing.T) {
 	u := res.Usage()
 	if u.Input != 120 || u.Output != 40 || u.Thinking != 5 || u.CacheRead != 10 {
 		t.Fatalf("Result.Usage() = %+v", u)
+	}
+}
+
+func TestTaskValidateVerificationPlan(t *testing.T) {
+	base := Task{
+		ID:      "APP-1",
+		Kind:    KindNew,
+		Repo:    "app",
+		BaseRef: "main",
+		Ticket:  Ticket{Source: SourceJira, Key: "APP-1", Title: "Fix login"},
+	}
+	base.VerificationPlan = &uiverify.Plan{
+		Summary: "Verify login succeeds.",
+		Scenarios: []uiverify.Scenario{{
+			ID:       "V1",
+			Title:    "Sign in",
+			Kind:     uiverify.ScenarioHappyPath,
+			Steps:    []string{"Tap Sign In"},
+			Expected: []string{"Home visible"},
+		}},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid VerificationPlan failed: %v", err)
+	}
+	base.VerificationPlan.Scenarios = nil
+	if err := base.Validate(); err == nil {
+		t.Fatal("expected invalid VerificationPlan error")
 	}
 }

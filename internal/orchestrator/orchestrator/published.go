@@ -481,6 +481,9 @@ func (o *Orchestrator) settlePendingCancel(rec *store.Record) (bool, error) {
 		return false, nil
 	}
 	rec.CancelPending = false
+	if rec.Task.Kind == task.KindRepro && rec.State != store.Reproducing {
+		rec.Task = task.Task{}
+	}
 	if err := o.Table.Put(*rec); err != nil {
 		return false, err
 	}
@@ -768,8 +771,18 @@ func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store
 		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
 		if full.UIVerify != nil && full.UIVerify.Enabled() {
 			rec.Task.VerifyModel, _ = m.ChooseVerify(full)
+			if o.VerifierConfig != nil {
+				vcfg, verr := o.VerifierConfig()
+				if verr != nil {
+					return fmt.Errorf("read verifier config: %w", verr)
+				}
+				rec.Task.VerifierConfig = vcfg
+			} else {
+				rec.Task.VerifierConfig = nil
+			}
 		} else {
 			rec.Task.VerifyModel = ""
+			rec.Task.VerifierConfig = nil
 		}
 		rec.Task.Issued = o.Now()
 		rec.Task.BaseSHA = ""

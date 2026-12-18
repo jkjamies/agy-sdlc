@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -237,7 +238,8 @@ func TestReproduceErrorAndNonReproducedModes(t *testing.T) {
 	}
 
 	// Not reproduced reported directly by verifier.
-	notReproReply := `{"status":"not_reproduced","summary":"Could not trigger freeze ghp_123456789012345678901234567890123456","observed":"Worked normally","steps_tried":["Opened login"]}`
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	notReproReply := `{"status":"not_reproduced","summary":"Could not trigger freeze ` + fakeToken + `","observed":"Worked normally","steps_tried":["Opened login"]}`
 	resp, err := (Verifier{SessionConfig: makeSessionConfig(t, notReproReply, nil, "")}).Reproduce(t.Context(), ReproRequest{
 		TicketKey:   "APP-14",
 		CheckoutDir: t.TempDir(),
@@ -246,10 +248,10 @@ func TestReproduceErrorAndNonReproducedModes(t *testing.T) {
 		Target:      driver.TargetConfig{AppID: "com.example.app"},
 	})
 	if err != nil || resp.Result.Status != uiverify.ReproStatusNotReproduced {
-		t.Fatalf("notRepro = %+v, %v", resp.Result, err)
+		t.Fatalf("notRepro status=%q err=%v, want %q", resp.Result.Status, err, uiverify.ReproStatusNotReproduced)
 	}
-	if strings.Contains(resp.Result.Summary, "ghp_123456") || !strings.Contains(resp.Result.Summary, "[REDACTED:") {
-		t.Fatalf("summary not scrubbed: %q", resp.Result.Summary)
+	if strings.Contains(resp.Result.Summary, fakeToken) || !strings.Contains(resp.Result.Summary, "[REDACTED:") {
+		t.Fatalf("notRepro summary failed redaction for synthetic GitHub token fixture (hasRedacted=%v)", strings.Contains(resp.Result.Summary, "[REDACTED:"))
 	}
 
 	// Unknown status -> unverifiable.
@@ -359,8 +361,9 @@ func TestVerifyReplaysReproFlowRedToGreenAndHandlesDrift(t *testing.T) {
 		t.Fatalf("result = %+v", respDev.Result)
 	}
 
-	// 3. Unsafe ReproFlow skipped cleanly with warning.
-	respSkip, err := (Verifier{SessionConfig: makeSessionConfig(t, passReply, nil, "")}).Verify(t.Context(), Request{
+	// 3. Unsafe ReproFlow skipped cleanly with warning and skipped-specific prompt (no false replay claim or unsafe flow text).
+	var skipPrompt string
+	respSkip, err := (Verifier{SessionConfig: makeSessionConfig(t, passReply, &skipPrompt, "")}).Verify(t.Context(), Request{
 		Plan:        samplePlan(),
 		ReproFlow:   "appId: com.example.app\n---\n- runScript: evil.js\n",
 		CheckoutDir: t.TempDir(),
@@ -370,6 +373,31 @@ func TestVerifyReplaysReproFlowRedToGreenAndHandlesDrift(t *testing.T) {
 	})
 	if err != nil || respSkip.Result.ReproReplayStatus != uiverify.ReplayStatusSkipped {
 		t.Fatalf("unsafe repro flow skip = %+v, %v", respSkip.Result, err)
+	}
+	if !strings.Contains(skipPrompt, "Replay (Skipped)") || strings.Contains(skipPrompt, "deterministically replayed") || strings.Contains(skipPrompt, "evil.js") {
+		t.Fatalf("skipped replay prompt misleading or leaked unsafe flow:\n%s", skipPrompt)
+	}
+
+	// 4. Credential-bearing ReproFlow skipped cleanly without writing repro.yaml or leaking token.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	var credPrompt string
+	credDir := t.TempDir()
+	respCred, err := (Verifier{SessionConfig: makeSessionConfig(t, passReply, &credPrompt, "")}).Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		ReproFlow:   "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n",
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   credDir,
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respCred.Result.ReproReplayStatus != uiverify.ReplayStatusSkipped {
+		t.Fatalf("credential repro flow status=%q err=%v, want skipped", respCred.Result.ReproReplayStatus, err)
+	}
+	if strings.Contains(credPrompt, fakeToken) {
+		t.Fatal("skipped credential repro prompt leaked synthetic GitHub token fixture")
+	}
+	if _, statErr := os.Stat(filepath.Join(credDir, "repro.yaml")); !os.IsNotExist(statErr) {
+		t.Fatalf("credential repro flow wrote repro.yaml: %v", statErr)
 	}
 }
 
@@ -495,5 +523,84 @@ func TestReproduceEdgeCasesAndHelpers(t *testing.T) {
 	}
 	if cleaned := cleanReproSteps(many); len(cleaned) != uiverify.MaxReproSteps {
 		t.Fatalf("cleanReproSteps len = %d, want %d", len(cleaned), uiverify.MaxReproSteps)
+	}
+
+	// Missing maestro binary or replay-local timeout must return unverifiable, never confirmed Red.
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"missing binary", &exec.Error{Name: "maestro", Err: exec.ErrNotFound}},
+		{"replay timeout", context.DeadlineExceeded},
+		{"path error", &os.PathError{Op: "fork/exec", Path: "maestro", Err: os.ErrPermission}},
+	} {
+		t.Run("replay_infra_"+tc.name, func(t *testing.T) {
+			rdir := t.TempDir()
+			scfgInfra := makeSessionConfig(t, `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- launchApp\n"}`, nil, "")
+			origExecInfra := scfgInfra.Exec
+			scfgInfra.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
+				if len(argv) >= 2 && argv[0] == "maestro" && slices.Contains(argv, "test") {
+					return nil, nil, tc.err
+				}
+				return origExecInfra(ctx, dir, env, argv)
+			}
+			respInfra, err := (Verifier{SessionConfig: scfgInfra}).Reproduce(t.Context(), ReproRequest{
+				TicketKey: "APP-28", CheckoutDir: t.TempDir(), ReproDir: rdir, Platform: uiverify.PlatformIOS,
+				Target: driver.TargetConfig{AppID: "com.example.app"},
+			})
+			if err != nil || respInfra.Result.Status != uiverify.ReproStatusUnverifiable || respInfra.Result.ReplayConfirmedRed {
+				t.Fatalf("%s: got status=%q red=%v err=%v, want unverifiable red=false", tc.name, respInfra.Result.Status, respInfra.Result.ReplayConfirmedRed, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(rdir, "repro.yaml")); !os.IsNotExist(statErr) {
+				t.Fatalf("%s: expected repro.yaml removed on infra error, got %v", tc.name, statErr)
+			}
+		})
+	}
+
+	// Flow YAML containing a credential must be rejected before writing repro.yaml or persisting in repro.json.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	credDir := t.TempDir()
+	credReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- inputText: ` + fakeToken + `\n"}`
+	respCredRepro, err := (Verifier{SessionConfig: makeSessionConfig(t, credReply, nil, "")}).Reproduce(t.Context(), ReproRequest{
+		TicketKey: "APP-29", CheckoutDir: t.TempDir(), ReproDir: credDir, Platform: uiverify.PlatformIOS,
+		Target: driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respCredRepro.Result.Status != uiverify.ReproStatusNotReproduced || respCredRepro.Result.FlowYAML != "" {
+		t.Fatalf("credential flow repro status=%q hasFlow=%v err=%v, want not_reproduced empty flow", respCredRepro.Result.Status, respCredRepro.Result.FlowYAML != "", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(credDir, "repro.yaml")); !os.IsNotExist(statErr) {
+		t.Fatalf("credential flow wrote repro.yaml: %v", statErr)
+	}
+	if rawJSON, readErr := os.ReadFile(filepath.Join(credDir, "repro.json")); readErr != nil || strings.Contains(string(rawJSON), fakeToken) {
+		t.Fatalf("repro.json missing or leaked synthetic GitHub token fixture (readErr=%v)", readErr)
+	}
+
+	// reproInfraFailure propagates repro.json write errors while retaining unverifiable result.
+	roDir := t.TempDir()
+	if err := os.Chmod(roDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+	respRO, roErr := (Verifier{}).reproInfraFailure(ReproRequest{ReproDir: roDir}, uiverify.ProviderMaestro, uiverify.PlatformIOS, time.Now(), "device missing")
+	if roErr == nil || respRO.Result.Status != uiverify.ReproStatusUnverifiable {
+		t.Fatalf("reproInfraFailure on read-only dir: status=%q err=%v, want unverifiable + error", respRO.Result.Status, roErr)
+	}
+
+	// writeFileAtomic removes temp file when rename fails (dst is a non-empty directory).
+	dstDir := filepath.Join(t.TempDir(), "existing-dir")
+	if err := os.MkdirAll(filepath.Join(dstDir, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(dstDir, []byte("data")); err == nil {
+		t.Fatal("expected writeFileAtomic error when dst is a directory")
+	}
+	if isReplayInfraErr(nil) {
+		t.Fatal("isReplayInfraErr(nil) = true, want false")
+	}
+	if !isReplayInfraErr(&exec.Error{Name: "maestro", Err: errors.New("other")}) {
+		t.Fatal("isReplayInfraErr(*exec.Error) = false, want true")
+	}
+	if !isReplayInfraErr(&os.PathError{Op: "open", Path: "x", Err: errors.New("other")}) {
+		t.Fatal("isReplayInfraErr(*os.PathError) = false, want true")
 	}
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiClient, ApiError } from "../../api/client";
 import type { ApiRepoState, ApiRepoUIVerify } from "../../api/types";
 import { SetupSwitch } from "./SetupSwitch";
@@ -37,10 +37,25 @@ function emptyVerify(uv?: ApiRepoUIVerify): ApiRepoUIVerify {
 export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVerifyTabProps) {
   const [form, setForm] = useState<ApiRepoUIVerify>(() => emptyVerify(repo.uiVerify));
   const [busy, setBusy] = useState(false);
+  const dirtyRef = useRef(false);
+  const lastRepoRef = useRef(repo.name);
 
   useEffect(() => {
-    setForm(emptyVerify(repo.uiVerify));
+    if (lastRepoRef.current !== repo.name) {
+      lastRepoRef.current = repo.name;
+      dirtyRef.current = false;
+      setForm(emptyVerify(repo.uiVerify));
+      return;
+    }
+    if (!dirtyRef.current) {
+      setForm(emptyVerify(repo.uiVerify));
+    }
   }, [repo.name, repo.uiVerify]);
+
+  const patchForm = (patch: Partial<ApiRepoUIVerify>) => {
+    dirtyRef.current = true;
+    setForm((f) => ({ ...f, ...patch }));
+  };
 
   const submit = async (off: boolean) => {
     if (busy) return;
@@ -68,6 +83,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
         timeout: form.timeout,
         model: form.model,
       });
+      dirtyRef.current = false;
       onToast("ok", res.message || `Updated UI verification for ${repo.name}.`);
       onRefresh();
     } catch (err) {
@@ -86,7 +102,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             disabled={busy}
             className="field-input w-full text-xs"
             value={form.provider}
-            onChange={(e) => setForm((f) => ({ ...f, provider: e.target.value }))}
+            onChange={(e) => patchForm({ provider: e.target.value })}
           >
             <option value="">Off</option>
             <option value="maestro">maestro</option>
@@ -99,7 +115,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             disabled={busy}
             className="field-input w-full text-xs"
             value={form.platform}
-            onChange={(e) => setForm((f) => ({ ...f, platform: e.target.value }))}
+            onChange={(e) => patchForm({ platform: e.target.value })}
           >
             <option value="">Select…</option>
             <option value="ios">ios</option>
@@ -113,7 +129,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             disabled={busy}
             className="field-input w-full text-xs"
             value={form.mode}
-            onChange={(e) => setForm((f) => ({ ...f, mode: e.target.value }))}
+            onChange={(e) => patchForm({ mode: e.target.value })}
           >
             <option value="">Inherit global</option>
             <option value="gate">gate</option>
@@ -132,7 +148,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="com.example.app"
             className="field-input w-full font-mono text-xs"
             value={form.appId}
-            onChange={(e) => setForm((f) => ({ ...f, appId: e.target.value }))}
+            onChange={(e) => patchForm({ appId: e.target.value })}
           />
         </label>
         <label className="space-y-1">
@@ -143,7 +159,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="http://127.0.0.1:3000"
             className="field-input w-full font-mono text-xs"
             value={form.url}
-            onChange={(e) => setForm((f) => ({ ...f, url: e.target.value }))}
+            onChange={(e) => patchForm({ url: e.target.value })}
           />
         </label>
         <label className="space-y-1">
@@ -154,7 +170,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="Auto-detect booted device"
             className="field-input w-full font-mono text-xs"
             value={form.device}
-            onChange={(e) => setForm((f) => ({ ...f, device: e.target.value }))}
+            onChange={(e) => patchForm({ device: e.target.value })}
           />
         </label>
         <label className="space-y-1">
@@ -165,7 +181,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="Inherit global"
             className="field-input w-full font-mono text-xs"
             value={form.mcpServer}
-            onChange={(e) => setForm((f) => ({ ...f, mcpServer: e.target.value }))}
+            onChange={(e) => patchForm({ mcpServer: e.target.value })}
           />
         </label>
       </div>
@@ -179,7 +195,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="1"
             className="field-input w-full font-mono text-xs"
             value={form.maxVerifyFixes}
-            onChange={(e) => setForm((f) => ({ ...f, maxVerifyFixes: e.target.value }))}
+            onChange={(e) => patchForm({ maxVerifyFixes: e.target.value })}
           />
         </label>
         <label className="space-y-1">
@@ -190,7 +206,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             placeholder="Inherit global"
             className="field-input w-full font-mono text-xs"
             value={form.timeout}
-            onChange={(e) => setForm((f) => ({ ...f, timeout: e.target.value }))}
+            onChange={(e) => patchForm({ timeout: e.target.value })}
           />
         </label>
         <label className="space-y-1">
@@ -199,7 +215,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             disabled={busy}
             className="field-input w-full text-xs"
             value={form.recordVideo}
-            onChange={(e) => setForm((f) => ({ ...f, recordVideo: e.target.value }))}
+            onChange={(e) => patchForm({ recordVideo: e.target.value })}
           >
             <option value="inherit">Inherit global</option>
             <option value="true">Always record</option>
@@ -219,7 +235,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
           checked={form.strictDeviations}
           disabled={busy}
           label="Strict deviations"
-          onCheckedChange={(on) => setForm((f) => ({ ...f, strictDeviations: on }))}
+          onCheckedChange={(on) => patchForm({ strictDeviations: on })}
         />
       </div>
 
@@ -255,7 +271,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
               disabled={busy}
               className="field-input w-full font-mono text-xs"
               value={String(form[field] ?? "")}
-              onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
+              onChange={(e) => patchForm({ [field]: e.target.value } as Partial<ApiRepoUIVerify>)}
             />
           </label>
         ))}

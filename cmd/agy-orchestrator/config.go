@@ -106,6 +106,17 @@ func (e *env) configSecrets() ([]string, error) {
 	return append(app.SecretPaths(e.appPath, e.loginPath), c.secretFiles()...), nil
 }
 
+// configVerifier returns the global UI verifier configuration named in
+// orchestrator.json now, so edits made through the CLI or Setup page take
+// effect on the next task without restarting serve.
+func (e *env) configVerifier() (*uiverify.GlobalConfig, error) {
+	c, err := loadConfig(e.orchPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.Verifier, nil
+}
+
 // secretFiles are the orchestrator's secrets besides the login: the Jira
 // token, the Teams webhook and the webhooks' secrets.
 func (c config) secretFiles() []string {
