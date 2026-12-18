@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -53,6 +54,14 @@ func (u *runnerUIVerifier) ReproduceUI(ctx context.Context, baseSHA string) (UIR
 	_, _, _, defTimeout := u.global.Limits.EffectiveLimits()
 	timeout := uv.EffectiveTimeout(defTimeout)
 
+	var stepsWriter io.Writer
+	logsDir := filepath.Join(u.outDir, layout.LogsDir)
+	_ = os.MkdirAll(logsDir, layout.DirMode)
+	if f, ferr := os.OpenFile(filepath.Join(logsDir, "repro.steps.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode); ferr == nil {
+		defer f.Close()
+		stepsWriter = f
+	}
+
 	reproFn := u.reproFn
 	if reproFn == nil {
 		v := verifier.Verifier{Fence: u.fence}
@@ -80,6 +89,7 @@ func (u *runnerUIVerifier) ReproduceUI(ctx context.Context, baseSHA string) (UIR
 		RecordVideo:    recordVideo,
 		AllowedTools:   allowedTools,
 		Limits:         u.global.Limits,
+		Steps:          stepsWriter,
 		Session:        sess,
 		Target: driver.TargetConfig{
 			AppID:      uv.AppID,
@@ -112,7 +122,7 @@ func (r *runner) executeRepro(ctx context.Context) task.Result {
 	if r.reproducer == nil {
 		return r.finish(task.Failed, "bug reproduction requested, but ui_verify is not enabled for "+r.t.Repo)
 	}
-	r.setStage(task.StageRepro, "")
+	r.setStage(task.StageRepro, layout.LogsDir+"/repro.steps.log")
 
 	start := r.d.Now()
 	resp, err := r.reproducer.ReproduceUI(ctx, r.res.BaseSHA)

@@ -87,25 +87,29 @@ type SessionConfig struct {
 
 // TurnRequest configures a single blind headless agy MCP turn.
 type TurnRequest struct {
-	VerifyDir    string
-	Prompt       string
-	SchemaJSON   string
-	Model        string
-	AllowedTools []string
-	ReadOnlyDirs []string
-	StateRoot    string
-	WorkRoot     string
-	Timeout      time.Duration
-	MaxDuration  time.Duration
-	Steps        io.Writer
-	Env          []string
+	VerifyDir        string
+	Prompt           string
+	SchemaJSON       string
+	Model            string
+	AllowedTools     []string
+	ReadOnlyDirs     []string
+	AllowReadWorkDir bool
+	AllowRunScript   bool
+	StateRoot        string
+	WorkRoot         string
+	Timeout          time.Duration
+	MaxDuration      time.Duration
+	Steps            io.Writer
+	OnProgress       func(agy.TurnProgress)
+	Env              []string
 }
 
 // TurnResult captures the outcome of one blind headless agy MCP turn.
 type TurnResult struct {
-	Run      agy.Run
-	Elapsed  time.Duration
-	Settings string
+	Run          agy.Run
+	Elapsed      time.Duration
+	Settings     string
+	SyncWarnings []string
 }
 
 // Session owns a locked simulator/emulator target across one or more target
@@ -118,6 +122,7 @@ type Session struct {
 	releaseLock   func()
 	mu            sync.Mutex
 	closed        bool
+	warmed        bool
 	recording     *activeRecording
 	lastTarget    *TargetConfig
 	lastCheckout  string

@@ -72,7 +72,8 @@ var (
 // written, is left out, and named in withheld.
 func jobEnv() (env map[string]string, withheld []string) {
 	env = map[string]string{}
-	for _, k := range []string{"PATH", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
+	for _, k := range []string{"PATH", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "DEVELOPER_DIR",
+		"GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
 		"NODE_USE_SYSTEM_CA", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 		"NO_PROXY", "no_proxy"} {
 		if v, ok := os.LookupEnv(k); ok && v != "" {

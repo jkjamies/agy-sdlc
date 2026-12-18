@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
@@ -92,6 +93,8 @@ type Request struct {
 	ReproFlow        string
 	CheckoutDir      string
 	VerifyDir        string
+	StateRoot        string
+	WorkRoot         string
 	Provider         string
 	Platform         string
 	Device           string
@@ -189,13 +192,15 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "before.png"); err != nil {
 		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
 	}
-	if req.RecordVideo {
-		if err := sess.StartRecording(ctx, req.VerifyDir); err != nil {
-			warnings = append(warnings, "video recording unavailable: "+scrubLine(err.Error()))
-		} else {
-			defer func() { _ = sess.StopRecording(context.Background()) }()
-		}
+	if err := sess.WarmupDriver(ctx); err != nil {
+		warnings = append(warnings, "driver warmup: "+scrubLine(err.Error()))
 	}
+	rec := newLazyRecorder(sess, req.VerifyDir, req.RecordVideo)
+	defer func() {
+		if rec.wasStarted() {
+			_ = sess.StopRecording(context.Background())
+		}
+	}()
 
 	var replayStatus, replaySummary, replayOutput string
 	if flowYAML := strings.TrimSpace(req.ReproFlow); flowYAML != "" {
@@ -214,6 +219,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 				replaySummary = scrubLine("write repro.yaml: " + werr.Error())
 				warnings = append(warnings, replaySummary)
 			} else {
+				rec.start(ctx)
 				out, rerr := sess.ReplayFlow(ctx, req.VerifyDir, "repro.yaml", req.AllowRunScript)
 				replayOutput = clipBytes(scrubBlock(string(out)), uiverify.MaxReproReplayOutBytes)
 				if rerr == nil {
@@ -229,17 +235,26 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 
 	prompt := v.buildBlindPrompt(req, plan, sess.Device(), attempt, replayStatus, replaySummary, replayOutput)
 	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
-		VerifyDir:    req.VerifyDir,
-		Prompt:       prompt,
-		SchemaJSON:   verdictJSONSchema,
-		Model:        req.Model,
-		AllowedTools: allowedTools,
-		Timeout:      req.Timeout,
-		MaxDuration:  req.Timeout,
-		Steps:        req.Steps,
+		VerifyDir:        req.VerifyDir,
+		Prompt:           prompt,
+		SchemaJSON:       verdictJSONSchema,
+		Model:            req.Model,
+		AllowedTools:     allowedTools,
+		AllowReadWorkDir: true,
+		AllowRunScript:   req.AllowRunScript,
+		StateRoot:        req.StateRoot,
+		WorkRoot:         req.WorkRoot,
+		Timeout:          req.Timeout,
+		MaxDuration:      req.Timeout,
+		Steps:            req.Steps,
+		OnProgress:       func(p agy.TurnProgress) { rec.onProgress(ctx, p) },
 	})
+	warnings = append(warnings, turnRes.SyncWarnings...)
 
-	if req.RecordVideo {
+	if warn := rec.startWarning(); warn != "" {
+		warnings = append(warnings, warn)
+	}
+	if rec.wasStarted() {
 		if err := sess.StopRecording(ctx); err != nil {
 			warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
 		}
@@ -394,7 +409,9 @@ func (v Verifier) evaluateTurn(in evalInput) uiverify.Result {
 		}
 		execFlow := strings.TrimSpace(got.ExecutedFlow)
 		if execFlow != "" && !knownFlows[execFlow] {
-			warnings = append(warnings, fmt.Sprintf("dropped unverified executed_flow %q on %s", execFlow, sc.ID))
+			if looksLikeFlowPath(execFlow) {
+				warnings = append(warnings, fmt.Sprintf("dropped unverified executed_flow %q on %s", execFlow, sc.ID))
+			}
 			execFlow = ""
 		}
 		criteria = append(criteria, uiverify.CriterionVerdict{
@@ -594,4 +611,89 @@ func scrubLines(in []string) []string {
 
 func writeVerificationJSON(path string, res uiverify.Result) error {
 	return writeJSONAtomic(path, res)
+}
+
+// lazyRecorder delays harness video recording until Maestro actually begins
+// interacting with the target app (or deterministic repro.yaml replay starts),
+// eliminating headless agy/JVM/thinking dead time at the front of recordings.
+type lazyRecorder struct {
+	sess    *driver.Session
+	dir     string
+	enabled bool
+
+	mu        sync.Mutex
+	attempted bool
+	started   bool
+	err       error
+}
+
+func newLazyRecorder(sess *driver.Session, dir string, enabled bool) *lazyRecorder {
+	return &lazyRecorder{sess: sess, dir: dir, enabled: enabled}
+}
+
+func (r *lazyRecorder) start(ctx context.Context) {
+	if !r.enabled || r.sess == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.attempted {
+		r.mu.Unlock()
+		return
+	}
+	r.attempted = true
+	r.mu.Unlock()
+
+	err := r.sess.StartRecording(ctx, r.dir)
+	r.mu.Lock()
+	if err != nil {
+		r.err = err
+	} else {
+		r.started = true
+	}
+	r.mu.Unlock()
+}
+
+func (r *lazyRecorder) onProgress(ctx context.Context, p agy.TurnProgress) {
+	if isUIActionTool(p.ToolName) {
+		r.start(ctx)
+	}
+}
+
+func (r *lazyRecorder) wasStarted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.started
+}
+
+func (r *lazyRecorder) startWarning() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err == nil {
+		return ""
+	}
+	return "video recording unavailable: " + scrubLine(r.err.Error())
+}
+
+func looksLikeFlowPath(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
+		return true
+	}
+	return !strings.ContainsAny(s, " \t\r\n")
+}
+
+func isUIActionTool(toolName string) bool {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	switch name {
+	case "call_mcp_tool", "run", "inspect_screen", "take_screenshot":
+		return true
+	default:
+		return false
+	}
 }

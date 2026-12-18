@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -18,21 +19,29 @@ import (
 )
 
 const (
-	defaultRecordingFile   = "recording.mp4"
-	androidRemoteVideoPath = "/sdcard/agy-verify-recording.mp4"
-	maxMaestroYAMLBytes    = 1 << 20
-	recordingStopGrace     = 5 * time.Second
+	defaultRecordingFile    = "recording.mp4"
+	androidRemoteVideoBase  = "/sdcard/agy-verify-recording"
+	androidMaxSegmentSec    = 180
+	maxAndroidVideoSegments = 6
+	maxMaestroYAMLBytes     = 1 << 20
+	recordingStopGrace      = 5 * time.Second
 )
 
 type activeRecording struct {
-	proc       RunningProc
-	localPath  string
-	remotePath string
-	platform   string
+	startMu      sync.Mutex // serializes Android segment rollover against StopRecording
+	mu           sync.Mutex
+	proc         RunningProc
+	localPath    string
+	remotePaths  []string
+	platform     string
+	stopping     bool
+	monitorDone  chan struct{}
+	cancelSegCtx context.CancelFunc
 }
 
 // StartRecording starts a harness-owned MP4 screen recording of the target
-// simulator/emulator writing to <verifyDir>/recording.mp4.
+// simulator/emulator writing to <verifyDir>/recording.mp4. On Android, segments
+// are chained transparently across screenrecord's 180-second limit.
 func (s *Session) StartRecording(ctx context.Context, verifyDir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -48,31 +57,89 @@ func (s *Session) StartRecording(ctx context.Context, verifyDir string) error {
 	localPath := filepath.Join(verifyDir, defaultRecordingFile)
 	_ = os.Remove(localPath)
 
-	var argv []string
-	var remotePath string
 	if s.device.Platform == uiverify.PlatformIOS {
-		argv = []string{"xcrun", "simctl", "io", s.device.ID, "recordVideo", "--codec=h264", "--force", localPath}
-	} else {
-		remotePath = androidRemoteVideoPath
-		_, _, _, defTimeout := s.cfg.Limits.EffectiveLimits()
-		limitSec := max(int(defTimeout.Seconds()), 60)
-		if limitSec > 180 {
-			limitSec = 180
+		argv := []string{"xcrun", "simctl", "io", s.device.ID, "recordVideo", "--codec=h264", "--force", localPath}
+		proc, err := s.cfg.Start(ctx, verifyDir, nil, argv)
+		if err != nil {
+			return fmt.Errorf("start %s screen recording: %w", s.device.Platform, err)
 		}
-		argv = []string{"adb", "-s", s.device.ID, "shell", "screenrecord", "--time-limit", strconv.Itoa(limitSec), remotePath}
+		s.recording = &activeRecording{
+			proc:      proc,
+			localPath: localPath,
+			platform:  s.device.Platform,
+		}
+		return nil
 	}
 
-	proc, err := s.cfg.Start(ctx, verifyDir, nil, argv)
+	segCtx, cancelSeg := context.WithCancel(ctx)
+	firstRemote := androidSegmentRemotePath(1)
+	proc, err := s.startAndroidSegment(segCtx, verifyDir, firstRemote)
 	if err != nil {
+		cancelSeg()
 		return fmt.Errorf("start %s screen recording: %w", s.device.Platform, err)
 	}
-	s.recording = &activeRecording{
-		proc:       proc,
-		localPath:  localPath,
-		remotePath: remotePath,
-		platform:   s.device.Platform,
+	rec := &activeRecording{
+		proc:         proc,
+		localPath:    localPath,
+		remotePaths:  []string{firstRemote},
+		platform:     s.device.Platform,
+		monitorDone:  make(chan struct{}),
+		cancelSegCtx: cancelSeg,
 	}
+	s.recording = rec
+	go s.monitorAndroidRecording(segCtx, verifyDir, rec)
 	return nil
+}
+
+func androidSegmentRemotePath(index int) string {
+	if index <= 1 {
+		return androidRemoteVideoBase + ".mp4"
+	}
+	return fmt.Sprintf("%s-%d.mp4", androidRemoteVideoBase, index)
+}
+
+func (s *Session) startAndroidSegment(ctx context.Context, verifyDir, remotePath string) (RunningProc, error) {
+	_, _, _, defTimeout := s.cfg.Limits.EffectiveLimits()
+	limitSec := max(int(defTimeout.Seconds()), 60)
+	if limitSec > androidMaxSegmentSec {
+		limitSec = androidMaxSegmentSec
+	}
+	argv := []string{"adb", "-s", s.device.ID, "shell", "screenrecord", "--time-limit", strconv.Itoa(limitSec), remotePath}
+	return s.cfg.Start(ctx, verifyDir, nil, argv)
+}
+
+func (s *Session) monitorAndroidRecording(ctx context.Context, verifyDir string, rec *activeRecording) {
+	defer close(rec.monitorDone)
+	for {
+		rec.mu.Lock()
+		proc := rec.proc
+		rec.mu.Unlock()
+		if proc == nil {
+			return
+		}
+		err := proc.Wait()
+
+		rec.startMu.Lock()
+		rec.mu.Lock()
+		stopping := rec.stopping
+		nextIdx := len(rec.remotePaths) + 1
+		rec.mu.Unlock()
+		if stopping || err != nil || ctx.Err() != nil || nextIdx > maxAndroidVideoSegments {
+			rec.startMu.Unlock()
+			return
+		}
+		nextRemote := androidSegmentRemotePath(nextIdx)
+		nextProc, startErr := s.startAndroidSegment(ctx, verifyDir, nextRemote)
+		if startErr != nil {
+			rec.startMu.Unlock()
+			return
+		}
+		rec.mu.Lock()
+		rec.proc = nextProc
+		rec.remotePaths = append(rec.remotePaths, nextRemote)
+		rec.mu.Unlock()
+		rec.startMu.Unlock()
+	}
 }
 
 // StopRecording flushes and finalizes the active harness MP4 recording. Safe to
@@ -89,6 +156,9 @@ func (s *Session) StopRecording(ctx context.Context) error {
 }
 
 func (s *Session) finishRecording(ctx context.Context, rec *activeRecording) error {
+	if rec.platform == uiverify.PlatformAndroid {
+		return s.finishAndroidRecording(ctx, rec)
+	}
 	if rec.proc != nil {
 		_ = rec.proc.Signal(os.Interrupt)
 		done := make(chan error, 1)
@@ -103,14 +173,114 @@ func (s *Session) finishRecording(ctx context.Context, rec *activeRecording) err
 			<-done
 		}
 	}
-	if rec.platform == uiverify.PlatformAndroid && rec.remotePath != "" {
-		_, stderr, err := s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "pull", rec.remotePath, rec.localPath})
-		_, _, _ = s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "shell", "rm", "-f", rec.remotePath})
+	return nil
+}
+
+func (s *Session) finishAndroidRecording(ctx context.Context, rec *activeRecording) error {
+	rec.startMu.Lock()
+	rec.mu.Lock()
+	rec.stopping = true
+	proc := rec.proc
+	rec.mu.Unlock()
+	rec.startMu.Unlock()
+
+	// Forward SIGINT inside the Android device so screenrecord flushes its
+	// MP4 moov atom cleanly before adb exits; killing only the local adb client
+	// leaves an unplayable truncated MP4 on runs shorter than 180s.
+	_, _, _ = s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "shell", "pkill", "-2", "screenrecord"})
+
+	if rec.monitorDone != nil {
+		select {
+		case <-rec.monitorDone:
+		case <-time.After(recordingStopGrace):
+			if proc != nil {
+				_ = proc.Signal(os.Interrupt)
+			}
+			select {
+			case <-rec.monitorDone:
+			case <-time.After(time.Second):
+				if proc != nil {
+					_ = proc.Kill()
+				}
+				<-rec.monitorDone
+			}
+		case <-ctx.Done():
+			if proc != nil {
+				_ = proc.Kill()
+			}
+			<-rec.monitorDone
+		}
+	}
+	if rec.cancelSegCtx != nil {
+		rec.cancelSegCtx()
+	}
+
+	rec.mu.Lock()
+	remotes := append([]string(nil), rec.remotePaths...)
+	rec.mu.Unlock()
+	if len(remotes) == 0 {
+		return nil
+	}
+	defer func() {
+		rmArgv := append([]string{"adb", "-s", s.device.ID, "shell", "rm", "-f"}, remotes...)
+		_, _, _ = s.cfg.Exec(ctx, "", nil, rmArgv)
+	}()
+
+	if len(remotes) == 1 {
+		_, stderr, err := s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "pull", remotes[0], rec.localPath})
 		if err != nil {
 			return fmt.Errorf("pull Android screen recording (%s): %w", strings.TrimSpace(string(stderr)), err)
 		}
+		return nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "agy-verify-video-*")
+	if err != nil {
+		return fmt.Errorf("prepare video concat dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var localParts []string
+	for i, remote := range remotes {
+		part := filepath.Join(tmpDir, fmt.Sprintf("part-%d.mp4", i+1))
+		if _, _, pullErr := s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "pull", remote, part}); pullErr == nil {
+			if info, statErr := os.Stat(part); statErr == nil && info.Size() >= 12 {
+				localParts = append(localParts, part)
+			}
+		}
+	}
+	if len(localParts) == 0 {
+		return errors.New("pull Android screen recording: no valid video segments retrieved")
+	}
+	if len(localParts) == 1 {
+		return copyFile(localParts[0], rec.localPath)
+	}
+	var listBuf bytes.Buffer
+	for _, p := range localParts {
+		fmt.Fprintf(&listBuf, "file '%s'\n", strings.ReplaceAll(p, "'", `'\''`))
+	}
+	listPath := filepath.Join(tmpDir, "concat.txt")
+	if err := os.WriteFile(listPath, listBuf.Bytes(), layout.FileMode); err != nil {
+		if cpErr := copyFile(localParts[0], rec.localPath); cpErr != nil {
+			return fmt.Errorf("write video concat list (%v) and fallback copy first segment: %w", err, cpErr)
+		}
+		return fmt.Errorf("write video concat list (kept first of %d segments): %w", len(localParts), err)
+	}
+	if _, stderr, ffErr := s.cfg.Exec(ctx, tmpDir, nil, []string{"ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", rec.localPath}); ffErr != nil {
+		if cpErr := copyFile(localParts[0], rec.localPath); cpErr != nil {
+			return fmt.Errorf("ffmpeg concat %d segments (%s: %v) and fallback copy first segment: %w", len(localParts), strings.TrimSpace(string(stderr)), ffErr, cpErr)
+		}
+		return fmt.Errorf("ffmpeg concat %d segments failed (%s; kept first segment only): %w", len(localParts), strings.TrimSpace(string(stderr)), ffErr)
 	}
 	return nil
+}
+
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, layout.FileMode)
 }
 
 // CaptureScreenshot takes a harness-owned PNG screenshot directly from the

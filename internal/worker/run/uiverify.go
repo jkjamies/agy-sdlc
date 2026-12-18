@@ -3,6 +3,8 @@ package run
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -78,6 +80,15 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 	vdir := u.verifyDir()
 	_ = os.MkdirAll(vdir, layout.DirMode)
 
+	var stepsWriter io.Writer
+	logsDir := filepath.Join(u.outDir, layout.LogsDir)
+	_ = os.MkdirAll(logsDir, layout.DirMode)
+	stepLogPath := filepath.Join(logsDir, fmt.Sprintf("verify-%d.steps.log", max(req.Attempt, 1)))
+	if f, ferr := os.OpenFile(stepLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode); ferr == nil {
+		defer f.Close()
+		stepsWriter = f
+	}
+
 	verifyFn := u.verifyFn
 	if verifyFn == nil {
 		v := verifier.Verifier{Fence: u.fence}
@@ -93,6 +104,8 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 		ReproFlow:        req.ReproFlow,
 		CheckoutDir:      u.checkout,
 		VerifyDir:        vdir,
+		StateRoot:        u.stateRoot,
+		WorkRoot:         u.workRoot,
 		Provider:         uv.Provider,
 		Platform:         uv.Platform,
 		Device:           uv.Device,
@@ -104,6 +117,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 		RecordVideo:      recordVideo,
 		AllowedTools:     allowedTools,
 		Limits:           u.global.Limits,
+		Steps:            stepsWriter,
 		Session:          sess,
 		Target: driver.TargetConfig{
 			AppID:      uv.AppID,

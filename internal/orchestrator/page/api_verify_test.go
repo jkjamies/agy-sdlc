@@ -859,6 +859,11 @@ func TestReproViewAndVerifierPodBranches(t *testing.T) {
 		if wf.Verifier == nil || wf.Verifier.Repro.Caption != tc.want {
 			t.Errorf("%s: got repro caption %q, want %q", tc.name, wf.Verifier.Repro.Caption, tc.want)
 		}
+		if tc.name == "found" {
+			if wf.Verifier.Repro.Kind != KindLLM || wf.Verifier.Verify.Kind != KindLLM {
+				t.Errorf("found verifier todo kinds = (%q, %q), want both KindLLM", wf.Verifier.Repro.Kind, wf.Verifier.Verify.Kind)
+			}
+		}
 	}
 	// VerificationPlan planned vs pruned.
 	planRec := record("BUG-18", store.Approval, "Planned", "approval")

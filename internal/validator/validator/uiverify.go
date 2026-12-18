@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
@@ -46,6 +47,10 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 	v.updateProgress(true, func(p *task.Progress) {
 		p.Stage = task.StageVerify
 		p.StageStartedAt = v.now()
+		p.CurrentCheck = ""
+		p.CheckIndex = 0
+		p.CheckTotal = 0
+		p.ActiveLog = layout.LogsDir + "/" + fmt.Sprintf("verify-%d.steps.log", attempt)
 	})
 
 	start := v.now()

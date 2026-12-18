@@ -2,10 +2,14 @@ package driver
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +21,43 @@ import (
 const (
 	defaultTurnInactivity = 5 * time.Minute
 	defaultTurnMaxDur     = 15 * time.Minute
+	defaultWarmupTimeout  = 60 * time.Second
 )
 
-// RunMCPTurn runs one fresh, blind headless agy turn using agy.VerifySettings
-// (exact MCP tool allowlist; read_file, write_file, command, and URL built-ins
-// denied). The working directory is always req.VerifyDir, never a repo checkout.
+// WarmupDriver pre-warms Maestro's on-device driver (Android driver APKs or
+// iOS XCTest runner) once per session so cold driver installation happens
+// before screen recording starts.
+func (s *Session) WarmupDriver(ctx context.Context) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("session is closed")
+	}
+	if s.warmed || s.cfg.Provider != uiverify.ProviderMaestro {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	warmCtx, cancel := context.WithTimeout(ctx, defaultWarmupTimeout)
+	defer cancel()
+	_, stderr, err := s.cfg.Exec(warmCtx, "", nil, []string{s.cfg.MaestroBin, "--device", s.device.ID, "hierarchy"})
+	if err != nil {
+		return fmt.Errorf("maestro driver warmup (%s): %w", strings.TrimSpace(string(stderr)), err)
+	}
+	s.mu.Lock()
+	s.warmed = true
+	s.mu.Unlock()
+	return nil
+}
+
+// RunMCPTurn runs one fresh, blind headless agy turn using
+// agy.VerifySettingsWithDirs (exact MCP tool allowlist; write_file, command,
+// and URL built-ins denied). When req.AllowReadWorkDir is true, the turn runs
+// in an ephemeral 0700 directory outside state/work roots so the verifier can
+// visually inspect screenshots it captures via read_file without ever reading
+// state, work, or repository files; validated artifacts are then copied back
+// into req.VerifyDir.
 func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, error) {
 	if strings.TrimSpace(req.VerifyDir) == "" {
 		return TurnResult{}, errors.New("verify directory is required")
@@ -29,7 +65,26 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	if err := os.MkdirAll(req.VerifyDir, layout.DirMode); err != nil {
 		return TurnResult{}, fmt.Errorf("prepare verify directory: %w", err)
 	}
-	settings, err := agy.VerifySettingsWithDirs(req.AllowedTools, req.StateRoot, req.WorkRoot, req.ReadOnlyDirs...)
+
+	turnDir := req.VerifyDir
+	readOnlyDirs := slices.Clone(req.ReadOnlyDirs)
+	var ephemeralDir string
+	if req.AllowReadWorkDir {
+		var err error
+		ephemeralDir, err = createIsolatedTempDir(req.StateRoot, req.WorkRoot)
+		if err != nil {
+			return TurnResult{}, fmt.Errorf("create verifier work dir: %w", err)
+		}
+		if err := os.Chmod(ephemeralDir, layout.DirMode); err != nil {
+			_ = os.RemoveAll(ephemeralDir)
+			return TurnResult{}, fmt.Errorf("chmod verifier work dir: %w", err)
+		}
+		defer os.RemoveAll(ephemeralDir)
+		turnDir = ephemeralDir
+		readOnlyDirs = append(readOnlyDirs, ephemeralDir)
+	}
+
+	settings, err := agy.VerifySettingsWithDirs(req.AllowedTools, req.StateRoot, req.WorkRoot, readOnlyDirs...)
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("build verifier settings: %w", err)
 	}
@@ -83,15 +138,227 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	start := s.cfg.Now()
 	var run agy.Run
 	if s.cfg.RunAgy != nil {
-		run, err = s.cfg.RunAgy(ctx, runner, req.VerifyDir, req.Prompt)
+		if req.OnProgress != nil {
+			req.OnProgress(agy.TurnProgress{ToolName: "maestro/run", StepState: "active"})
+		}
+		run, err = s.cfg.RunAgy(ctx, runner, turnDir, req.Prompt)
 	} else {
-		run, err = runner.Run(ctx, req.VerifyDir, req.Prompt, "")
+		run, err = runner.RunTurnOpts(ctx, turnDir, req.Prompt, "", agy.TurnOpts{
+			MaxDuration: maxDur,
+			Steps:       req.Steps,
+			OnProgress:  req.OnProgress,
+		})
+	}
+	var syncWarnings []string
+	if ephemeralDir != "" {
+		syncWarnings = syncEphemeralArtifacts(ephemeralDir, req.VerifyDir, s.cfg.Limits, req.AllowRunScript)
 	}
 	elapsed := s.cfg.Now().Sub(start)
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	return TurnResult{Run: run, Elapsed: elapsed, Settings: settings}, err
+	return TurnResult{Run: run, Elapsed: elapsed, Settings: settings, SyncWarnings: syncWarnings}, err
+}
+
+// createIsolatedTempDir creates an ephemeral turn working directory strictly
+// outside stateRoot and workRoot (after symlink resolution), falling back from
+// os.TempDir() to /tmp when TMPDIR points inside a protected root.
+func createIsolatedTempDir(stateRoot, workRoot string) (string, error) {
+	var protected []string
+	for _, raw := range []string{stateRoot, workRoot} {
+		if c := canonicalPath(raw); c != "" {
+			protected = append(protected, c)
+		}
+	}
+	candidates := []string{os.TempDir()}
+	if tmp := "/tmp"; tmp != os.TempDir() {
+		candidates = append(candidates, tmp)
+	}
+	var lastErr error
+	for _, base := range candidates {
+		cBase := canonicalPath(base)
+		if cBase == "" {
+			continue
+		}
+		insideProtected := false
+		for _, root := range protected {
+			if isPathWithin(cBase, root) {
+				insideProtected = true
+				break
+			}
+		}
+		if insideProtected {
+			continue
+		}
+		dir, err := os.MkdirTemp(base, "agy-verify-run-*")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		cDir := canonicalPath(dir)
+		overlaps := false
+		for _, root := range protected {
+			if isPathWithin(cDir, root) || isPathWithin(root, cDir) {
+				overlaps = true
+				break
+			}
+		}
+		if overlaps {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		return dir, nil
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", errors.New("no temp directory outside state/work roots")
+}
+
+func canonicalPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	// Walk up to nearest existing ancestor so symlinked prefixes like /var -> /private/var resolve.
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			slices.Reverse(tail)
+			return filepath.Clean(filepath.Join(append([]string{resolved}, tail...)...))
+		}
+	}
+}
+
+func isPathWithin(child, parent string) bool {
+	if child == "" || parent == "" {
+		return false
+	}
+	if child == parent {
+		return true
+	}
+	if parent == string(filepath.Separator) {
+		return strings.HasPrefix(child, parent)
+	}
+	return strings.HasPrefix(child, parent+string(filepath.Separator))
+}
+
+func isReservedHarnessArtifact(rel string) bool {
+	switch strings.ToLower(rel) {
+	case "repro.yaml", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
+		return true
+	default:
+		return false
+	}
+}
+
+// syncEphemeralArtifacts safely copies validated regular screenshot and YAML
+// files written inside an ephemeral verifier turn directory into verifyDir via
+// confined os.OpenRoot handles, publishing atomically while rejecting symlinks,
+// path traversal, oversized files, unsafe Maestro YAML, and reserved harness
+// filenames.
+func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allowRunScript bool) []string {
+	_, maxShotBytes, _, _ := limits.EffectiveLimits()
+	srcRoot, err := os.OpenRoot(srcDir)
+	if err != nil {
+		return []string{fmt.Sprintf("open ephemeral verifier dir: %v", err)}
+	}
+	defer srcRoot.Close()
+	dstRoot, err := os.OpenRoot(dstDir)
+	if err != nil {
+		return []string{fmt.Sprintf("open destination verify dir: %v", err)}
+	}
+	defer dstRoot.Close()
+
+	var warnings []string
+	_ = fs.WalkDir(srcRoot.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || p == "." || d.IsDir() || !d.Type().IsRegular() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if !uiverify.ValidArtifactRelPath(p) {
+			warnings = append(warnings, fmt.Sprintf("skipped syncing invalid artifact path %q", p))
+			return nil
+		}
+		if isReservedHarnessArtifact(p) {
+			warnings = append(warnings, fmt.Sprintf("skipped syncing %s: reserved harness artifact", p))
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		var maxBytes int64
+		switch ext {
+		case ".png", ".jpg", ".jpeg":
+			maxBytes = maxShotBytes
+		case ".yaml", ".yml":
+			maxBytes = maxMaestroYAMLBytes
+		default:
+			return nil
+		}
+		info, err := srcRoot.Stat(p)
+		if err != nil || info.Size() == 0 || info.Size() > maxBytes {
+			return nil
+		}
+		data, err := srcRoot.ReadFile(p)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("read ephemeral artifact %s: %v", p, err))
+			return nil
+		}
+		switch ext {
+		case ".png", ".jpg", ".jpeg":
+			if !hasImageMagic(data, ext) {
+				warnings = append(warnings, fmt.Sprintf("skipped syncing %s: invalid %s header", p, ext))
+				return nil
+			}
+		case ".yaml", ".yml":
+			if err := uiverify.ValidateMaestroYAML(string(data), allowRunScript); err != nil {
+				warnings = append(warnings, fmt.Sprintf("skipped syncing %s: %v", p, err))
+				return nil
+			}
+		}
+		parent := path.Dir(p)
+		if parent != "." {
+			if err := dstRoot.MkdirAll(parent, layout.DirMode); err != nil {
+				warnings = append(warnings, fmt.Sprintf("create artifact dir for %s: %v", p, err))
+				return nil
+			}
+		}
+		if err := writeFileAtomicRoot(dstRoot, p, data); err != nil {
+			warnings = append(warnings, fmt.Sprintf("sync artifact %s: %v", p, err))
+		}
+		return nil
+	})
+	return warnings
+}
+
+func writeFileAtomicRoot(root *os.Root, rel string, data []byte) error {
+	parent := path.Dir(rel)
+	tmpName := ".agy-sync-" + strings.ToLower(rand.Text()) + ".tmp"
+	tmpRel := tmpName
+	if parent != "." {
+		tmpRel = path.Join(parent, tmpName)
+	}
+	if err := root.WriteFile(tmpRel, data, layout.FileMode); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
+	}
+	if err := root.Rename(tmpRel, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
+	}
+	return nil
 }
 
 // ReplayFlow validates flowRelPath inside verifyDir via os.OpenRoot and

@@ -221,6 +221,23 @@ func TestOrchestratorHTTPSMirrorDoctorPlannerAndSocketBundle(t *testing.T) {
 		t.Fatalf("tkNew mirror = (%s, %s)", tkNew.BaseSHA, tkNew.MirrorKey)
 	}
 
+	tkRepro := task.Task{
+		ID:      "T-REPRO",
+		Kind:    task.KindRepro,
+		Repo:    "demo",
+		BaseRef: "main",
+	}
+	if err := prep(ctx, "alice-token", cfg, &tkRepro); err != nil {
+		t.Fatalf("prepareMirror(repro): %v", err)
+	}
+	if tkRepro.BaseSHA != mainSHA || tkRepro.MirrorKey != gitx.CopyName(cloneURL) {
+		t.Fatalf("tkRepro mirror = (%s, %s)", tkRepro.BaseSHA, tkRepro.MirrorKey)
+	}
+	reproBundle := filepath.Join(t.TempDir(), "repro.bundle")
+	if _, err := e.prepareSocketMirror(stateDir)(ctx, tkRepro, reproBundle); err != nil {
+		t.Fatalf("prepareSocketMirror(repro): %v", err)
+	}
+
 	tkResolve := task.Task{
 		ID:      "T-RES",
 		Kind:    task.KindResolve,

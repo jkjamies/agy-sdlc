@@ -89,7 +89,7 @@ func (e *env) prepareMirror(stateDir string) func(ctx context.Context, account s
 		}
 		key := gitx.CopyName(cfg.CloneURL)
 		switch t.Kind {
-		case task.KindNew:
+		case task.KindNew, task.KindRepro:
 			baseSHA, err := copies.FetchHTTPS(ctx, cfg.CloneURL, t.BaseRef, auth)
 			if err != nil {
 				return err
@@ -125,7 +125,7 @@ func (e *env) prepareSocketMirror(stateDir string) func(ctx context.Context, t t
 		}
 		var commits []string
 		switch t.Kind {
-		case task.KindNew:
+		case task.KindNew, task.KindRepro:
 			if t.BaseSHA != "" {
 				commits = append(commits, t.BaseSHA)
 			}

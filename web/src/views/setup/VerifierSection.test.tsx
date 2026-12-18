@@ -60,6 +60,64 @@ describe("VerifierSection", () => {
     expect(onRefresh).toHaveBeenCalled();
   });
 
+  it("toggles individual Maestro capability switches and submits filtered allowedTools", async () => {
+    const client = new ApiClient("/k/api");
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved tools." });
+    const onToast = vi.fn();
+    const onRefresh = vi.fn();
+
+    render(
+      <VerifierSection
+        client={client}
+        verifier={sampleVerifier()}
+        onToast={onToast}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    const cheatSwitch = screen.getByRole("switch", { name: "Enable maestro/cheat_sheet" });
+    fireEvent.click(cheatSwitch);
+    fireEvent.click(screen.getByRole("button", { name: /Save verifier settings/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "verifier",
+        expect.objectContaining({
+          allowedTools: "list_devices\ninspect_screen\ntake_screenshot\nrun",
+          defaultTools: false,
+        }),
+      );
+    });
+    expect(onToast).toHaveBeenCalledWith("ok", "Saved tools.");
+  });
+
+  it("rejects saving when all capabilities are turned off and no custom tools are provided", async () => {
+    const client = new ApiClient("/k/api");
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved." });
+    const onToast = vi.fn();
+    const onRefresh = vi.fn();
+
+    render(
+      <VerifierSection
+        client={client}
+        verifier={sampleVerifier()}
+        onToast={onToast}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    for (const tool of ["list_devices", "inspect_screen", "take_screenshot", "run", "cheat_sheet"]) {
+      fireEvent.click(screen.getByRole("switch", { name: `Enable maestro/${tool}` }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Save verifier settings/i }));
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(onToast).toHaveBeenCalledWith(
+      "error",
+      "Enable at least one verifier MCP capability or add a custom tool.",
+    );
+  });
+
   it("toggles reproduceBugs in RepoUIVerifyTab and posts to repo/verify", async () => {
     const client = new ApiClient("/k/api");
     const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved repo." });

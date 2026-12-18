@@ -22,6 +22,10 @@ func TestCleanEnvKeepsOnlyWhatItLists(t *testing.T) {
 	for _, k := range keptCA {
 		t.Setenv(k, "/etc/certs/"+k)
 	}
+	keptSDK := []string{"ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "DEVELOPER_DIR"}
+	for _, k := range keptSDK {
+		t.Setenv(k, "/opt/sdk/"+k)
+	}
 	t.Setenv("PATH", "/usr/bin:/bin")
 	env := CleanEnv("EXTRA=1", "PATH=/override")
 	got := map[string][]string{}
@@ -40,6 +44,11 @@ func TestCleanEnvKeepsOnlyWhatItLists(t *testing.T) {
 	for _, k := range keptCA {
 		if v := got[k]; len(v) != 1 || v[0] != "/etc/certs/"+k {
 			t.Errorf("%s = %v, want [/etc/certs/%s]", k, v, k)
+		}
+	}
+	for _, k := range keptSDK {
+		if v := got[k]; len(v) != 1 || v[0] != "/opt/sdk/"+k {
+			t.Errorf("%s = %v, want [/opt/sdk/%s]", k, v, k)
 		}
 	}
 	// Extra comes last, so it wins: exec uses a key's last value.
