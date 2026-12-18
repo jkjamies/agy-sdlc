@@ -60,4 +60,17 @@ func TestExecuteTaskStagesVerifyDirWhenUIVerifyEnabled(t *testing.T) {
 	if reloads != 1 {
 		t.Fatalf("VerifierConfig reloads = %d, want 1", reloads)
 	}
+
+	// Dynamic VerifierConfig reload happy path passes loaded config through executeTask.
+	w.VerifierConfig = func() (*uiverify.GlobalConfig, error) {
+		reloads++
+		return &uiverify.GlobalConfig{MCPServer: "maestro-reloaded"}, nil
+	}
+	res2, err := w.executeTask(context.Background(), nil, "", tk, cfg)
+	if err != nil || res2.Outcome != task.Failed {
+		t.Fatalf("executeTask(loaded VerifierConfig) = (%q, %v), want (failed, nil)", res2.Outcome, err)
+	}
+	if reloads != 2 {
+		t.Fatalf("VerifierConfig reloads = %d, want 2", reloads)
+	}
 }
