@@ -669,8 +669,14 @@ func TestAPIRecordReproConfinedMediaActionsAndVerifierPod(t *testing.T) {
 	if len(gotReproRec.Row.Runs) != 1 || gotReproRec.Row.Runs[0].Stage != store.StageRepro {
 		t.Errorf("live repro overlaid runs = %+v", gotReproRec.Row.Runs)
 	}
+	if !strings.Contains(wReproRec.Body.String(), `"stepsTried":[]`) || !strings.Contains(wReproRec.Body.String(), `"screenshots":[]`) {
+		t.Errorf("pending repro JSON must encode empty arrays, got %s", wReproRec.Body.String())
+	}
 	if !board.Working[0].Can(ActionSkipRepro) || board.Working[0].Can(ActionRetryRepro) {
 		t.Errorf("reproducing actions: skip=%v retry=%v", board.Working[0].Can(ActionSkipRepro), board.Working[0].Can(ActionRetryRepro))
+	}
+	if (Row{Record: record("BUG-NO-REPRO", store.Reproducing, "Missing repro state", "running")}).Can(ActionSkipRepro) {
+		t.Error("Can(ActionSkipRepro) = true when Repro == nil; want false")
 	}
 	wfRepro := BuildWorkflow(board.Working[0], nil)
 	if wfRepro.Verifier == nil || wfRepro.Verifier.Repro.State != StageActive || stageByID(t, wfRepro, "plan").Caption != "waiting repro" {

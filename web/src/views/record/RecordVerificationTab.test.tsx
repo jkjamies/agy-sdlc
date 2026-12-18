@@ -300,6 +300,8 @@ describe("RecordVerificationTab", () => {
     expect(screen.getByTestId("repro-video")).toBeTruthy();
     expect(screen.getByTestId("repro-screenshots")).toBeTruthy();
     expect(screen.getByTestId("repro-flow")).toBeTruthy();
+    expect(screen.getByText("Reproduction flow")).toBeTruthy();
+    expect(screen.queryByText("Confirmed reproduction flow")).toBeNull();
     expect(screen.getByTestId("verification-repro-replay")).toBeTruthy();
     expect(screen.getByText("0123456789ab")).toBeTruthy();
     expect(screen.getByText("repro.yaml passed after fix")).toBeTruthy();
@@ -307,5 +309,27 @@ describe("RecordVerificationTab", () => {
     screen.getByRole("button", { name: "Retry repro" }).click();
     screen.getByRole("button", { name: "Plan without repro" }).click();
     expect(calls).toEqual(["retry-repro", "skip-repro"]);
+  });
+
+  it("labels the reproduction flow as confirmed only when status is reproduced", () => {
+    const data = baseRecord();
+    data.repro = {
+      needed: true,
+      status: "reproduced",
+      baseSha: "0123456789abcdef1234",
+      summary: "Reproduced login freeze on main",
+      observed: "Spinner hung indefinitely",
+      stepsTried: ["Launch app", "Tap Sign In"],
+      videoUrl: "",
+      videoBytes: 0,
+      screenshots: [],
+      flowPath: "repro.yaml",
+      flowUrl: "/k/api/records/UI-1/repro-media/repro.yaml",
+      attempts: 1,
+      skipped: false,
+      reproSeconds: 8,
+    };
+    render(<RecordVerificationTab data={data} />);
+    expect(screen.getByText("Confirmed reproduction flow")).toBeTruthy();
   });
 });
