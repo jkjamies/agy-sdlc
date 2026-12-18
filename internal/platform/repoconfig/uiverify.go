@@ -35,8 +35,15 @@ type UIVerifyConfig struct {
 	// AppID is the iOS bundle identifier or Android package name (required for
 	// mobile platforms).
 	AppID string `json:"app_id,omitempty"`
-	// URL is the target web URL (required for web platform).
+	// URL is the target web URL (required for web platform). Use port 0
+	// (for example http://127.0.0.1:0) to allocate a free ephemeral loopback
+	// port per verification session ($AGY_TARGET_PORT / $AGY_TARGET_URL).
 	URL string `json:"url,omitempty"`
+	// AllowedOrigins lists additional http(s) origins permitted during web
+	// verification beyond URL's own origin (SSRF defense).
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
+	// Viewport optionally sets the web browser viewport ("WxH", e.g. "1280x720").
+	Viewport string `json:"viewport,omitempty"`
 	// Device optionally names the iOS Simulator (name or UDID) or Android
 	// AVD/serial to use or boot. Empty reuses the first booted device.
 	Device string `json:"device,omitempty"`
@@ -125,6 +132,7 @@ func (u *UIVerifyConfig) Clone() *UIVerifyConfig {
 		return nil
 	}
 	cp := *u
+	cp.AllowedOrigins = slices.Clone(u.AllowedOrigins)
 	cp.Build = cloneCommands(u.Build)
 	cp.Install = cloneCommands(u.Install)
 	cp.Start = cloneCommands(u.Start)
@@ -173,6 +181,27 @@ func (u *UIVerifyConfig) Validate() error {
 	if u.Device != "" && (len(u.Device) > 128 || strings.ContainsFunc(u.Device, unicode.IsControl)) {
 		errs = append(errs, errors.New("device must be at most 128 printable characters"))
 	}
+	if u.Viewport != "" {
+		if _, _, ok := uiverify.ValidViewport(u.Viewport); !ok {
+			errs = append(errs, fmt.Errorf("viewport %q must be WxH between %dx%d and %dx%d", u.Viewport, uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
+		}
+	}
+	if len(u.AllowedOrigins) > uiverify.MaxAllowedOrigins {
+		errs = append(errs, fmt.Errorf("allowed_origins has %d entries; at most %d", len(u.AllowedOrigins), uiverify.MaxAllowedOrigins))
+	} else {
+		seen := make(map[string]bool, len(u.AllowedOrigins))
+		for i, raw := range u.AllowedOrigins {
+			norm, err := uiverify.NormalizeOrigin(raw)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("allowed_origins[%d]: %w", i, err))
+				continue
+			}
+			if seen[norm] {
+				errs = append(errs, fmt.Errorf("allowed_origins[%d] duplicates an earlier entry", i))
+			}
+			seen[norm] = true
+		}
+	}
 	if u.MaxVerifyFixes != nil {
 		if n := *u.MaxVerifyFixes; n < MinVerifyFixes || n > MaxVerifyFixes {
 			errs = append(errs, fmt.Errorf("max_verify_fixes %d must be between %d and %d", n, MinVerifyFixes, MaxVerifyFixes))
@@ -205,6 +234,9 @@ func (u *UIVerifyConfig) Validate() error {
 		if u.Provider == uiverify.ProviderPlaywright && u.Platform != "" && u.Platform != uiverify.PlatformWeb {
 			errs = append(errs, fmt.Errorf("provider %q only supports platform %q", uiverify.ProviderPlaywright, uiverify.PlatformWeb))
 		}
+		if u.Provider == uiverify.ProviderMaestro && u.Platform == uiverify.PlatformWeb {
+			errs = append(errs, fmt.Errorf("provider %q only supports mobile platforms (ios, android)", uiverify.ProviderMaestro))
+		}
 		switch u.Platform {
 		case uiverify.PlatformIOS, uiverify.PlatformAndroid:
 			if strings.TrimSpace(u.AppID) == "" {
@@ -231,7 +263,11 @@ func validateVerifyURL(raw string) error {
 	if CredentialedURL(raw) {
 		return errors.New("must hold no credentials or userinfo")
 	}
-	parsed, err := url.Parse(raw)
+	// Normalize $AGY_TARGET_PORT / ${AGY_TARGET_PORT} placeholder before parsing
+	// so config like "http://127.0.0.1:$AGY_TARGET_PORT" validates cleanly.
+	check := strings.ReplaceAll(raw, "${AGY_TARGET_PORT}", "0")
+	check = strings.ReplaceAll(check, "$AGY_TARGET_PORT", "0")
+	parsed, err := url.Parse(check)
 	if err != nil {
 		return errors.New("must be a valid URL")
 	}
@@ -240,6 +276,9 @@ func validateVerifyURL(raw string) error {
 	}
 	if parsed.Host == "" {
 		return errors.New("host is required")
+	}
+	if _, err := uiverify.OriginFromURL(check); err != nil {
+		return err
 	}
 	return nil
 }

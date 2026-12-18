@@ -112,9 +112,14 @@ var (
 // reproducer flows) and inherited by repositories unless overridden.
 type GlobalConfig struct {
 	// MCPServer names the registered agy MCP server for Maestro (default "maestro").
+	// Retained as a fallback when Providers["maestro"].MCPServer is unset.
 	MCPServer string `json:"mcp_server,omitempty"`
 	// AllowedTools overrides the default allowlisted tool names on MCPServer.
+	// Retained as a fallback when Providers["maestro"].AllowedTools is empty.
 	AllowedTools []string `json:"allowed_tools,omitempty"`
+	// Providers holds per-provider MCP server and tool allowlist overrides
+	// keyed by provider name ("maestro", "playwright").
+	Providers map[string]ProviderConfig `json:"providers,omitempty"`
 	// RecordVideo enables harness-owned video recording by default (true when nil).
 	RecordVideo *bool `json:"record_video,omitempty"`
 	// DefaultMode is the mode used when a repository enables ui_verify without
@@ -155,37 +160,14 @@ func (l Limits) EffectiveLimits() (maxVideo, maxShot int64, maxShots int, timeou
 	return maxVideo, maxShot, maxShots, timeout
 }
 
-// EffectiveMCPServer returns g.MCPServer or DefaultMCPServer when unset.
+// EffectiveMCPServer returns the resolved Maestro MCP server name.
 func (g GlobalConfig) EffectiveMCPServer() string {
-	if s := strings.TrimSpace(g.MCPServer); s != "" {
-		return s
-	}
-	return DefaultMCPServer
+	return g.EffectiveMCPServerFor(ProviderMaestro)
 }
 
-// EffectiveTools returns the exact "<server>/<tool>" allowlist for g.
+// EffectiveTools returns the exact "<server>/<tool>" allowlist for Maestro.
 func (g GlobalConfig) EffectiveTools(serverOverride string) []string {
-	server := strings.TrimSpace(serverOverride)
-	if server == "" {
-		server = g.EffectiveMCPServer()
-	}
-	tools := g.AllowedTools
-	if len(tools) == 0 {
-		tools = DefaultMaestroTools
-	}
-	out := make([]string, 0, len(tools))
-	for _, t := range tools {
-		t = strings.TrimSpace(t)
-		if t == "" {
-			continue
-		}
-		if strings.Contains(t, "/") {
-			out = append(out, t)
-		} else {
-			out = append(out, server+"/"+t)
-		}
-	}
-	return out
+	return g.EffectiveToolsFor(ProviderMaestro, serverOverride)
 }
 
 // EffectiveRecordVideo reports whether video recording is enabled by default.
@@ -218,6 +200,7 @@ func (g GlobalConfig) Validate() error {
 		}
 		seen[raw] = true
 	}
+	errs = append(errs, g.validateProviders()...)
 	if g.DefaultMode != "" && !slices.Contains(ValidModes, g.DefaultMode) {
 		errs = append(errs, fmt.Errorf("default_mode must be one of %v", ValidModes))
 	}

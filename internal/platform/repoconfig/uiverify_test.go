@@ -118,3 +118,37 @@ func TestUIVerifyConfigValidationAndHelpers(t *testing.T) {
 		t.Fatalf("UIVerifyConfig.Validate leaked secret or succeeded: %v", err)
 	}
 }
+
+func TestUIVerifyConfigWebFields(t *testing.T) {
+	valid := &UIVerifyConfig{
+		Provider:       uiverify.ProviderPlaywright,
+		Platform:       uiverify.PlatformWeb,
+		URL:            "http://127.0.0.1:$AGY_TARGET_PORT/login",
+		AllowedOrigins: []string{"http://127.0.0.1:4000", "https://bff.example.test"},
+		Viewport:       "1280x720",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("Validate(valid web) = %v", err)
+	}
+	cp := valid.Clone()
+	cp.AllowedOrigins[0] = "https://mutated.example.test"
+	if valid.AllowedOrigins[0] != "http://127.0.0.1:4000" {
+		t.Error("Clone aliased AllowedOrigins")
+	}
+
+	for _, tc := range []struct {
+		name string
+		cfg  UIVerifyConfig
+	}{
+		{"maestro on web", UIVerifyConfig{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"}},
+		{"metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254/latest"}},
+		{"bad viewport", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: "wide"}},
+		{"bad allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://169.254.169.254"}}},
+		{"duplicate allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://localhost:80/", "http://localhost"}}},
+		{"too many allowed origins", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: make([]string, uiverify.MaxAllowedOrigins+1)}},
+	} {
+		if err := tc.cfg.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", tc.name)
+		}
+	}
+}

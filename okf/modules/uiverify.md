@@ -41,14 +41,17 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
 
 ## Global verifier driver config and verdicts
 
-- **`GlobalConfig` (`verifier` in `orchestrator.json`):** holds shared UI MCP
-  driver defaults inherited across verification flows (and future reproducer
-  flows): `mcp_server` (default `"maestro"`), `allowed_tools` (defaulting to
-  local-only `DefaultMaestroTools`: `list_devices`, `inspect_screen`,
-  `take_screenshot`, `run`, `cheat_sheet`, excluding cloud and viewer tools),
-  `record_video` (default `true`), `default_mode` (`"gate"` by default), and
-  media/timeout `Limits` (`64 MiB` video, `10 MiB` per screenshot, `32`
-  screenshots, `15m` default timeout).
+- **`GlobalConfig` (`verifier` in `orchestrator.json`) and per-provider registry (`provider.go`):** holds shared UI MCP
+  driver defaults (`record_video` default `true`, `default_mode` default
+  `"gate"`, and media/timeout `Limits`: `64 MiB` video, `10 MiB` per
+  screenshot, `32` screenshots, `15m` default timeout) plus per-provider MCP
+  settings under `providers.{maestro,playwright}` (`ProviderConfig` with
+  `mcp_server` and `allowed_tools`, resolved via `ProviderConfigFor`,
+  `EffectiveMCPServerFor`, `EffectiveToolsFor`, and `LookupProviderSpec`, while
+  preserving fallback from legacy top-level `mcp_server`/`allowed_tools` for
+  Maestro alone). Defaults: Maestro (`"maestro"`, `DefaultMaestroTools`) and
+  Playwright (`"playwright"`, `DefaultPlaywrightTools` — read/interact/inspect
+  tools only, excluding arbitrary JS evaluation and host file upload).
 - **`Result`, `CriterionVerdict`, and `ArtifactManifest`:** structured verdict
   contract (`passed`, `passed_with_deviation`, `failed`, `unverifiable`)
   requiring explicit `Deviation` explanations for `passed_with_deviation`,
@@ -58,12 +61,23 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
 - **`ReproHypothesis` and `ReproResult` (`repro.go`):** bounded, credential-checked
   pre-planning reproduction hypothesis (`Summary`, `Steps`, `Expected`,
   `Observed`) and deterministic result (`reproduced`, `not_reproduced`,
-  `unverifiable`), requiring a `ValidateMaestroYAML`-clean `ReproFlow` and
+  `unverifiable`), requiring a validated `ReproFlow` and
   `ReplayConfirmedRed: true` whenever `Status == "reproduced"`.
-- **`ValidateMaestroYAML`:** pure-stdlib fail-closed structural safety scanner
+- **`ValidateMaestroYAML` (`yaml.go`):** pure-stdlib fail-closed structural safety scanner
   covering ordinary block-style flows and single-line flow mappings/sequences
   while rejecting anchors, aliases, tags, complex keys, multi-line/unbalanced
   flow collections, and invalid quoted escapes; rejects `runScript` (quoted,
   escaped, or inside flow collections) unless `allow_run_script` is explicitly
   enabled and blocks absolute, tilde, backslash, colon, block-scalar, or `..`
   traversal paths on flow/screenshot commands.
+- **Declarative Playwright flows, viewports, and SSRF origin guards (`playwright.go`):**
+  `PlaywrightFlow`/`PlaywrightStep`/`PlaywrightLocator` (`ParsePlaywrightFlow`
+  with strict `DisallowUnknownFields`, `ValidatePlaywrightFlow`,
+  `ValidatePlaywrightFlowWithOrigins`), `ValidViewport` (`320..3840` ×
+  `320..2160`), and `NormalizeOrigin`/`ValidateOrigin`/`OriginFromURL`/
+  `EffectiveAllowedOrigins`/`URLAllowed`/`IsLoopbackHost` enforcing pure-data
+  Playwright locator steps (`role`, `label`, `placeholder`, `text`, `test_id`,
+  `css` without `javascript:`), clean relative `.png` screenshot paths,
+  credential cleanliness, and origin confinement rejecting cloud metadata and
+  link-local hosts (`169.254.0.0/16`, `metadata.google.internal`, `fe80::/10`,
+  `fd00:ec2::254`, `0.0.0.0`).

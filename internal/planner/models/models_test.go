@@ -172,6 +172,9 @@ func TestNewChoosesAProvider(t *testing.T) {
 	if p.Fast.(Ollama).Host != "http://127.0.0.1:11434" {
 		t.Fatalf("host = %q", p.Fast.(Ollama).Host)
 	}
+	if p.Fast.Capabilities() != (model.Capabilities{}) {
+		t.Fatalf("Capabilities() = %+v; want zero value", p.Fast.Capabilities())
+	}
 	for _, bad := range []Config{{Provider: "ollama", Fast: "x"}, {Provider: "claude", Fast: "x", Strong: "y"}} {
 		if _, err := New(context.Background(), bad); err == nil {
 			t.Errorf("New(%+v) succeeded", bad)
