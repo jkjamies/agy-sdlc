@@ -91,6 +91,16 @@ func TestGlobalConfigProvidersAndFallback(t *testing.T) {
 	if g.Providers[ProviderPlaywright].AllowedTools[0] != "browser_navigate" {
 		t.Error("Clone aliased Providers AllowedTools")
 	}
+
+	emptyMapClone := (GlobalConfig{Providers: map[string]ProviderConfig{}}).Clone()
+	if emptyMapClone.Providers == nil {
+		t.Error("Clone turned initialized empty Providers map into nil")
+	}
+	emptyMapClone.Providers[ProviderPlaywright] = ProviderConfig{MCPServer: "pw"}
+	nilMapClone := (GlobalConfig{}).Clone()
+	if nilMapClone.Providers != nil {
+		t.Error("Clone turned nil Providers map into non-nil")
+	}
 }
 
 func TestGlobalConfigValidateProvidersRejectsBadInputs(t *testing.T) {
@@ -130,5 +140,13 @@ func TestGlobalConfigValidateProvidersRejectsBadInputs(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Validate() = %v; want substring %q", tc.name, err, tc.want)
 		}
+	}
+	secretKey := "ghp_" + strings.Repeat("p", 36)
+	err := (GlobalConfig{Providers: map[string]ProviderConfig{secretKey: {}}}).Validate()
+	if err == nil || !strings.Contains(err.Error(), "not a supported provider") {
+		t.Error("secret provider key: expected unsupported-provider validation error")
+	}
+	if err != nil && strings.Contains(err.Error(), secretKey) {
+		t.Error("secret provider key: validation error leaked rejected provider key")
 	}
 }

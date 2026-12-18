@@ -30,9 +30,14 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 		want string
 	}{
 		{"http://127.0.0.1:3000", "http://127.0.0.1:3000"},
+		{"http://127.0.0.1:0", "http://127.0.0.1:0"},
+		{"http://127.0.0.1:03000", "http://127.0.0.1:3000"},
 		{"HTTP://LocalHost:80/", "http://localhost"},
+		{"http://localhost:080/", "http://localhost"},
 		{"https://app.example.test:443", "https://app.example.test"},
+		{"https://app.example.test:00443", "https://app.example.test"},
 		{"http://[::1]:3000", "http://[::1]:3000"},
+		{"http://[0:0:0:0:0:0:0:1]:3000", "http://[::1]:3000"},
 	} {
 		got, err := NormalizeOrigin(tc.raw)
 		if err != nil || got != tc.want {
@@ -50,8 +55,21 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 		"javascript:alert(1)",
 		"http://127.0.0.1:3000/path",
 		"http://127.0.0.1:3000?a=1",
+		"https://app.example.test?",
 		"http://127.0.0.1:3000#frag",
+		"https://app.example.test#",
+		"http://localhost:65536",
 		"http://169.254.169.254",
+		"http://169.254.169.254.",
+		"http://0xa9fea9fe",
+		"http://2852039166",
+		"http://0251.0376.0251.0376",
+		"http://169.254.43518",
+		"http://[::ffff:169.254.169.254]",
+		"http://[::1%25lo0]:3000",
+		"http://\uff11\uff16\uff19\u3002\uff12\uff15\uff14\u3002\uff11\uff16\uff19\u3002\uff12\uff15\uff14",
+		"http://169\u3002254\u3002169\u3002254",
+		"http://127.0.0.1:3000\\@evil.example",
 		"http://metadata.google.internal",
 		"http://[fd00:ec2::254]",
 		"http://[fe80::1]",
@@ -77,7 +95,23 @@ func TestOriginsAndSSRFDefense(t *testing.T) {
 	if err := URLAllowed("https://api.example.test/v1", origins); err != nil {
 		t.Errorf("allowed origin rejected: %v", err)
 	}
-	for _, bad := range []string{"", "//evil.example/x", "https://evil.example/x", "http://169.254.169.254/latest", "file:///etc/hosts", "http://u:p@127.0.0.1:3000"} {
+	if err := URLAllowed("http://127.0.0.1:03000/settings", origins); err != nil {
+		t.Errorf("leading-zero port on target origin rejected: %v", err)
+	}
+	if err := URLAllowed("https://api.example.test:00443/v1", origins); err != nil {
+		t.Errorf("leading-zero default port on allowed origin rejected: %v", err)
+	}
+	v6Origins, err := EffectiveAllowedOrigins("http://[0:0:0:0:0:0:0:1]:3000/app", nil)
+	if err != nil || len(v6Origins) != 1 || v6Origins[0] != "http://[::1]:3000" {
+		t.Fatalf("EffectiveAllowedOrigins(expanded ipv6) = (%v, %v)", v6Origins, err)
+	}
+	if err := URLAllowed("http://[::1]:3000/login", v6Origins); err != nil {
+		t.Errorf("canonical IPv6 origin did not match expanded IPv6 target: %v", err)
+	}
+	if err := URLAllowed(" /dashboard ", origins); err != nil {
+		t.Errorf("space-padded relative path rejected: %v", err)
+	}
+	for _, bad := range []string{"", "/login\t", "\n/login", "//evil.example/x", `/\evil.example/x`, `\/evil.example/x`, "https://evil.example/x", "http://127.0.0.1:65536/x", "http://169.254.169.254/latest", "http://0xa9fea9fe/latest", "http://2852039166/latest", "http://169\u3002254\u3002169\u3002254/latest", "file:///etc/hosts", "http://u:p@127.0.0.1:3000"} {
 		if err := URLAllowed(bad, origins); err == nil {
 			t.Errorf("URLAllowed(%q) succeeded; want error", bad)
 		}
@@ -122,6 +156,7 @@ func TestValidatePlaywrightFlow(t *testing.T) {
 	}
 
 	leak := "ghp_" + strings.Repeat("a", 36)
+	escapedLeak := `\u0067\u0068\u0070\u005f` + strings.Repeat("a", 36)
 	badCases := []struct {
 		name   string
 		raw    string
@@ -132,8 +167,15 @@ func TestValidatePlaywrightFlow(t *testing.T) {
 		{"oversized", strings.Repeat(" ", MaxPlaywrightFlowBytes+1), "", "at most"},
 		{"invalid json", "{bad", "", "parse"},
 		{"unknown field", `{"unknown":1,"steps":[{"action":"expect_no_console_errors"}]}`, "", "parse"},
+		{"unknown field secret", `{"` + leak + `":1,"steps":[{"action":"expect_no_console_errors"}]}`, "", "parse"},
 		{"trailing data", `{"steps":[{"action":"expect_no_console_errors"}]} {}`, "", "trailing"},
 		{"credential leak", `{"steps":[{"action":"fill","locator":{"label":"Tok"},"value":"` + leak + `"}]}`, "", "credential"},
+		{"unicode escaped credential leak", `{"steps":[{"action":"fill","locator":{"label":"Tok"},"value":"` + escapedLeak + `"}]}`, "", "credential"},
+		{"unicode escaped flow url credential leak", `{"url":"/` + escapedLeak + `","steps":[{"action":"expect_no_console_errors"}]}`, "", "credential"},
+		{"unicode escaped locator credential leak", `{"steps":[{"action":"click","locator":{"text":"` + escapedLeak + `"}}]}`, "", "credential"},
+		{"backslash relative flow url", `{"url":"/\\evil.example/x","steps":[{"action":"expect_no_console_errors"}]}`, "http://127.0.0.1:3000", "flow.url"},
+		{"backslash relative goto url", `{"steps":[{"action":"goto","url":"/\\evil.example/x"}]}`, "http://127.0.0.1:3000", "steps[0].url"},
+		{"hex metadata goto url", `{"steps":[{"action":"goto","url":"http://0xa9fea9fe/latest"}]}`, "http://127.0.0.1:3000", "steps[0].url"},
 		{"bad flow url", `{"url":"http://169.254.169.254","steps":[{"action":"expect_no_console_errors"}]}`, "", "flow.url"},
 		{"disallowed origin", `{"steps":[{"action":"goto","url":"https://evil.example"}]}`, "http://127.0.0.1:3000", "outside allowed origins"},
 		{"bad viewport", `{"viewport":"10x10","steps":[{"action":"expect_no_console_errors"}]}`, "", "viewport"},
@@ -146,6 +188,11 @@ func TestValidatePlaywrightFlow(t *testing.T) {
 		{"select missing value", `{"steps":[{"action":"select","locator":{"label":"S"}}]}`, "", "requires value"},
 		{"press missing key", `{"steps":[{"action":"press"}]}`, "", "requires key"},
 		{"wait_for empty", `{"steps":[{"action":"wait_for"}]}`, "", "requires locator, text, or url"},
+		{"wait_for oversized url", `{"steps":[{"action":"wait_for","url":"/` + strings.Repeat("a", MaxPlaywrightFieldLen) + `"}]}`, "", "exceeds"},
+		{"wait_for control url with text", "{\"steps\":[{\"action\":\"wait_for\",\"text\":\"ok\",\"url\":\"/ok\\u0007\"}]}", "", "control"},
+		{"app secret viewport", `{"viewport":"custom-app-secret-value","steps":[{"action":"expect_no_console_errors"}]}`, "", "viewport"},
+		{"app secret action", `{"steps":[{"action":"custom-app-secret-value"}]}`, "", "not an allowed"},
+		{"app secret disallowed origin", `{"steps":[{"action":"goto","url":"https://custom-app-secret-value.example"}]}`, "http://127.0.0.1:3000", "outside allowed origins"},
 		{"expect_text empty", `{"steps":[{"action":"expect_text"}]}`, "", "requires text"},
 		{"expect_url empty", `{"steps":[{"action":"expect_url"}]}`, "", "requires valid url"},
 		{"screenshot traversal", `{"steps":[{"action":"screenshot","path":"../escape.png"}]}`, "", "clean relative .png"},
@@ -156,10 +203,14 @@ func TestValidatePlaywrightFlow(t *testing.T) {
 		{"locator control char", "{\"steps\":[{\"action\":\"click\",\"locator\":{\"text\":\"hi\\u0007\"}}]}", "", "control"},
 		{"bad target url", `{"steps":[{"action":"expect_no_console_errors"}]}`, "http://169.254.169.254", "target url"},
 	}
+	const appSecret = "custom-app-secret-value"
 	for _, tc := range badCases {
 		err := ValidatePlaywrightFlowWithOrigins(tc.raw, tc.target, nil)
+		if err != nil && (strings.Contains(err.Error(), leak) || strings.Contains(err.Error(), appSecret)) {
+			t.Errorf("%s: error leaked rejected value or credential fixture", tc.name)
+		}
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: got %v; want substring %q", tc.name, err, tc.want)
+			t.Errorf("%s: validation error did not match expected substring %q (errNil=%t)", tc.name, tc.want, err == nil)
 		}
 	}
 }

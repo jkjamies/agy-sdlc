@@ -109,8 +109,8 @@ func NormalizeOrigin(raw string) (string, error) {
 		return "", errors.New("origin must be a valid http(s) origin without control characters")
 	}
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, " \t*") {
-		return "", errors.New("origin must be a valid http(s) origin without wildcards or whitespace")
+	if s == "" || strings.ContainsAny(s, " \t*\\") {
+		return "", errors.New("origin must be a valid http(s) origin without wildcards, backslashes, or whitespace")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -126,13 +126,14 @@ func NormalizeOrigin(raw string) (string, error) {
 	if u.Host == "" || u.Hostname() == "" {
 		return "", errors.New("origin host is required")
 	}
-	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if (u.Path != "" && u.Path != "/") || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.Contains(s, "#") {
 		return "", errors.New("origin must not include a path, query, or fragment")
 	}
-	if err := rejectMetadataHost(u.Hostname()); err != nil {
+	normHost, err := normalizeAndCheckHost(u.Hostname())
+	if err != nil {
 		return "", err
 	}
-	return canonicalOrigin(scheme, u.Hostname(), u.Port()), nil
+	return canonicalOrigin(scheme, normHost, u.Port())
 }
 
 // ValidateOrigin validates a single allowed_origins config entry.
@@ -148,8 +149,8 @@ func OriginFromURL(raw string) (string, error) {
 		return "", errors.New("URL contains control characters")
 	}
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", errors.New("URL is empty")
+	if s == "" || strings.Contains(s, "\\") {
+		return "", errors.New("URL is empty or contains disallowed characters")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -165,10 +166,11 @@ func OriginFromURL(raw string) (string, error) {
 	if u.Host == "" || u.Hostname() == "" {
 		return "", errors.New("URL host is required")
 	}
-	if err := rejectMetadataHost(u.Hostname()); err != nil {
+	normHost, err := normalizeAndCheckHost(u.Hostname())
+	if err != nil {
 		return "", err
 	}
-	return canonicalOrigin(scheme, u.Hostname(), u.Port()), nil
+	return canonicalOrigin(scheme, normHost, u.Port())
 }
 
 // IsLoopbackHost reports whether host is localhost, 127.0.0.0/8, or ::1.
@@ -211,9 +213,12 @@ func EffectiveAllowedOrigins(targetURL string, allowedOrigins []string) ([]strin
 // URLAllowed reports whether rawURL is a clean relative path or an http(s) URL
 // whose canonical origin is in allowedOrigins.
 func URLAllowed(rawURL string, allowedOrigins []string) error {
+	if hasControlRune(rawURL) {
+		return errors.New("url contains control characters")
+	}
 	s := strings.TrimSpace(rawURL)
-	if s == "" || hasControlRune(s) {
-		return errors.New("url is empty or contains control characters")
+	if s == "" || strings.Contains(s, "\\") {
+		return errors.New("url is empty or contains disallowed characters")
 	}
 	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
 		return nil
@@ -230,7 +235,7 @@ func URLAllowed(rawURL string, allowedOrigins []string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("origin %q is outside allowed origins", orig)
+	return errors.New("origin is outside allowed origins")
 }
 
 // ParsePlaywrightFlow strictly decodes a declarative Playwright JSON flow,
@@ -246,7 +251,7 @@ func ParsePlaywrightFlow(raw string) (PlaywrightFlow, error) {
 	dec.DisallowUnknownFields()
 	var flow PlaywrightFlow
 	if err := dec.Decode(&flow); err != nil {
-		return PlaywrightFlow{}, fmt.Errorf("parse playwright flow JSON: %w", err)
+		return PlaywrightFlow{}, errors.New("parse playwright flow JSON: invalid JSON or unknown field")
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
@@ -277,6 +282,9 @@ func ValidatePlaywrightFlowWithOrigins(raw, targetURL string, allowedOrigins []s
 	if rules := secretscan.Found(raw); len(rules) > 0 {
 		return fmt.Errorf("playwright flow matched credential rule %s", rules[0])
 	}
+	if err := scanPlaywrightFlowSecrets(flow); err != nil {
+		return err
+	}
 	if flow.URL != "" {
 		if err := URLAllowed(flow.URL, origins); err != nil {
 			return fmt.Errorf("flow.url: %w", err)
@@ -284,7 +292,7 @@ func ValidatePlaywrightFlowWithOrigins(raw, targetURL string, allowedOrigins []s
 	}
 	if flow.Viewport != "" {
 		if _, _, ok := ValidViewport(flow.Viewport); !ok {
-			return fmt.Errorf("flow.viewport %q must be WxH between %dx%d and %dx%d", flow.Viewport, MinViewportDim, MinViewportDim, MaxViewportWidth, MaxViewportHeight)
+			return fmt.Errorf("flow.viewport must be WxH between %dx%d and %dx%d", MinViewportDim, MinViewportDim, MaxViewportWidth, MaxViewportHeight)
 		}
 	}
 	if len(flow.Steps) == 0 || len(flow.Steps) > MaxPlaywrightSteps {
@@ -301,7 +309,7 @@ func ValidatePlaywrightFlowWithOrigins(raw, targetURL string, allowedOrigins []s
 func validatePlaywrightStep(idx int, step PlaywrightStep, origins []string) error {
 	action := strings.TrimSpace(step.Action)
 	if !containsString(ValidPlaywrightActions, action) {
-		return fmt.Errorf("steps[%d].action %q is not an allowed Playwright action", idx, step.Action)
+		return fmt.Errorf("steps[%d].action is not an allowed Playwright action", idx)
 	}
 	if step.TimeoutMS < 0 || step.TimeoutMS > MaxPlaywrightTimeoutMS {
 		return fmt.Errorf("steps[%d].timeout_ms %d must be between 0 and %d", idx, step.TimeoutMS, MaxPlaywrightTimeoutMS)
@@ -343,6 +351,9 @@ func validatePlaywrightStep(idx int, step PlaywrightStep, origins []string) erro
 	case "wait_for":
 		if step.Locator == nil && strings.TrimSpace(step.Text) == "" && strings.TrimSpace(step.URL) == "" {
 			return fmt.Errorf("steps[%d] (wait_for) requires locator, text, or url", idx)
+		}
+		if step.URL != "" && (hasControlRune(step.URL) || len(step.URL) > MaxPlaywrightFieldLen) {
+			return fmt.Errorf("steps[%d].url exceeds %d bytes or contains control characters", idx, MaxPlaywrightFieldLen)
 		}
 	case "expect_text":
 		if strings.TrimSpace(step.Text) == "" {
@@ -392,35 +403,141 @@ func validatePlaywrightLocator(idx int, loc PlaywrightLocator) error {
 	return nil
 }
 
-func canonicalOrigin(scheme, host, port string) string {
-	h := strings.ToLower(host)
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	if strings.Contains(h, ":") && !strings.HasPrefix(h, "[") {
-		h = "[" + h + "]"
-	}
+func canonicalOrigin(scheme, normHost, port string) (string, error) {
+	normPort := ""
 	if port != "" {
-		return scheme + "://" + h + ":" + port
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return "", errors.New("port must be a decimal integer between 0 and 65535")
+		}
+		if !((scheme == "http" && p == 80) || (scheme == "https" && p == 443)) {
+			normPort = strconv.FormatUint(p, 10)
+		}
 	}
-	return scheme + "://" + h
+	if normPort != "" {
+		return scheme + "://" + normHost + ":" + normPort, nil
+	}
+	return scheme + "://" + normHost, nil
 }
 
 var awsIMDSv6Addr = netip.MustParseAddr("fd00:ec2::254")
 
-func rejectMetadataHost(host string) error {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+// normalizeAndCheckHost normalizes host to a browser-consistent ASCII form
+// (canonicalizing IP literals including IPv6 spellings and rejecting non-ASCII
+// or non-LDH spellings that stdlib-only parsing cannot safely IDNA-normalize),
+// then enforces cloud metadata, link-local, unspecified, and non-canonical
+// numeric IPv4 rejections on that same normalized host.
+func normalizeAndCheckHost(host string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(host))
+	if raw == "" {
+		return "", errors.New("host is required")
+	}
+	if addr, err := netip.ParseAddr(raw); err == nil {
+		if addr.Zone() != "" {
+			return "", errors.New("host must not include an IPv6 zone identifier")
+		}
+		unmapped := addr.Unmap()
+		if unmapped.IsLinkLocalUnicast() || unmapped.IsLinkLocalMulticast() || unmapped.IsUnspecified() || unmapped.IsMulticast() {
+			return "", errors.New("host is a disallowed link-local or unspecified address")
+		}
+		if unmapped == awsIMDSv6Addr {
+			return "", errors.New("host is a disallowed cloud metadata address")
+		}
+		if addr.Is6() {
+			return "[" + addr.String() + "]", nil
+		}
+		return addr.String(), nil
+	}
+	// Strip at most one trailing dot for FQDN classification while rejecting
+	// multiple trailing dots, empty labels, or non-ASCII/non-LDH characters
+	// that browsers normalize via UTS #46 / IDNA.
+	if strings.HasPrefix(raw, ".") || strings.Contains(raw, "..") {
+		return "", errors.New("host contains an invalid empty label")
+	}
+	h := strings.TrimSuffix(raw, ".")
+	if h == "" {
+		return "", errors.New("host is required")
+	}
+	for _, r := range h {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '.') {
+			return "", errors.New("host must use canonical ASCII hostname characters")
+		}
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", errors.New("host contains an invalid hostname label")
+		}
+	}
 	switch h {
 	case "metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal":
-		return fmt.Errorf("host %q is a disallowed cloud metadata host", host)
+		return "", errors.New("host is a disallowed cloud metadata host")
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
-			return fmt.Errorf("host %q is a disallowed link-local or unspecified address", host)
+		// Reject dotted-quad IP with trailing dot (e.g., "169.254.169.254.")
+		// as non-canonical so host classification and origin identity match.
+		_ = addr
+		return "", errors.New("host uses a disallowed non-canonical numeric IP form")
+	}
+	if looksLikeNumericIPv4Host(h) {
+		return "", errors.New("host uses a disallowed non-canonical numeric IP form")
+	}
+	return raw, nil
+}
+
+// looksLikeNumericIPv4Host matches WHATWG URL "ends in a number" host forms
+// (decimal integers, octal dotted quads, hex 0x..., and shorthand IPv4 forms
+// like 169.254.43518 or 0xa9fea9fe) that browsers interpret as IPv4 addresses
+// even though netip.ParseAddr rejects them.
+func looksLikeNumericIPv4Host(host string) bool {
+	parts := strings.Split(host, ".")
+	last := parts[len(parts)-1]
+	if last == "" {
+		return false
+	}
+	if strings.HasPrefix(last, "0x") {
+		for _, r := range last[2:] {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+				return false
+			}
 		}
-		if addr == awsIMDSv6Addr {
-			return fmt.Errorf("host %q is a disallowed cloud metadata address", host)
+		return true
+	}
+	for _, r := range last {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func scanPlaywrightFlowSecrets(flow PlaywrightFlow) error {
+	check := func(s string) error {
+		if s == "" {
+			return nil
+		}
+		if rules := secretscan.Found(s); len(rules) > 0 {
+			return fmt.Errorf("playwright flow matched credential rule %s", rules[0])
+		}
+		return nil
+	}
+	for _, s := range []string{flow.URL, flow.Viewport} {
+		if err := check(s); err != nil {
+			return err
+		}
+	}
+	for _, st := range flow.Steps {
+		for _, s := range []string{st.Action, st.URL, st.Value, st.Key, st.Text, st.Path} {
+			if err := check(s); err != nil {
+				return err
+			}
+		}
+		if st.Locator != nil {
+			loc := st.Locator
+			for _, s := range []string{loc.Role, loc.Name, loc.Label, loc.Placeholder, loc.Text, loc.TestID, loc.CSS} {
+				if err := check(s); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
