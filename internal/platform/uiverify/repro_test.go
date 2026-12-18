@@ -46,15 +46,16 @@ func TestReproHypothesisLifecycleAndValidation(t *testing.T) {
 	}
 
 	// Error cases.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
 	badCases := []struct {
 		name string
 		hyp  ReproHypothesis
 	}{
 		{"suspected_path control rune", ReproHypothesis{SuspectedPath: "bad\x00path", Steps: []string{"Tap"}}},
-		{"suspected_path secret", ReproHypothesis{SuspectedPath: "token ghp_123456789012345678901234567890123456", Steps: []string{"Tap"}}},
+		{"suspected_path secret", ReproHypothesis{SuspectedPath: "token " + fakeToken, Steps: []string{"Tap"}}},
 		{"too many steps", ReproHypothesis{SuspectedPath: "Login", Steps: make([]string, MaxReproSteps+1)}},
 		{"empty step", ReproHypothesis{SuspectedPath: "Login", Steps: []string{"   "}}},
-		{"step secret", ReproHypothesis{SuspectedPath: "Login", Steps: []string{"enter ghp_123456789012345678901234567890123456"}}},
+		{"step secret", ReproHypothesis{SuspectedPath: "Login", Steps: []string{"enter " + fakeToken}}},
 		{"expected control", ReproHypothesis{SuspectedPath: "Login", Steps: []string{"Tap"}, Expected: "bad\x07"}},
 		{"observed oversize", ReproHypothesis{SuspectedPath: "Login", Steps: []string{"Tap"}, Observed: strings.Repeat("a", MaxObservedBytes+1)}},
 		{"total oversize", ReproHypothesis{
@@ -126,13 +127,18 @@ func TestReproResultValidationAndClone(t *testing.T) {
 	}
 
 	// Failure cases.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
 	badCases := []struct {
 		name           string
 		mutate         func(*ReproResult)
 		allowRunScript bool
 	}{
 		{"bad status", func(r *ReproResult) { r.Status = "mystery" }, false},
+		{"oversize summary", func(r *ReproResult) { r.Summary = strings.Repeat("a", MaxReproSummaryBytes+1) }, false},
+		{"secret summary", func(r *ReproResult) { r.Summary = "token " + fakeToken }, false},
 		{"reproduced without replay", func(r *ReproResult) { r.ReplayConfirmedRed = false }, false},
+		{"reproduced without flow", func(r *ReproResult) { r.FlowYAML = "" }, false},
+		{"secret flow", func(r *ReproResult) { r.FlowYAML = "appId: com.x\n---\n- inputText: " + fakeToken + "\n" }, false},
 		{"bad flow_path", func(r *ReproResult) { r.FlowPath = "../repro.yaml" }, false},
 		{"unsafe runScript flow", func(r *ReproResult) { r.FlowYAML = "appId: com.x\n---\n- runScript: evil.js\n" }, false},
 		{"oversize flow", func(r *ReproResult) { r.FlowYAML = strings.Repeat("a", MaxReproFlowBytes+1) }, false},
@@ -146,9 +152,20 @@ func TestReproResultValidationAndClone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cand := res.Clone()
 			tc.mutate(cand)
-			if err := cand.Validate(tc.allowRunScript); err == nil {
+			err := cand.Validate(tc.allowRunScript)
+			if err == nil {
 				t.Fatalf("%s: expected error, got nil", tc.name)
 			}
+			if strings.Contains(err.Error(), fakeToken) {
+				t.Fatalf("%s: validation error leaked synthetic GitHub token fixture", tc.name)
+			}
 		})
+	}
+	// Invalid status and artifact path errors must not echo raw untrusted values.
+	leakCand := res.Clone()
+	leakCand.Status = fakeToken
+	leakCand.FlowPath = "../" + fakeToken
+	if err := leakCand.Validate(false); err == nil || strings.Contains(err.Error(), fakeToken) {
+		t.Fatalf("invalid status/path validation error missing or leaked synthetic GitHub token fixture (hasErr=%v)", err != nil)
 	}
 }

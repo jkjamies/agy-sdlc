@@ -1218,7 +1218,8 @@ func TestFinishShipsAndArchivesReproArtifacts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(reproDir, "repro.yaml"), []byte("appId: com.example\n---\n- launchApp\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(reproDir, "after.png"), []byte("\x89PNG\r\n\x1a\npng"), 0o600); err != nil {
+	bigShot := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte("a"), 5<<20)...)
+	if err := os.WriteFile(filepath.Join(reproDir, "after.png"), bigShot, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(reproDir, "recording.mp4"), []byte("\x00\x00\x00\x18ftypisom"), 0o600); err != nil {

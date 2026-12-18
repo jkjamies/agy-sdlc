@@ -544,6 +544,8 @@ func (t Task) Validate() error {
 			errs = append(errs, fmt.Errorf("repro_flow is %d bytes; at most %d", len(t.ReproFlow), uiverify.MaxReproFlowBytes))
 		} else if err := uiverify.ValidateMaestroYAML(t.ReproFlow, allowScript); err != nil {
 			errs = append(errs, fmt.Errorf("repro_flow: %w", err))
+		} else if rules := secretscan.Found(t.ReproFlow); len(rules) > 0 {
+			errs = append(errs, fmt.Errorf("repro_flow matched credential rule %s", rules[0]))
 		}
 	}
 	if t.ReproSummary != "" {
@@ -558,7 +560,7 @@ func (t Task) Validate() error {
 	} else {
 		for i, rel := range t.ReproScreenshots {
 			if !uiverify.ValidArtifactRelPath(rel) {
-				errs = append(errs, fmt.Errorf("repro_screenshots[%d] %q is not a clean relative path", i, rel))
+				errs = append(errs, fmt.Errorf("repro_screenshots[%d] is not a clean relative path", i))
 			}
 		}
 	}

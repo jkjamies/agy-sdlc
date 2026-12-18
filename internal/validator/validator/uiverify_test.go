@@ -266,8 +266,9 @@ func (m mutateUIVerifier) VerifyUI(_ context.Context, _ UIVerifyRequest) (UIVeri
 }
 
 func TestUIVerifyPostGuardsAndSecretScrubbing(t *testing.T) {
-	if got := scrubVerifyLine("token ghp_123456789012345678901234567890123456 leaked"); !strings.HasPrefix(got, "[REDACTED:") {
-		t.Fatalf("scrubVerifyLine did not redact secret: %q", got)
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	if got := scrubVerifyLine("token " + fakeToken + " leaked"); !strings.HasPrefix(got, "[REDACTED:") || strings.Contains(got, fakeToken) {
+		t.Fatal("scrubVerifyLine did not redact synthetic GitHub token fixture")
 	}
 	if got := scrubVerifyLine("   "); got != "" {
 		t.Fatalf("scrubVerifyLine blank = %q, want empty", got)
