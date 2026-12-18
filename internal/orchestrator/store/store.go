@@ -31,19 +31,20 @@ import (
 type State string
 
 const (
-	Found     State = "found"     // a qualifying ticket, not started
-	Triaged   State = "triaged"   // judged workable, with a kind of work and a risk
-	Planned   State = "planned"   // a plan for the change exists
-	Approval  State = "approval"  // waiting for the owner to approve the plan
-	Queued    State = "queued"    // handed to the worker
-	Verified  State = "verified"  // the worker's change is ready to publish
-	Published State = "published" // the pull request is open
-	Fixing    State = "fixing"    // a fix round is with the worker
-	Waiting   State = "waiting"   // handed to a person; nothing runs until they act
-	Declined  State = "declined"  // judged not workable, with a note on the ticket
-	Merged    State = "merged"    // the pull request merged
-	Closed    State = "closed"    // the pull request or the ticket closed without a merge
-	Dropped   State = "dropped"   // disconnected by the owner; nothing runs unless re-adopted
+	Found       State = "found"       // a qualifying ticket, not started
+	Triaged     State = "triaged"     // judged workable, with a kind of work and a risk
+	Reproducing State = "reproducing" // pre-planning UI bug reproduction is with the worker
+	Planned     State = "planned"     // a plan for the change exists
+	Approval    State = "approval"    // waiting for the owner to approve the plan
+	Queued      State = "queued"      // handed to the worker
+	Verified    State = "verified"    // the worker's change is ready to publish
+	Published   State = "published"   // the pull request is open
+	Fixing      State = "fixing"      // a fix round is with the worker
+	Waiting     State = "waiting"     // handed to a person; nothing runs until they act
+	Declined    State = "declined"    // judged not workable, with a note on the ticket
+	Merged      State = "merged"      // the pull request merged
+	Closed      State = "closed"      // the pull request or the ticket closed without a merge
+	Dropped     State = "dropped"     // disconnected by the owner; nothing runs unless re-adopted
 )
 
 // Final reports whether no further work happens in s.
@@ -70,6 +71,7 @@ type Record struct {
 	// and Discussion come from triage, planning and the ticket discussion loop.
 	Kind             string            `json:"kind,omitempty"`
 	Risk             string            `json:"risk,omitempty"`
+	Repro            *ReproState       `json:"repro,omitempty"`
 	Plan             string            `json:"plan,omitempty"`
 	PlanBaseSHA      string            `json:"plan_base_sha,omitempty"`
 	PlanTargets      []task.PlanTarget `json:"plan_targets,omitempty"`
@@ -372,6 +374,7 @@ type Run struct {
 	// its agent, checks, UI verification and CodeRabbit reviews ran.
 	AgentSeconds  float64 `json:"agent_seconds,omitempty"`
 	CheckSeconds  float64 `json:"check_seconds,omitempty"`
+	ReproSeconds  float64 `json:"repro_seconds,omitempty"`
 	VerifySeconds float64 `json:"verify_seconds,omitempty"`
 	ReviewSeconds float64 `json:"review_seconds,omitempty"`
 }
@@ -400,6 +403,7 @@ type Total struct {
 	ReviewStats   task.ReviewStats `json:"review_stats,omitzero"`
 	AgentSeconds  float64          `json:"agent_seconds"`
 	CheckSeconds  float64          `json:"check_seconds"`
+	ReproSeconds  float64          `json:"repro_seconds,omitempty"`
 	VerifySeconds float64          `json:"verify_seconds,omitempty"`
 	ReviewSeconds float64          `json:"review_seconds"`
 }
@@ -415,6 +419,7 @@ func (t *Total) Add(run Run) {
 	t.ReviewStats.Add(run.ReviewStats)
 	t.AgentSeconds += run.AgentSeconds
 	t.CheckSeconds += run.CheckSeconds
+	t.ReproSeconds += run.ReproSeconds
 	t.VerifySeconds += run.VerifySeconds
 	t.ReviewSeconds += run.ReviewSeconds
 }
@@ -428,6 +433,7 @@ func (t *Total) addDelta(d Total) {
 	t.ReviewStats.Add(d.ReviewStats)
 	t.AgentSeconds += d.AgentSeconds
 	t.CheckSeconds += d.CheckSeconds
+	t.ReproSeconds += d.ReproSeconds
 	t.VerifySeconds += d.VerifySeconds
 	t.ReviewSeconds += d.ReviewSeconds
 }
@@ -442,6 +448,7 @@ func (t *Total) sub(run Run) {
 	t.ReviewStats = subReviewStats(t.ReviewStats, run.ReviewStats)
 	t.AgentSeconds = max(t.AgentSeconds-run.AgentSeconds, 0)
 	t.CheckSeconds = max(t.CheckSeconds-run.CheckSeconds, 0)
+	t.ReproSeconds = max(t.ReproSeconds-run.ReproSeconds, 0)
 	t.VerifySeconds = max(t.VerifySeconds-run.VerifySeconds, 0)
 	t.ReviewSeconds = max(t.ReviewSeconds-run.ReviewSeconds, 0)
 }
@@ -496,6 +503,7 @@ func (r *Record) UpsertRun(run Run) {
 	rs, deltaRS := mergeReviewStats(prev.ReviewStats, run.ReviewStats)
 	agentSec := max(prev.AgentSeconds, run.AgentSeconds)
 	checkSec := max(prev.CheckSeconds, run.CheckSeconds)
+	reproSec := max(prev.ReproSeconds, run.ReproSeconds)
 	verifySec := max(prev.VerifySeconds, run.VerifySeconds)
 	reviewSec := max(prev.ReviewSeconds, run.ReviewSeconds)
 
@@ -506,6 +514,7 @@ func (r *Record) UpsertRun(run Run) {
 	merged.ReviewFixed = prev.ReviewFixed || run.ReviewFixed
 	merged.AgentSeconds = agentSec
 	merged.CheckSeconds = checkSec
+	merged.ReproSeconds = reproSec
 	merged.VerifySeconds = verifySec
 	merged.ReviewSeconds = reviewSec
 	merged.InProgress = run.InProgress
@@ -557,6 +566,7 @@ func (r *Record) UpsertRun(run Run) {
 		ReviewStats:   deltaRS,
 		AgentSeconds:  agentSec - prev.AgentSeconds,
 		CheckSeconds:  checkSec - prev.CheckSeconds,
+		ReproSeconds:  reproSec - prev.ReproSeconds,
 		VerifySeconds: verifySec - prev.VerifySeconds,
 		ReviewSeconds: reviewSec - prev.ReviewSeconds,
 	}
@@ -677,6 +687,7 @@ func clampRun(run Run) Run {
 	run.ReviewStats = clampReviewStats(run.ReviewStats)
 	run.AgentSeconds = clampSeconds(run.AgentSeconds)
 	run.CheckSeconds = clampSeconds(run.CheckSeconds)
+	run.ReproSeconds = clampSeconds(run.ReproSeconds)
 	run.VerifySeconds = clampSeconds(run.VerifySeconds)
 	run.ReviewSeconds = clampSeconds(run.ReviewSeconds)
 	return run

@@ -126,3 +126,230 @@ func TestAgyPlannerVerificationPlanRequiredWhenEnabled(t *testing.T) {
 		t.Fatal("parseVerificationPlan accepted invalid verification_plan")
 	}
 }
+
+func TestAgyPlannerTriageReproAndBugReproPlanContext(t *testing.T) {
+	remote, _ := makeRemoteRepo(t)
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reproDir := t.TempDir()
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3, 4}
+	jpg := []byte{0xff, 0xd8, 0xff, 0xe0, 1, 2}
+	if err := os.WriteFile(filepath.Join(reproDir, "bug.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "bug.jpg"), jpg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reproDir, "bad.txt"), []byte("not image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawPrompt, sawSchema string
+	newPlanner := func(reply string, reproEnabled bool) *Agy {
+		return &Agy{
+			Layout: ly,
+			Repos: func(name string) (repoconfig.Config, error) {
+				return repoconfig.Config{
+					Name:       name,
+					CloneURL:   "file://" + remote,
+					BaseBranch: "main",
+					UIVerify: &repoconfig.UIVerifyConfig{
+						Provider:      uiverify.ProviderMaestro,
+						Platform:      uiverify.PlatformIOS,
+						AppID:         "com.example.app",
+						ReproduceBugs: reproEnabled,
+					},
+				}, nil
+			},
+			Run: func(_ context.Context, _, prompt, _, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+				sawPrompt = prompt
+				b, _ := os.ReadFile(schemaPath)
+				sawSchema = string(b)
+				return agy.Run{
+					Envelope: agy.Envelope{
+						Status:           "SUCCESS",
+						StructuredOutput: json.RawMessage(reply),
+					},
+				}, nil
+			},
+		}
+	}
+
+	triageReply := `{"workable":true,"kind":"bugfix","risk":"medium","reason":"UI bug","needs_ui_repro":true,"repro_hypothesis":{"suspected_path":"Login","steps":["Open login","Tap Sign In"],"expected":"Error shown","observed":"Freezes"}}`
+	in := Input{ID: "APP-2", Key: "APP-2", Title: "Login freezes", Repo: "app"}
+	tr, _, err := newPlanner(triageReply, true).TriageStage(context.Background(), in)
+	if err != nil || !tr.NeedsUIRepro || tr.ReproHypothesis == nil || tr.ReproHypothesis.SuspectedPath != "Login" {
+		t.Fatalf("TriageStage(repro on) = %+v, %v", tr, err)
+	}
+	if !strings.Contains(sawSchema, `"needs_ui_repro"`) || !strings.Contains(sawPrompt, "Pre-planning UI bug reproduction is enabled") {
+		t.Fatalf("expected repro schema & instructions:\nschema=%s\nprompt=%s", sawSchema, sawPrompt)
+	}
+
+	// Disabled reproduce_bugs ignores needs_ui_repro cleanly.
+	trOff, _, err := newPlanner(triageReply, false).TriageStage(context.Background(), in)
+	if err != nil || trOff.NeedsUIRepro || trOff.ReproHypothesis != nil {
+		t.Fatalf("TriageStage(repro off) = %+v, %v", trOff, err)
+	}
+
+	// TargetPlanStage stages 0400 repro screenshots and fences BUG-REPRO in prompt.
+	planReply := `{"plan":"Fix blank password guard.","questions":[],"verification_plan":{"summary":"Verify login.","scenarios":[{"id":"V1","title":"Blank password","kind":"bug_repro","steps":["Tap Sign In"],"expected":["Inline error"]}]}}`
+	planIn := Input{
+		ID:               "APP-2",
+		Key:              "APP-2",
+		Title:            "Login freezes",
+		Repo:             "app",
+		Kind:             "bugfix",
+		Risk:             "medium",
+		ReproBaseSHA:     "0123456789abcdef",
+		ReproSummary:     "Reproduced freeze on main.",
+		ReproObserved:    "Spinner stayed stuck.",
+		ReproFlow:        "appId: com.example.app\n---\n- launchApp\n",
+		ReproDir:         reproDir,
+		ReproScreenshots: []string{"bug.png", "bug.jpg", "../escape.png", "bad.txt", "missing.png"},
+	}
+	res, _, err := newPlanner(planReply, true).TargetPlanStage(context.Background(), planIn)
+	if err != nil || res.Plan == "" {
+		t.Fatalf("TargetPlanStage with BUG-REPRO = %+v, %v", res, err)
+	}
+	for _, want := range []string{"BUG-REPRO-", "Reproduced freeze on main.", "Spinner stayed stuck.", "appId: com.example.app", "repro-01-bug.png", "repro-02-bug.jpg"} {
+		if !strings.Contains(sawPrompt, want) {
+			t.Errorf("plan prompt missing %q:\n%s", want, sawPrompt)
+		}
+	}
+
+	// Secret scrubbing in formatBugReproForPlan (including metadata & outbound fencedMessage).
+	synthToken := strings.Join([]string{"ghp", strings.Repeat("1234567890", 3) + "123456"}, "_")
+	scrubbed := formatBugReproForPlan(Input{
+		ReproBaseSHA:  synthToken,
+		ReproSummary:  "token " + synthToken,
+		ReproObserved: "token " + synthToken,
+		ReproFlow:     "token " + synthToken,
+	})
+	if strings.Contains(scrubbed, synthToken[:10]) || !strings.Contains(scrubbed, "withheld") || strings.Contains(scrubbed, "Reproduced on base commit") {
+		t.Fatalf("formatBugReproForPlan leaked secret or non-hex SHA:\n%s", scrubbed)
+	}
+	msg := fencedMessage(Input{
+		Key:           "APP-2",
+		Title:         "Login freezes",
+		ReproBaseSHA:  "0123456789abcdef",
+		ReproSummary:  "Safe reproduction summary.",
+		ReproObserved: "Observed with " + synthToken,
+	}, "plan", "fixedid")
+	if strings.Contains(msg, synthToken[:10]) || !strings.Contains(msg, "Safe reproduction summary.") || !strings.Contains(msg, "withheld") {
+		t.Fatalf("fencedMessage leaked credential or dropped safe summary:\n%s", msg)
+	}
+	// Credential-shaped screenshot basename falls back to an opaque staged filename.
+	credShotDir := t.TempDir()
+	credShotName := synthToken + ".png"
+	if err := os.WriteFile(filepath.Join(credShotDir, credShotName), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credStageDir, credStaged := stagePlanReproScreenshots(credShotDir, []string{credShotName})
+	if credStageDir != "" {
+		defer os.RemoveAll(credStageDir)
+	}
+	if len(credStaged) != 1 || strings.Contains(credStaged[0], synthToken[:10]) || filepath.Base(credStaged[0]) != "repro-01.png" {
+		t.Fatalf("credential-shaped screenshot staging = %v, want opaque repro-01.png", credStaged)
+	}
+	// Symlinked repro directory and symlinked out/ directory must be rejected.
+	outsideDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideDir, "escape.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symTaskRoot := t.TempDir()
+	symOutDir := filepath.Join(symTaskRoot, "out")
+	if err := os.MkdirAll(symOutDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symRepro := filepath.Join(symOutDir, "repro")
+	if err := os.Symlink(outsideDir, symRepro); err != nil {
+		t.Fatal(err)
+	}
+	if dir, shots := stagePlanReproScreenshots(symRepro, []string{"escape.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("expected symlinked repro dir to be rejected, got %q %v", dir, shots)
+	}
+	realOutTarget := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(realOutTarget, "repro"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realOutTarget, "repro", "escape.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symOutTaskRoot := t.TempDir()
+	if err := os.Symlink(realOutTarget, filepath.Join(symOutTaskRoot, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if dir, shots := stagePlanReproScreenshots(filepath.Join(symOutTaskRoot, "out", "repro"), []string{"escape.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("expected symlinked out dir to be rejected, got %q %v", dir, shots)
+	}
+	// Normal real <task>/out/repro tree stages screenshots cleanly.
+	normalRepro := filepath.Join(t.TempDir(), "out", "repro")
+	if err := os.MkdirAll(normalRepro, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(normalRepro, "ok.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	normStageDir, normStaged := stagePlanReproScreenshots(normalRepro, []string{"ok.png"})
+	if normStageDir != "" {
+		defer os.RemoveAll(normStageDir)
+	}
+	if len(normStaged) != 1 || filepath.Base(normStaged[0]) != "repro-01-ok.png" {
+		t.Fatalf("normal out/repro staging = %v, want repro-01-ok.png", normStaged)
+	}
+	if dir, shots := stagePlanReproScreenshots(t.TempDir(), []string{"missing.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("expected empty stage on missing files, got %q %v", dir, shots)
+	}
+	if dir, shots := stagePlanReproScreenshots(filepath.Join(t.TempDir(), "no-such-dir"), []string{"a.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("expected empty stage on missing root, got %q %v", dir, shots)
+	}
+	badMagicDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badMagicDir, "fake.png"), []byte("not-a-png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dir, shots := stagePlanReproScreenshots(badMagicDir, []string{"fake.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("expected empty stage on bad magic, got %q %v", dir, shots)
+	}
+	capDir := t.TempDir()
+	capPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	var many []string
+	for i := range uiverify.MaxReproScreenshots + 2 {
+		name := "shot-" + string(rune('a'+i)) + ".png"
+		if err := os.WriteFile(filepath.Join(capDir, name), capPNG, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		many = append(many, name)
+	}
+	stageCapDir, stagedCap := stagePlanReproScreenshots(capDir, many)
+	if stageCapDir != "" {
+		defer os.RemoveAll(stageCapDir)
+	}
+	if len(stagedCap) != uiverify.MaxReproScreenshots {
+		t.Fatalf("stagedCap = %d, want %d", len(stagedCap), uiverify.MaxReproScreenshots)
+	}
+	if hasImageMagic([]byte("abc"), ".gif") {
+		t.Fatal("hasImageMagic accepted .gif")
+	}
+	if isHexSHA("abc") || isHexSHA("0123456z") || !isHexSHA("0123456789ABCDEF") {
+		t.Fatal("unexpected isHexSHA results")
+	}
+	if dir, shots := stagePlanReproScreenshots("", []string{"a.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("empty reproDir = %q %v", dir, shots)
+	}
+	if dir, shots := stagePlanReproScreenshots("/", []string{"a.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("root reproDir = %q %v", dir, shots)
+	}
+	if dir, shots := stagePlanReproScreenshots(filepath.Join(t.TempDir(), "missing", "out", "repro"), []string{"a.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("missing out/repro = %q %v", dir, shots)
+	}
+	symFileDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(outsideDir, "escape.png"), filepath.Join(symFileDir, "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	if dir, shots := stagePlanReproScreenshots(symFileDir, []string{"link.png"}); dir != "" || len(shots) != 0 {
+		t.Fatalf("symlinked screenshot file = %q %v", dir, shots)
+	}
+}

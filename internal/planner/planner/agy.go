@@ -267,11 +267,12 @@ func (a *Agy) Triage(ctx context.Context, in Input) (Triage, error) {
 
 // TriageStage runs Triage and returns stage telemetry for the turn.
 func (a *Agy) TriageStage(ctx context.Context, in Input) (Triage, *StageRun, error) {
-	raw, sr, err := a.exec(ctx, in, "triage", func(repoconfig.Config) string { return triageJSONSchema }, agyTriagePrompt, nil)
-	if err != nil {
-		return Triage{}, sr, err
-	}
-	tr, err := parseTriage(raw)
+	var tr Triage
+	_, sr, err := a.exec(ctx, in, "triage", triageSchemaForConfig, agyTriagePrompt, func(_ context.Context, cfg repoconfig.Config, _ gitx.Repo, _, raw string) error {
+		var perr error
+		tr, perr = parseTriageForConfig(raw, cfg.UIVerify.ReproEnabled())
+		return perr
+	})
 	if err != nil {
 		return Triage{}, sr, err
 	}
@@ -511,25 +512,42 @@ func (a *Agy) cloneRepo(ctx context.Context, cfg repoconfig.Config, repo gitx.Re
 }
 
 func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
-	if in.Context == nil || !in.Context.HasStagedAttachments() || a.StageContext == nil {
-		in.ContextDir = ""
-		return func() {}, agy.ReadOnlySettings(), nil
+	var cleanups []func()
+	var roDirs []string
+	in.ContextDir = ""
+	in.stagedReproShots = nil
+	if in.Context != nil && in.Context.HasStagedAttachments() && a.StageContext != nil {
+		ctxDir, err := a.StageContext(in.ID, *in.Context)
+		if err != nil {
+			return nil, "", fmt.Errorf("stage context: %w", err)
+		}
+		if ctxDir != "" {
+			in.ContextDir = ctxDir
+			roDirs = append(roDirs, ctxDir)
+			cleanups = append(cleanups, func() { _ = os.RemoveAll(ctxDir) })
+		}
 	}
-	ctxDir, err := a.StageContext(in.ID, *in.Context)
+	if in.ReproDir != "" && len(in.ReproScreenshots) > 0 {
+		if reproStageDir, shots := stagePlanReproScreenshots(in.ReproDir, in.ReproScreenshots); reproStageDir != "" {
+			in.stagedReproShots = shots
+			roDirs = append(roDirs, reproStageDir)
+			cleanups = append(cleanups, func() { _ = os.RemoveAll(reproStageDir) })
+		}
+	}
+	cleanup := func() {
+		for _, fn := range cleanups {
+			fn()
+		}
+	}
+	if len(roDirs) == 0 {
+		return cleanup, agy.ReadOnlySettings(), nil
+	}
+	settings, err := agy.ReadOnlySettingsWithDirs(a.Layout.State, a.Layout.Work, roDirs...)
 	if err != nil {
-		return nil, "", fmt.Errorf("stage context: %w", err)
-	}
-	if ctxDir == "" {
-		in.ContextDir = ""
-		return func() {}, agy.ReadOnlySettings(), nil
-	}
-	settings, err := agy.ReadOnlySettingsWithDirs(a.Layout.State, a.Layout.Work, ctxDir)
-	if err != nil {
-		_ = os.RemoveAll(ctxDir)
+		cleanup()
 		return nil, "", err
 	}
-	in.ContextDir = ctxDir
-	return func() { _ = os.RemoveAll(ctxDir) }, settings, nil
+	return cleanup, settings, nil
 }
 
 func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agy.Run, error) {
@@ -671,7 +689,11 @@ func agyTriagePrompt(in Input, cfg repoconfig.Config, instructions []string) (st
 	if len(instructions) > 0 {
 		inspect = fmt.Sprintf("Read the repository's instruction files (%s) and inspect the relevant source files to judge the ticket against the actual codebase.", strings.Join(instructions, ", "))
 	}
-	return fmt.Sprintf(strings.TrimSpace(agyTriageTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, triageInstruction(cfg.Name), strings.TrimSpace(fencedMessage(in, "triage", ""))), nil
+	instruction := triageInstruction(cfg.Name)
+	if sec := reproTriageInstructionSection(cfg); sec != "" {
+		instruction += "\n\n" + sec
+	}
+	return fmt.Sprintf(strings.TrimSpace(agyTriageTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, instruction, strings.TrimSpace(fencedMessage(in, "triage", ""))), nil
 }
 
 func formatInspectPrompt(hasPrior bool, instructions []string, fresh, freshWithInst string) string {

@@ -311,6 +311,9 @@ func scrubModel(m task.Model) task.Model {
 }
 
 func workerStage(rec store.Record) string {
+	if rec.State == store.Reproducing || rec.Task.Kind == task.KindRepro {
+		return store.StageRepro
+	}
 	if rec.State == store.Fixing || rec.Task.Kind == task.KindResolve {
 		return store.StageFix
 	}
@@ -384,6 +387,11 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	u.Output += vu.Output
 	u.Thinking += vu.Thinking
 	u.CacheRead += vu.CacheRead
+	rpu := res.ReproUsage.Clamp()
+	u.Input += rpu.Input
+	u.Output += rpu.Output
+	u.Thinking += rpu.Thinking
+	u.CacheRead += rpu.CacheRead
 	u = clampBudgetUsage(u, spend)
 	reviews := min(max(res.ReviewsUsed, 0), maxCLIReviewsPerRun)
 	var rawRS task.ReviewStats
@@ -410,6 +418,7 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	if sec := seconds(res.VerifySeconds); sec > run.VerifySeconds {
 		run.VerifySeconds = sec
 	}
+	run.ReproSeconds = seconds(res.ReproSeconds)
 	run.AgentSeconds, run.CheckSeconds, run.VerifySeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.VerifySeconds), seconds(run.ReviewSeconds)
 	if m := res.Model; m != nil {
 		run.Model = scrubModel(*m)

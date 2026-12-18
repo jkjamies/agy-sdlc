@@ -177,6 +177,7 @@ func sameRepos(a, b tickets.Ticket) bool {
 
 func clearRepoScopedPlan(rec *store.Record) {
 	rec.Account = ""
+	rec.Repro = nil
 	rec.Discussion = nil
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
@@ -261,7 +262,7 @@ func plannerInput(rec store.Record) planner.Input {
 }
 
 func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Input {
-	return planner.Input{
+	in := planner.Input{
 		ID:                    rec.ID,
 		Source:                rec.Ticket.Source,
 		SourceName:            rec.Source,
@@ -282,6 +283,14 @@ func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Inp
 		Discussion:            slices.Clone(rec.Discussion),
 		Context:               cloneBundle(cb),
 	}
+	if rec.Repro != nil && rec.Repro.Status == "reproduced" {
+		in.ReproSummary = rec.Repro.Summary
+		in.ReproObserved = rec.Repro.Observed
+		in.ReproFlow = rec.Repro.FlowYAML
+		in.ReproBaseSHA = rec.Repro.BaseSHA
+		in.ReproScreenshots = slices.Clone(rec.Repro.Screenshots)
+	}
+	return in
 }
 
 func canRoute(t Triager) bool {
@@ -439,15 +448,20 @@ func (o *Orchestrator) routeCandidates(tk tickets.Ticket) ([]repoconfig.Config, 
 }
 
 func (o *Orchestrator) buildSyncStageInput(ctx context.Context, rec *store.Record, actor any, scope planner.HydrateScope, now time.Time) planner.Input {
+	var in planner.Input
 	if handlesHydration(actor) {
-		in := plannerInput(*rec)
+		in = plannerInput(*rec)
 		if !IsSchedule(*rec) && hasTicket(*rec) {
 			in.HydrateScope = scope
 		}
-		return in
+	} else {
+		cb := o.hydrateRecord(ctx, rec, scope, now)
+		in = plannerInputWithContext(*rec, cb)
 	}
-	cb := o.hydrateRecord(ctx, rec, scope, now)
-	return plannerInputWithContext(*rec, cb)
+	if scope == planner.HydrateScopePlan && len(in.ReproScreenshots) > 0 {
+		in.ReproDir = o.reproDirFor(rec.ID)
+	}
+	return in
 }
 
 func (o *Orchestrator) handleSyncModelErr(rec *store.Record, stage, stepName string, sr *StageRun, err error, now time.Time) error {
@@ -643,10 +657,11 @@ func (o *Orchestrator) stepTriagedAsync(ctx context.Context, rec *store.Record, 
 		return nil
 	}
 	o.Pool.submitPlan(ctx, planJobReq{
-		rec:     *rec,
-		pl:      o.Planner,
-		hydrate: o.Hydrate,
-		loadCtx: o.LoadContext,
+		rec:      *rec,
+		pl:       o.Planner,
+		hydrate:  o.Hydrate,
+		loadCtx:  o.LoadContext,
+		reproDir: o.reproDirFor(rec.ID),
 	})
 	return nil
 }
@@ -699,12 +714,22 @@ func (o *Orchestrator) applyMultiRepo(rec *store.Record, tk tickets.Ticket, now 
 func (o *Orchestrator) applyTriageOutcome(rec *store.Record, tr Triage, now time.Time) {
 	rec.Failures = 0
 	if !tr.Workable {
+		rec.Repro = nil
 		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 		queueNote(rec, "The agent won't take this ticket.", tr.Reason)
 		rec.Move(store.Declined, "triage: "+tr.Reason, now)
 		return
 	}
 	rec.Kind, rec.Risk = tr.Kind, tr.Risk
+	if tr.NeedsUIRepro && tr.Kind == "bugfix" {
+		if rec.Repro == nil {
+			rec.Repro = &store.ReproState{}
+		}
+		rec.Repro.Needed = true
+		rec.Repro.Hypothesis = tr.ReproHypothesis.Clone()
+	} else {
+		rec.Repro = nil
+	}
 	rec.Move(store.Triaged, "triage: "+tr.Reason, now)
 }
 

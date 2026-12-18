@@ -174,17 +174,25 @@ func retryCmd(args []string) (int, error) {
 	id := fs.String("id", "", "the record to retry, reset or continue")
 	cont := fs.Bool("continue", false, "continue from the last run's saved patch and plan")
 	reset := fs.Bool("reset", false, "wipe triage, plan, discussion and task back to Found to start over")
+	retryRepro := fs.Bool("repro", false, "retry pre-planning bug reproduction on base_branch")
+	skipRepro := fs.Bool("skip-repro", false, "skip bug reproduction and advance to planning")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if *id == "" {
 		return 1, errors.New("--id is required")
 	}
-	if *cont && *reset {
-		return 1, errors.New("give one of --continue or --reset")
+	modes := 0
+	for _, set := range []bool{*cont, *reset, *retryRepro, *skipRepro} {
+		if set {
+			modes++
+		}
+	}
+	if modes > 1 {
+		return 1, errors.New("give one of --continue or --reset (or --repro / --skip-repro)")
 	}
 	if fs.NArg() > 0 {
-		return 1, errors.New("usage: agy-orchestrator retry --id ID [--continue | --reset]")
+		return 1, errors.New("usage: agy-orchestrator retry --id ID [--continue | --reset | --repro | --skip-repro]")
 	}
 	dirs, err := e.dirs()
 	if err != nil {
@@ -192,12 +200,17 @@ func retryCmd(args []string) (int, error) {
 	}
 	release, err := lock.Acquire(filepath.Join(dirs.Own, layout.LocksDir), "orchestrator")
 	if errors.Is(err, lock.ErrBusy) {
-		// The orchestrator is running: it takes the retry, reset or continuation up between passes.
+		// The orchestrator is running: it takes the retry, reset, continuation, or repro action up between passes.
 		kind := page.ActionRetry
-		if *cont {
+		switch {
+		case *cont:
 			kind = page.ActionContinue
-		} else if *reset {
+		case *reset:
 			kind = page.ActionReset
+		case *retryRepro:
+			kind = page.ActionRetryRepro
+		case *skipRepro:
+			kind = page.ActionSkipRepro
 		}
 		return printAnswer(e.ask(context.Background(), request{Kind: kind, ID: *id}))
 	}
@@ -207,6 +220,7 @@ func retryCmd(args []string) (int, error) {
 	defer release()
 	o := &orchestrator.Orchestrator{
 		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Queue:    queue.Dir{Root: filepath.Join(dirs.Own, "queue")},
 		Results:  dirs.Result,
 		HasPatch: dirs.HasPatch,
 		ClearState: func(rec store.Record) error {
@@ -226,6 +240,20 @@ func retryCmd(args []string) (int, error) {
 			return 1, err
 		}
 		fmt.Printf("%s starts over on the next pass\n", printable(*id))
+		return 0, nil
+	}
+	if *retryRepro {
+		if err := o.RetryRepro(*id); err != nil {
+			return 1, err
+		}
+		fmt.Printf("%s retries bug reproduction on the next pass\n", printable(*id))
+		return 0, nil
+	}
+	if *skipRepro {
+		if err := o.SkipRepro(*id); err != nil {
+			return 1, err
+		}
+		fmt.Printf("%s skips bug reproduction and plans on the next pass\n", printable(*id))
 		return 0, nil
 	}
 	if err := o.Retry(*id); err != nil {

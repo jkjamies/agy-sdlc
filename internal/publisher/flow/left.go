@@ -56,6 +56,11 @@ type Left struct {
 	UIVerification *uiverify.Result
 	// VerifySeconds is the total wall-clock seconds spent in UI verification.
 	VerifySeconds float64
+	// Repro holds the validated pre-planning bug reproduction result when a
+	// KindRepro task ran.
+	Repro *uiverify.ReproResult
+	// ReproSeconds is the total wall-clock seconds spent in bug reproduction.
+	ReproSeconds float64
 }
 
 // LeftCheck is one check run during a round.
@@ -102,6 +107,50 @@ func (d Dirs) VerifyDir(id string) string {
 		return ""
 	}
 	return filepath.Join(d.out(id), "verify")
+}
+
+// ReproDir returns the local directory holding pre-planning bug reproduction
+// artifacts for task id, or empty when id is invalid or any existing component
+// under worker outputs is not a real directory.
+func (d Dirs) ReproDir(id string) string {
+	if !task.ValidID(id) || !d.isSafeOutSubdir(id, "repro") {
+		return ""
+	}
+	return filepath.Join(d.out(id), "repro")
+}
+
+func (d Dirs) isSafeOutSubdir(id, sub string) bool {
+	if d.Outputs.State == "" {
+		return true
+	}
+	stateRoot, err := os.OpenRoot(d.Outputs.State)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer stateRoot.Close()
+	cur := stateRoot
+	var opened []*os.Root
+	defer func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = opened[i].Close()
+		}
+	}()
+	for _, seg := range []string{strings.ToLower(id), "out", sub} {
+		info, err := cur.Lstat(seg)
+		if err != nil {
+			return errors.Is(err, os.ErrNotExist)
+		}
+		if !info.IsDir() {
+			return false
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return false
+		}
+		opened = append(opened, next)
+		cur = next
+	}
+	return true
 }
 
 // Left reads what task id's last run left in the worker's outputs. Only a
@@ -295,7 +344,8 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
 		ReviewSkippedReason: leftText(res.ReviewSkippedReason, maxLeftModeRunes),
 		Summary:             leftText(res.AgentSummary, maxLeftText), Usage: res.Usage(),
-		UIVerification: leftUIVerification(res.UIVerification), VerifySeconds: res.VerifySeconds}
+		UIVerification: leftUIVerification(res.UIVerification), VerifySeconds: res.VerifySeconds,
+		Repro: res.Repro.Clone(), ReproSeconds: res.ReproSeconds}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
 		for i, rd := range res.Rounds {

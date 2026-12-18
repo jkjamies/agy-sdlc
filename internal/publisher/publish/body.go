@@ -178,6 +178,13 @@ func writeUIVerificationSection(b *strings.Builder, ui *uiverify.Result) {
 	b.WriteString("#### Automated agent UI verification\n\n")
 	fmt.Fprintf(b, "Automated agent UI check (%s on %s) — status: **%s** (not a human approval or sign-off).\n\n",
 		cell(defuse(scrub(ui.Provider))), cell(defuse(scrub(ui.Platform))), cell(defuse(scrub(ui.Status))))
+	if replayStatus := strings.TrimSpace(ui.ReproReplayStatus); replayStatus != "" {
+		replayLine := fmt.Sprintf("**Bug reproduction replay (Red → Green):** `%s`", cell(defuse(scrub(replayStatus))))
+		if rs := strings.TrimSpace(ui.ReproReplaySummary); rs != "" {
+			replayLine += " — " + defuse(oneLine(scrub(rs)))
+		}
+		b.WriteString(replayLine + "\n\n")
+	}
 	if sum := strings.TrimSpace(ui.Summary); sum != "" {
 		b.WriteString(codeBlock(clipQuote(scrub(sum))))
 		b.WriteString("\n")

@@ -79,10 +79,12 @@ const (
 
 // Triage is the triage step's judgement.
 type Triage struct {
-	Workable bool
-	Kind     string // bugfix, feature, docs, test, deps, refactor, other
-	Risk     string // low, medium, high
-	Reason   string
+	Workable        bool
+	Kind            string // bugfix, feature, docs, test, deps, refactor, other
+	Risk            string // low, medium, high
+	Reason          string
+	NeedsUIRepro    bool
+	ReproHypothesis *uiverify.ReproHypothesis
 }
 
 // PlanResult is the structured output of a planning turn, pairing the prose
@@ -127,6 +129,13 @@ type Input struct {
 	Context               *ctxbundle.Bundle
 	ContextDir            string
 	HydrateScope          HydrateScope
+	ReproSummary          string
+	ReproObserved         string
+	ReproFlow             string
+	ReproBaseSHA          string
+	ReproDir              string
+	ReproScreenshots      []string
+	stagedReproShots      []string
 	repoFiles             []string
 	repoFilesMaxBytes     int
 }
@@ -303,11 +312,17 @@ func triageInstruction(repo string) string {
 }
 
 func parseTriage(answer string) (Triage, error) {
+	return parseTriageForConfig(answer, false)
+}
+
+func parseTriageForConfig(answer string, reproEnabled bool) (Triage, error) {
 	var out struct {
-		Workable *bool  `json:"workable"`
-		Kind     string `json:"kind"`
-		Risk     string `json:"risk"`
-		Reason   string `json:"reason"`
+		Workable        *bool                     `json:"workable"`
+		Kind            string                    `json:"kind"`
+		Risk            string                    `json:"risk"`
+		Reason          string                    `json:"reason"`
+		NeedsUIRepro    bool                      `json:"needs_ui_repro"`
+		ReproHypothesis *uiverify.ReproHypothesis `json:"repro_hypothesis"`
 	}
 	if err := json.Unmarshal([]byte(answer), &out); err != nil {
 		return Triage{}, fmt.Errorf("triage answered with something other than its JSON: %w", err)
@@ -322,7 +337,23 @@ func parseTriage(answer string) (Triage, error) {
 	case strings.TrimSpace(out.Reason) == "":
 		return Triage{}, errors.New("triage gave no reason")
 	}
-	return Triage{Workable: *out.Workable, Kind: out.Kind, Risk: out.Risk, Reason: clip(strings.TrimSpace(out.Reason), maxReason)}, nil
+	tr := Triage{
+		Workable: *out.Workable,
+		Kind:     out.Kind,
+		Risk:     out.Risk,
+		Reason:   clip(strings.TrimSpace(out.Reason), maxReason),
+	}
+	if reproEnabled && tr.Workable && tr.Kind == "bugfix" && out.NeedsUIRepro {
+		tr.NeedsUIRepro = true
+		if out.ReproHypothesis != nil {
+			hyp := out.ReproHypothesis.Clone()
+			hyp.Normalize()
+			if hyp.Validate() == nil {
+				tr.ReproHypothesis = hyp
+			}
+		}
+	}
+	return tr, nil
 }
 
 // Plan writes a plan for a triaged ticket. Its kind and risk are checked
