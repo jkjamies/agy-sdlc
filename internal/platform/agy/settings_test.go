@@ -929,3 +929,34 @@ func TestHydratorSettingsWithScope(t *testing.T) {
 		t.Fatalf("denyStateSiblings called %d times for non-descendant paths, want 0", called)
 	}
 }
+
+func TestVerifySettings(t *testing.T) {
+	raw, err := VerifySettings([]string{"maestro/take_screenshot", "maestro/inspect_screen", "maestro/take_screenshot"})
+	if err != nil {
+		t.Fatalf("VerifySettings = %v", err)
+	}
+	var got inlineSettings
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolPermission != "request-review" {
+		t.Fatalf("toolPermission = %q, want request-review", got.ToolPermission)
+	}
+	wantAllow := []string{"mcp(maestro/inspect_screen)", "mcp(maestro/take_screenshot)"}
+	if !slices.Equal(got.Permissions.Allow, wantAllow) {
+		t.Fatalf("allow = %q, want %q", got.Permissions.Allow, wantAllow)
+	}
+	wantDeny := []string{"write_file(*)", "command(*)", "read_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"}
+	if !slices.Equal(got.Permissions.Deny, wantDeny) {
+		t.Fatalf("deny = %q, want %q", got.Permissions.Deny, wantDeny)
+	}
+	if slices.Contains(got.Permissions.Deny, "mcp(*)") {
+		t.Fatalf("VerifySettings must not deny mcp(*): %q", got.Permissions.Deny)
+	}
+
+	for _, bad := range [][]string{nil, {}, {"maestro/*"}, {"maestro"}, {"../bad/tool"}} {
+		if _, err := VerifySettings(bad); err == nil {
+			t.Errorf("VerifySettings(%q) succeeded, want error", bad)
+		}
+	}
+}

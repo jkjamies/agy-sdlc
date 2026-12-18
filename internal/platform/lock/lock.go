@@ -5,6 +5,8 @@ package lock
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -91,4 +93,27 @@ func AcquireSlot(dir, prefix string, maxSlots int) (slot int, release func(), er
 		}
 	}
 	return 0, nil, fmt.Errorf("%s: %w", prefix, ErrBusy)
+}
+
+// DeviceLockName returns a deterministic, filesystem-safe lock name for a UI
+// verification target platform and device identifier (such as a simulator
+// name, UDID, AVD name, or empty for the platform's default device).
+func DeviceLockName(platform, device string) string {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	if p == "" {
+		p = "default"
+	}
+	d := strings.ToLower(strings.TrimSpace(device))
+	if d == "" {
+		d = "default"
+	}
+	sum := sha256.Sum256([]byte(p + "\x00" + d))
+	return "verify-device-" + hex.EncodeToString(sum[:8])
+}
+
+// AcquireDevice takes an exclusive lock serializing UI verification sessions
+// targeting the same platform and device under dir, waiting until free or ctx
+// expires.
+func AcquireDevice(ctx context.Context, dir, platform, device string) (func(), error) {
+	return AcquireWait(ctx, dir, DeviceLockName(platform, device))
 }

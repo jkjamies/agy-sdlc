@@ -128,3 +128,32 @@ func TestAcquireSlotClaimsFirstFreeAndCapsAtMaxSlots(t *testing.T) {
 		t.Fatalf("AcquireSlot on non-directory = %v, want filesystem error", err)
 	}
 }
+
+func TestAcquireDevice(t *testing.T) {
+	dir := t.TempDir()
+	if DeviceLockName("ios", "iPhone 16 Pro") != DeviceLockName(" IOS ", "iphone 16 pro") {
+		t.Fatal("DeviceLockName should normalize case and whitespace")
+	}
+	if DeviceLockName("", "") == DeviceLockName("ios", "iPhone 16 Pro") {
+		t.Fatal("different devices should get distinct lock names")
+	}
+	rel1, err := AcquireDevice(t.Context(), dir, "ios", "iPhone 16 Pro")
+	if err != nil {
+		t.Fatalf("AcquireDevice(1) = %v", err)
+	}
+	defer rel1()
+
+	// Different device is not blocked.
+	relOther, err := AcquireDevice(t.Context(), dir, "android", "Pixel_8")
+	if err != nil {
+		t.Fatalf("AcquireDevice(other) = %v", err)
+	}
+	relOther()
+
+	// Same device blocks until canceled.
+	ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
+	defer cancel()
+	if _, err := AcquireDevice(ctx, dir, "ios", "iPhone 16 Pro"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second AcquireDevice = %v, want ErrBusy", err)
+	}
+}

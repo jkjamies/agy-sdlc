@@ -1,0 +1,388 @@
+package verifier
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
+)
+
+type stubProc struct {
+	ch chan error
+}
+
+func newStubProc() *stubProc { return &stubProc{ch: make(chan error, 1)} }
+func (p *stubProc) Signal(os.Signal) error {
+	select {
+	case p.ch <- nil:
+	default:
+	}
+	return nil
+}
+func (p *stubProc) Wait() error { return <-p.ch }
+func (p *stubProc) Kill() error {
+	select {
+	case p.ch <- nil:
+	default:
+	}
+	return nil
+}
+
+func samplePNG() []byte {
+	return []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+}
+
+func sampleMP4() []byte {
+	return []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 0, 0}
+}
+
+func samplePlan() *uiverify.Plan {
+	return &uiverify.Plan{
+		Summary: "Verify sign-in screen works end to end.",
+		Scenarios: []uiverify.Scenario{
+			{
+				ID:       "V1",
+				Title:    "Valid sign in",
+				Kind:     uiverify.ScenarioHappyPath,
+				Steps:    []string{"Enter email and password", "Tap Sign In"},
+				Expected: []string{"Home dashboard appears"},
+			},
+			{
+				ID:       "V2",
+				Title:    "Invalid password error",
+				Kind:     uiverify.ScenarioEdgeCase,
+				Steps:    []string{"Enter wrong password", "Tap Sign In"},
+				Expected: []string{"Inline error message shown"},
+			},
+		},
+	}
+}
+
+func makeSessionConfig(t *testing.T, reply string, capturedPrompt *string, saveArtifact string) driver.SessionConfig {
+	t.Helper()
+	simJSON := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[{"udid":"UDID-1","name":"iPhone 16","state":"Booted","isAvailable":true}]}}`
+	return driver.SessionConfig{
+		Platform: uiverify.PlatformIOS,
+		Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+			if len(argv) >= 3 && argv[2] == "list" {
+				return []byte(simJSON), nil, nil
+			}
+			if len(argv) >= 5 && argv[2] == "io" && argv[4] == "screenshot" {
+				_ = os.WriteFile(argv[5], samplePNG(), 0o600)
+				return nil, nil, nil
+			}
+			return nil, nil, nil
+		},
+		Start: func(_ context.Context, verifyDir string, _, argv []string) (driver.RunningProc, error) {
+			if slices.Contains(argv, "recordVideo") {
+				_ = os.WriteFile(filepath.Join(verifyDir, "recording.mp4"), sampleMP4(), 0o600)
+			}
+			return newStubProc(), nil
+		},
+		RunAgy: func(_ context.Context, _ agy.Runner, dir, prompt string) (agy.Run, error) {
+			if capturedPrompt != nil {
+				*capturedPrompt = prompt
+			}
+			if saveArtifact != "" {
+				_ = os.WriteFile(filepath.Join(dir, saveArtifact), samplePNG(), 0o600)
+			}
+			return agy.Run{
+				Envelope: agy.Envelope{
+					Status:           "SUCCESS",
+					StructuredOutput: json.RawMessage(reply),
+					Usage:            &agy.Usage{InputTokens: 200, OutputTokens: 80, TotalTokens: 280},
+				},
+			}, nil
+		},
+	}
+}
+
+func TestVerifyPassesAndWritesVerificationJSON(t *testing.T) {
+	verifyDir := t.TempDir()
+	checkoutDir := t.TempDir()
+	var sawPrompt string
+	reply := `{
+		"status": "passed",
+		"summary": "Both scenarios passed on iPhone 16.",
+		"criteria": [
+			{"id":"V1","status":"passed","observed":"Dashboard visible","evidence_files":["v1-home.png","hallucinated.png"]},
+			{"id":"V2","status":"passed","observed":"Error banner visible","evidence_files":["after.png"]}
+		]
+	}`
+
+	v := Verifier{
+		SessionConfig: makeSessionConfig(t, reply, &sawPrompt, "v1-home.png"),
+		Fence:         func(label string) string { return label + "-TEST" },
+		Now:           func() time.Time { return time.Date(2026, 12, 12, 22, 0, 0, 0, time.UTC) },
+	}
+	resp, err := v.Verify(t.Context(), Request{
+		TaskID:        "APP-1",
+		TicketKey:     "APP-1",
+		TicketTitle:   "Fix login",
+		TicketSummary: "Users could not sign in.",
+		Plan:          samplePlan(),
+		ReviewDeltas:  []string{"Reviewer asked for red error text on invalid password."},
+		CheckoutDir:   checkoutDir,
+		VerifyDir:     verifyDir,
+		Platform:      uiverify.PlatformIOS,
+		RecordVideo:   true,
+		Target: driver.TargetConfig{
+			AppID: "com.example.app",
+			Build: []repoconfig.Command{{"echo", "build"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if resp.Result.Status != uiverify.StatusPassed {
+		t.Fatalf("status = %q, want passed (%+v)", resp.Result.Status, resp.Result)
+	}
+	if resp.Usage.TotalTokens != 280 {
+		t.Fatalf("usage = %+v", resp.Usage)
+	}
+	// Hallucinated evidence path must be dropped and warned.
+	if !slices.Equal(resp.Result.Criteria[0].EvidenceFiles, []string{"v1-home.png"}) {
+		t.Fatalf("V1 evidence = %q, want [v1-home.png]", resp.Result.Criteria[0].EvidenceFiles)
+	}
+	if resp.Result.Artifacts.Video != "recording.mp4" {
+		t.Fatalf("video = %q, want recording.mp4", resp.Result.Artifacts.Video)
+	}
+	if !strings.Contains(sawPrompt, "VERIFICATION-PLAN-TEST") || !strings.Contains(sawPrompt, "REVIEW-DELTAS-TEST") {
+		t.Fatalf("expected fenced verification plan and review deltas in prompt:\n%s", sawPrompt)
+	}
+
+	// Verify atomic verification.json persisted cleanly.
+	raw, err := os.ReadFile(filepath.Join(verifyDir, "verification.json"))
+	if err != nil {
+		t.Fatalf("read verification.json: %v", err)
+	}
+	var disk uiverify.Result
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("unmarshal verification.json: %v", err)
+	}
+	if disk.Status != uiverify.StatusPassed || len(disk.Criteria) != 2 {
+		t.Fatalf("disk result = %+v", disk)
+	}
+}
+
+func TestVerifyDeviationMissingExplanationAndOmittedScenarioDowngraded(t *testing.T) {
+	verifyDir := t.TempDir()
+	// V1 claims passed_with_deviation with empty deviation; V2 is omitted.
+	reply := `{
+		"status": "passed",
+		"summary": "Looks good ` + "ghp_" + "123456" + strings.Repeat("7890", 7) + "12" + `",
+		"criteria": [
+			{"id":"V1","status":"passed_with_deviation","observed":"Worked","deviation":""}
+		]
+	}`
+	v := Verifier{SessionConfig: makeSessionConfig(t, reply, nil, "")}
+	resp, err := v.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   verifyDir,
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if resp.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("status = %q, want unverifiable", resp.Result.Status)
+	}
+	if len(resp.Result.Criteria) != 2 || resp.Result.Criteria[0].Status != uiverify.StatusUnverifiable || resp.Result.Criteria[1].Status != uiverify.StatusUnverifiable {
+		t.Fatalf("criteria = %+v", resp.Result.Criteria)
+	}
+	if strings.Contains(resp.Result.Summary, "ghp_123456") || !strings.Contains(resp.Result.Summary, "[REDACTED:") {
+		t.Fatalf("summary not scrubbed: %q", resp.Result.Summary)
+	}
+}
+
+func TestVerifyValidDeviationAndReusableSession(t *testing.T) {
+	reply := `{
+		"status": "passed_with_deviation",
+		"summary": "Toast replaced inline banner per design system.",
+		"criteria": [
+			{"id":"V1","status":"passed","observed":"Home loaded"},
+			{"id":"V2","status":"passed_with_deviation","observed":"Toast error shown","deviation":"App uses snackbar toast instead of inline text"}
+		]
+	}`
+	scfg := makeSessionConfig(t, reply, nil, "")
+	sess, err := driver.OpenSession(t.Context(), scfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close(t.Context())
+
+	v := Verifier{}
+	resp, err := v.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Session:     sess,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if resp.Result.Status != uiverify.StatusPassedWithDeviation {
+		t.Fatalf("status = %q, want passed_with_deviation", resp.Result.Status)
+	}
+	// Reusable session must still be open for a second attempt.
+	resp2, err := v.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Attempt:     2,
+		Session:     sess,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || resp2.Attempt != 2 {
+		t.Fatalf("second Verify = %+v, %v", resp2.Result, err)
+	}
+}
+
+func TestVerifyErrorAndFailureModes(t *testing.T) {
+	v := Verifier{}
+	if _, err := v.Verify(t.Context(), Request{VerifyDir: t.TempDir()}); err == nil {
+		t.Fatal("expected error with nil plan")
+	}
+	if _, err := v.Verify(t.Context(), Request{Plan: samplePlan()}); err == nil {
+		t.Fatal("expected error with empty verifyDir")
+	}
+
+	// Device session open failure produces unverifiable result + verification.json.
+	vFailOpen := Verifier{
+		SessionConfig: driver.SessionConfig{
+			Platform: uiverify.PlatformIOS,
+			Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+				return nil, []byte("no simctl"), os.ErrNotExist
+			},
+		},
+	}
+	dir := t.TempDir()
+	resp, err := vFailOpen.Verify(t.Context(), Request{
+		Plan:      samplePlan(),
+		VerifyDir: dir,
+		Platform:  uiverify.PlatformIOS,
+		Target:    driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || resp.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("failOpen = %+v, %v", resp.Result, err)
+	}
+
+	// Failed criterion produces overall failed status and drops unknown executed_flow.
+	failReply := `{
+		"status": "failed",
+		"summary": "V2 crashed",
+		"criteria": [
+			{"id":"V1","status":"passed","observed":"ok","executed_flow":"missing.yaml"},
+			{"id":"V2","status":"failed","observed":"App crashed on submit"}
+		]
+	}`
+	vFail := Verifier{SessionConfig: makeSessionConfig(t, failReply, nil, "")}
+	respFail, err := vFail.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respFail.Result.Status != uiverify.StatusFailed {
+		t.Fatalf("failReply = %+v, %v", respFail.Result, err)
+	}
+	if respFail.Result.Criteria[0].ExecutedFlow != "" {
+		t.Fatalf("expected unverified executed_flow to be dropped, got %q", respFail.Result.Criteria[0].ExecutedFlow)
+	}
+
+	// Invalid JSON from verifier produces unverifiable result.
+	vBadJSON := Verifier{SessionConfig: makeSessionConfig(t, `{not json`, nil, "")}
+	respBad, err := vBadJSON.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respBad.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("badJSON = %+v, %v", respBad.Result, err)
+	}
+
+	// Turn error and empty structured output both yield unverifiable.
+	scfgErr := makeSessionConfig(t, `{}`, nil, "")
+	scfgErr.RunAgy = func(_ context.Context, _ agy.Runner, _, _ string) (agy.Run, error) {
+		return agy.Run{}, os.ErrDeadlineExceeded
+	}
+	respTurnErr, err := (Verifier{SessionConfig: scfgErr}).Verify(t.Context(), Request{
+		Plan:          samplePlan(),
+		TicketSummary: "token " + "ghp_" + "123456" + strings.Repeat("7890", 7) + "12",
+		CheckoutDir:   t.TempDir(),
+		VerifyDir:     t.TempDir(),
+		Platform:      uiverify.PlatformIOS,
+		Target:        driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respTurnErr.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("turnErr = %+v, %v", respTurnErr.Result, err)
+	}
+
+	scfgEmpty := makeSessionConfig(t, ``, nil, "")
+	scfgEmpty.RunAgy = func(_ context.Context, _ agy.Runner, _, _ string) (agy.Run, error) {
+		return agy.Run{Envelope: agy.Envelope{Status: "ERROR"}}, nil
+	}
+	respEmpty, err := (Verifier{SessionConfig: scfgEmpty}).Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respEmpty.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("emptyOutput = %+v, %v", respEmpty.Result, err)
+	}
+
+	// Unknown criterion status + empty summary fallback.
+	weirdReply := `{"status":"passed","summary":"","criteria":[{"id":"V1","status":"mystery","observed":"?"},{"id":"V2","status":"passed","observed":"ok"}]}`
+	respWeird, err := (Verifier{SessionConfig: makeSessionConfig(t, weirdReply, nil, "")}).Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || respWeird.Result.Status != uiverify.StatusUnverifiable || respWeird.Result.Summary == "" {
+		t.Fatalf("weirdReply = %+v, %v", respWeird.Result, err)
+	}
+
+	// PrepareTarget build failure yields unverifiable result cleanly.
+	scfgBuildFail := makeSessionConfig(t, `{}`, nil, "")
+	origExec := scfgBuildFail.Exec
+	scfgBuildFail.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
+		if len(argv) > 0 && argv[0] == "failbuild" {
+			return nil, []byte("compile error"), os.ErrPermission
+		}
+		return origExec(ctx, dir, env, argv)
+	}
+	respBuild, err := (Verifier{SessionConfig: scfgBuildFail}).Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target: driver.TargetConfig{
+			AppID: "com.example.app",
+			Build: []repoconfig.Command{{"failbuild"}},
+		},
+	})
+	if err != nil || respBuild.Result.Status != uiverify.StatusUnverifiable {
+		t.Fatalf("buildFail = %+v, %v", respBuild.Result, err)
+	}
+}

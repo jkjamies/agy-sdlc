@@ -259,6 +259,13 @@ func (e *env) doctor(ctx context.Context, work, settings string) []doctor.Result
 			Detail: fmt.Sprintf("skipped remote reachability on %d unstarred synced repositories with no checks or settings", skippedReach),
 			Fix:    "star or configure the repositories Jira routes tickets to so doctor checks their SSH remotes and base branches"})
 	}
+	var uiVerifyRepos []repoconfig.Config
+	for _, rc := range checked {
+		if rc.err == nil && rc.cfg.UIVerify != nil && rc.cfg.UIVerify.Enabled() {
+			uiVerifyRepos = append(uiVerifyRepos, rc.cfg)
+		}
+	}
+	add(verifierChecks(ctx, c.Verifier, uiVerifyRepos)...)
 	add(doctor.AgyPermissions(settings, w, root, commands)...)
 	if c.Jira != nil {
 		add(e.jiraCheck(ctx))
