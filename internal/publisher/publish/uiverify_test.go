@@ -15,6 +15,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 		Repo:   "demo",
 		Ticket: task.Ticket{Source: task.SourceGitHub, Key: "#42", Title: "Fix login button"},
 	}
+	leak := "ghp_" + strings.Repeat("1", 36)
 	res := task.Result{
 		TaskID:  "UI-42",
 		Outcome: task.ReadyForPR,
@@ -27,7 +28,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 			Platform: uiverify.PlatformIOS,
 			Phase:    uiverify.PhaseVerify,
 			Status:   uiverify.StatusPassedWithDeviation,
-			Summary:  "Login works with key ghp_123456789012345678901234567890123456 redacted",
+			Summary:  "Login works with key " + leak + " redacted",
 			Criteria: []uiverify.CriterionVerdict{
 				{
 					ID:       "V1",
@@ -56,49 +57,87 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 		"kept on the local dashboard only",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("Body missing %q in:\n%s", want, got)
+			t.Errorf("UI verification body fixture missing %q", want)
 		}
 	}
-	if strings.Contains(got, "ghp_123456789012345678901234567890123456") {
-		t.Errorf("Body leaked secret token:\n%s", got)
+	if strings.Contains(got, leak) {
+		t.Error("UI verification body fixture leaked synthetic GitHub token")
 	}
 	if strings.Contains(got, "@octocat") {
-		t.Errorf("Body did not defuse @mention:\n%s", got)
+		t.Error("UI verification body fixture did not defuse @mention")
+	}
+	if err := CheckOutgoing(got); err != nil {
+		t.Errorf("UI verification body fixture failed CheckOutgoing: %v", err)
+	}
+
+	// Untrusted result.json with credential-bearing metadata/IDs must be scrubbed too.
+	dirty := res
+	dirty.UIVerification = &uiverify.Result{
+		Provider: "maestro " + leak,
+		Platform: "ios " + leak,
+		Status:   "status " + leak,
+		Criteria: []uiverify.CriterionVerdict{{
+			ID:        "V1-" + leak,
+			Status:    uiverify.StatusPassedWithDeviation,
+			Observed:  "ok",
+			Deviation: "minor diff",
+		}},
+	}
+	dirtyBody := Body(tk, dirty, nil, nil, 3, false)
+	if strings.Contains(dirtyBody, leak) {
+		t.Error("dirty UI verification metadata fixture leaked synthetic GitHub token")
+	}
+	if err := CheckOutgoing(dirtyBody); err != nil {
+		t.Errorf("dirty UI verification metadata fixture failed CheckOutgoing: %v", err)
 	}
 }
 
 func TestQuestionsPlanNoteWithVerification(t *testing.T) {
-	plan := &uiverify.Plan{
-		Summary: "Verify @admin login flow",
+	vp := &uiverify.Plan{
+		Summary: "Verify @admin checkout screen.",
 		Scenarios: []uiverify.Scenario{{
 			ID:            "V1",
-			Title:         "Sign in happy path",
+			Title:         "Complete checkout",
 			Kind:          uiverify.ScenarioHappyPath,
 			Preconditions: []string{"Logged out"},
-			Steps:         []string{"Launch app", "Tap Sign In"},
-			Expected:      []string{"Dashboard is shown"},
+			Steps:         []string{"Tap Pay"},
+			Expected:      []string{"Confirmation shown"},
 		}},
 		Notes: []string{"Test account exists"},
 	}
-	got, ok := QuestionsPlanNoteWithVerification("Implement login", []string{"Which OAuth provider?"}, "<!-- marker -->", plan)
+	note, ok := QuestionsPlanNoteWithVerification("Please approve.", []string{"Use modal? (Recommended: yes)"}, "Add modal.", vp)
 	if !ok {
 		t.Fatal("QuestionsPlanNoteWithVerification returned ok=false")
 	}
-	for _, want := range []string{
-		"Proposed verification plan",
-		"V1",
-		"Sign in happy path",
-		"Dashboard is shown",
-		"Test account exists",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("QuestionsPlanNoteWithVerification missing %q in:\n%s", want, got)
+	for _, want := range []string{"Open questions:", "Draft plan:", "Proposed verification plan:", "V1 [happy_path]: Complete checkout", "Test account exists"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note missing %q:\n%s", want, note)
 		}
 	}
-	if strings.Contains(got, "@admin") {
-		t.Errorf("QuestionsPlanNoteWithVerification did not defuse @admin:\n%s", got)
+	if strings.Contains(note, "@admin") {
+		t.Errorf("QuestionsPlanNoteWithVerification did not defuse @admin:\n%s", note)
 	}
-	if bare, _ := QuestionsPlanNoteWithVerification("Implement login", nil, "<!-- marker -->", nil); strings.Contains(bare, "Proposed verification plan") {
-		t.Errorf("unexpected verification section for nil plan:\n%s", bare)
+
+	plain, ok := QuestionsPlanNoteWithVerification("Please approve.", nil, "Add modal.", nil)
+	if !ok || strings.Contains(plain, "Proposed verification plan:") {
+		t.Fatalf("nil vp should match QuestionsPlanNote: ok=%v\n%s", ok, plain)
+	}
+
+	bad := &uiverify.Plan{Summary: "Invalid without scenarios"}
+	if _, ok := QuestionsPlanNoteWithVerification("Please approve.", nil, "Add modal.", bad); ok {
+		t.Fatal("expected ok=false for invalid verification plan")
+	}
+
+	secret := &uiverify.Plan{
+		Summary: "Use ghp_" + strings.Repeat("a", 36),
+		Scenarios: []uiverify.Scenario{{
+			ID: "V1", Title: "x", Kind: uiverify.ScenarioHappyPath, Steps: []string{"a"}, Expected: []string{"b"},
+		}},
+	}
+	if _, ok := QuestionsPlanNoteWithVerification("Please approve.", nil, "Add modal.", secret); ok {
+		t.Fatal("expected ok=false for credential-bearing verification plan")
+	}
+	if uiverify.MaxFormattedPlanBytes > MaxPlan {
+		t.Fatalf("uiverify.MaxFormattedPlanBytes (%d) exceeds publish.MaxPlan (%d)", uiverify.MaxFormattedPlanBytes, MaxPlan)
 	}
 }

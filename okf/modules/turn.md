@@ -49,7 +49,9 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `prompts/approved_defaults.md` when `Task.Questions` is non-empty,
   numbered, per-item scrubbed via `secretscan.Found`, clipped to
   `MaxQuestions = 8 KiB`, and subordinate to the ticket and repository
-  instructions), hydrated ticket context (`CONTEXT` in `Brief` with up to 2 KiB
+  instructions), upfront UI verification goals (`VERIFICATION-GOALS` in
+  Round 1 `Brief` via embedded `prompts/verification_goals.md` when
+  `Task.VerificationPlan` is non-nil), hydrated ticket context (`CONTEXT` in `Brief` with up to 2 KiB
   inline per item and in `ResolveBrief` and `FixResetBrief` via
   `Prompts.ManifestOnlyContext` using manifest-only 1-line summaries plus staged
   `/tmp/agy-ctx-*/*.md` file paths, scrubbed per field via `secretscan.Found`

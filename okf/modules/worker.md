@@ -51,8 +51,9 @@ is a package of its own because no package may import a command
   `run.Deps.ContextDir`, the log staging directory forwarded to
   `run.Deps.LogDir`, an optional task-scoped `/tmp/agy-verify-*` read-only
   directory created via `run.MakeVerifyDir` when `cfg.UIVerify.Enabled()`
-  (forwarded to `run.Deps.VerifyStageDir`, alongside `Worker.Verifier` as
-  `run.Deps.VerifierConfig`), and the diff staging directory forwarded to
+  (forwarded to `run.Deps.VerifyStageDir`, alongside `Worker.VerifierConfig`
+  reloaded per task—failing the task if the config cannot be read—or static
+  `Worker.Verifier` as `run.Deps.VerifierConfig`), and the diff staging directory forwarded to
   `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
   ([agy](/modules/agy.md)),
   and picks the model: the task's budget's, which the orchestrator chose for

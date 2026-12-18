@@ -177,7 +177,7 @@ func writeUIVerificationSection(b *strings.Builder, ui *uiverify.Result) {
 	}
 	b.WriteString("#### Automated agent UI verification\n\n")
 	fmt.Fprintf(b, "Automated agent UI check (%s on %s) — status: **%s** (not a human approval or sign-off).\n\n",
-		cell(ui.Provider), cell(ui.Platform), cell(ui.Status))
+		cell(defuse(scrub(ui.Provider))), cell(defuse(scrub(ui.Platform))), cell(defuse(scrub(ui.Status))))
 	if sum := strings.TrimSpace(ui.Summary); sum != "" {
 		b.WriteString(codeBlock(clipQuote(scrub(sum))))
 		b.WriteString("\n")
@@ -189,14 +189,14 @@ func writeUIVerificationSection(b *strings.Builder, ui *uiverify.Result) {
 			if len(obs) > 220 {
 				obs = obs[:217] + "..."
 			}
-			fmt.Fprintf(b, "| %s | %s | %s |\n", cell(c.ID), cell(c.Status), cell(obs))
+			fmt.Fprintf(b, "| %s | %s | %s |\n", cell(defuse(scrub(c.ID))), cell(defuse(scrub(c.Status))), cell(obs))
 		}
 		b.WriteString("\n")
 	}
 	var deviations []string
 	for _, c := range ui.Criteria {
 		if c.Status == uiverify.StatusPassedWithDeviation && strings.TrimSpace(c.Deviation) != "" {
-			deviations = append(deviations, fmt.Sprintf("- %s: %s", c.ID, scrub(c.Deviation)))
+			deviations = append(deviations, fmt.Sprintf("- %s: %s", defuse(oneLine(scrub(c.ID))), scrub(c.Deviation)))
 		}
 	}
 	if len(deviations) > 0 {

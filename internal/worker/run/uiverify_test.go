@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -240,5 +241,26 @@ func TestNewRunnerWiresDefaultRunnerUIVerifierAndStageFeedback(t *testing.T) {
 	r.uiCloser(t.Context())
 	if staged := r.val.StageVerifyFeedback(uiverify.Result{}); len(staged) != 0 {
 		t.Fatalf("expected empty staged screenshots, got %v", staged)
+	}
+
+	// Two-user worker fallback: when Deps.VerifierConfig is nil, Task.VerifierConfig is honored.
+	d2 := newDeps(t, &fakeAgent{t: t}, &fakeReviewer{}, checkScript{})
+	tk2 := tk
+	tk2.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "maestro-task", AllowedTools: []string{"run"}}
+	r2 := newRunner(tk2, cfg, ly.For(tk2.ID), d2)
+	rv, ok := r2.val.UIVerifier.(*runnerUIVerifier)
+	if !ok || rv.global.MCPServer != "maestro-task" {
+		t.Fatalf("runnerUIVerifier global = %+v, want maestro-task from Task.VerifierConfig", rv)
+	}
+
+	// Execute runs the deferred bounded-timeout uiCloser when default runnerUIVerifier is wired.
+	ly3 := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	d3 := newDeps(t, &fakeAgent{t: t}, &fakeReviewer{}, checkScript{})
+	d3.Clone = func(_ context.Context, _, _ string, _ gitx.Repo) error {
+		return errors.New("stop after wiring uiCloser")
+	}
+	res3, err3 := Execute(t.Context(), tk2, cfg, ly3, d3)
+	if err3 != nil || res3.Outcome != task.Failed {
+		t.Fatalf("Execute(uiCloser path) = %+v, %v; want Failed", res3, err3)
 	}
 }

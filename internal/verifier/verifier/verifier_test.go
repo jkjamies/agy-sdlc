@@ -179,7 +179,7 @@ func TestVerifyDeviationMissingExplanationAndOmittedScenarioDowngraded(t *testin
 	// V1 claims passed_with_deviation with empty deviation; V2 is omitted.
 	reply := `{
 		"status": "passed",
-		"summary": "Looks good ghp_123456789012345678901234567890123456",
+		"summary": "Looks good ` + "ghp_" + "123456" + strings.Repeat("7890", 7) + "12" + `",
 		"criteria": [
 			{"id":"V1","status":"passed_with_deviation","observed":"Worked","deviation":""}
 		]
@@ -325,7 +325,7 @@ func TestVerifyErrorAndFailureModes(t *testing.T) {
 	}
 	respTurnErr, err := (Verifier{SessionConfig: scfgErr}).Verify(t.Context(), Request{
 		Plan:          samplePlan(),
-		TicketSummary: "token ghp_123456789012345678901234567890123456",
+		TicketSummary: "token " + "ghp_" + "123456" + strings.Repeat("7890", 7) + "12",
 		CheckoutDir:   t.TempDir(),
 		VerifyDir:     t.TempDir(),
 		Platform:      uiverify.PlatformIOS,
