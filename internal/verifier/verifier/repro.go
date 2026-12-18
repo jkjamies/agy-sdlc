@@ -118,7 +118,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
 	allowedTools := req.AllowedTools
 	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveTools("")
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
 	}
 
 	started := v.now()
@@ -137,6 +137,12 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		}
 		if scfg.URL == "" {
 			scfg.URL = req.Target.URL
+		}
+		if len(scfg.AllowedOrigins) == 0 && len(req.Target.AllowedOrigins) > 0 {
+			scfg.AllowedOrigins = slices.Clone(req.Target.AllowedOrigins)
+		}
+		if strings.TrimSpace(scfg.Viewport) == "" {
+			scfg.Viewport = req.Target.Viewport
 		}
 		scfg.Limits = req.Limits
 		var err error
@@ -432,7 +438,11 @@ func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, 
 	dev := sess.Device()
 	hints := sess.PromptHints()
 	safeAppID := scrubLine(req.Target.AppID)
-	safeURL := scrubLine(req.Target.URL)
+	rawURL := req.Target.URL
+	if dev.Platform == uiverify.PlatformWeb && strings.TrimSpace(dev.ID) != "" {
+		rawURL = dev.ID
+	}
+	safeURL := scrubLine(rawURL)
 	safeDevID := scrubLine(dev.ID)
 	tokenReplacer := strings.NewReplacer(
 		"{{REPRO_DIR}}", req.ReproDir,

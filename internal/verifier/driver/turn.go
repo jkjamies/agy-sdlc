@@ -137,7 +137,11 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	var run agy.Run
 	if s.cfg.RunAgy != nil {
 		if req.OnProgress != nil {
-			req.OnProgress(agy.TurnProgress{ToolName: "maestro/run", StepState: "active"})
+			toolName := "maestro/run"
+			if s.Provider() == uiverify.ProviderPlaywright {
+				toolName = "playwright/browser_navigate"
+			}
+			req.OnProgress(agy.TurnProgress{ToolName: toolName, StepState: "active"})
 		}
 		run, err = s.cfg.RunAgy(ctx, runner, turnDir, req.Prompt)
 	} else {
@@ -261,7 +265,7 @@ func isReservedHarnessArtifact(rel, defaultReproFlow string) bool {
 		return true
 	}
 	switch lower {
-	case "repro.yaml", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
+	case "repro.yaml", "repro.pw.json", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
 		return true
 	default:
 		return false
@@ -289,7 +293,7 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 	}
 	defer dstRoot.Close()
 
-	flowExts := flowExtSet(prov.FlowExtensions())
+	flowExts := normalizeFlowExts(prov.FlowExtensions())
 	defaultReproFlow := prov.DefaultReproFlowFile()
 
 	var warnings []string
@@ -307,7 +311,7 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 		}
 		ext := strings.ToLower(filepath.Ext(p))
 		isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg"
-		isFlow := flowExts[ext]
+		isFlow := matchesFlowExt(p, flowExts)
 		var maxBytes int64
 		switch {
 		case isImg:

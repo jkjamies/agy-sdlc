@@ -188,7 +188,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
 	allowedTools := req.AllowedTools
 	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveTools("")
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
 	}
 
 	started := v.now()
@@ -207,6 +207,12 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 		if scfg.URL == "" {
 			scfg.URL = req.Target.URL
+		}
+		if len(scfg.AllowedOrigins) == 0 && len(req.Target.AllowedOrigins) > 0 {
+			scfg.AllowedOrigins = slices.Clone(req.Target.AllowedOrigins)
+		}
+		if strings.TrimSpace(scfg.Viewport) == "" {
+			scfg.Viewport = req.Target.Viewport
 		}
 		scfg.Limits = req.Limits
 		var err error
@@ -245,7 +251,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 			warnings = append(warnings, replaySummary)
 		} else if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 			replayStatus = uiverify.ReplayStatusSkipped
-			replaySummary = fmt.Sprintf("repro.yaml skipped: matched credential rule %s", rules[0])
+			replaySummary = fmt.Sprintf("%s skipped: matched credential rule %s", flowFile, rules[0])
 			warnings = append(warnings, replaySummary)
 		} else {
 			flowAbs := filepath.Join(req.VerifyDir, filepath.FromSlash(flowFile))
@@ -499,7 +505,11 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 	dev := sess.Device()
 	hints := sess.PromptHints()
 	safeAppID := scrubLine(req.Target.AppID)
-	safeURL := scrubLine(req.Target.URL)
+	rawURL := req.Target.URL
+	if dev.Platform == uiverify.PlatformWeb && strings.TrimSpace(dev.ID) != "" {
+		rawURL = dev.ID
+	}
+	safeURL := scrubLine(rawURL)
 	safeDevID := scrubLine(dev.ID)
 	tokenReplacer := strings.NewReplacer(
 		"{{VERIFY_DIR}}", req.VerifyDir,
@@ -537,6 +547,7 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 	b.WriteString(v.fence("VERIFICATION-PLAN", scrubBlock(plan.FormatText())))
 
 	if replayStatus != "" {
+		flowFile := cmp.Or(sess.DefaultReproFlowFile(), "repro.yaml")
 		b.WriteString("\n\n")
 		if replayStatus == uiverify.ReplayStatusSkipped {
 			b.WriteString(strings.TrimSpace(reproReplaySkippedSection))
@@ -551,7 +562,7 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 		}
 		if replayStatus != uiverify.ReplayStatusSkipped {
 			if flow := strings.TrimSpace(req.ReproFlow); flow != "" {
-				fmt.Fprintf(&rbody, "\nReplayed repro.yaml:\n%s\n", flow)
+				fmt.Fprintf(&rbody, "\nReplayed %s:\n%s\n", flowFile, flow)
 			}
 		}
 		b.WriteString(v.fence("REPRO-REPLAY", scrubBlock(strings.TrimSpace(rbody.String()))))

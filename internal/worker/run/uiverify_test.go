@@ -264,3 +264,62 @@ func TestNewRunnerWiresDefaultRunnerUIVerifierAndStageFeedback(t *testing.T) {
 		t.Fatalf("Execute(uiCloser path) = %+v, %v; want Failed", res3, err3)
 	}
 }
+
+func TestRunnerUIVerifierPlaywrightToolsAndWebTarget(t *testing.T) {
+	t.Parallel()
+	var gotSessCfg driver.SessionConfig
+	var gotReq verifier.Request
+
+	fakeSess := &driver.Session{}
+	u := &runnerUIVerifier{
+		t: task.Task{
+			ID:     "WEB-9",
+			Ticket: task.Ticket{Key: "WEB-9", Title: "Fix checkout button"},
+		},
+		cfg: repoconfig.Config{
+			UIVerify: &repoconfig.UIVerifyConfig{
+				Provider:       uiverify.ProviderPlaywright,
+				Platform:       uiverify.PlatformWeb,
+				URL:            "http://127.0.0.1:$AGY_TARGET_PORT",
+				AllowedOrigins: []string{"http://127.0.0.1:4000"},
+				Viewport:       "1440x900",
+			},
+		},
+		global: uiverify.GlobalConfig{
+			// Legacy Maestro fields must not bleed into Playwright.
+			MCPServer:    "maestro-legacy",
+			AllowedTools: []string{"run"},
+			Providers: map[string]uiverify.ProviderConfig{
+				uiverify.ProviderPlaywright: {
+					MCPServer:    "pw-custom",
+					AllowedTools: []string{"browser_navigate", "browser_click"},
+				},
+			},
+		},
+		outDir: t.TempDir(),
+		openSessionFn: func(_ context.Context, cfg driver.SessionConfig) (*driver.Session, error) {
+			gotSessCfg = cfg
+			return fakeSess, nil
+		},
+		verifyFn: func(_ context.Context, req verifier.Request) (verifier.Response, error) {
+			gotReq = req
+			return verifier.Response{Result: uiverify.Result{Status: uiverify.StatusPassed}}, nil
+		},
+	}
+
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err != nil {
+		t.Fatalf("VerifyUI(playwright) = %v", err)
+	}
+	if gotSessCfg.Provider != uiverify.ProviderPlaywright || gotSessCfg.Platform != uiverify.PlatformWeb || gotSessCfg.Viewport != "1440x900" {
+		t.Fatalf("SessionConfig = %+v", gotSessCfg)
+	}
+	if len(gotSessCfg.AllowedOrigins) != 1 || gotSessCfg.AllowedOrigins[0] != "http://127.0.0.1:4000" {
+		t.Fatalf("SessionConfig.AllowedOrigins = %v", gotSessCfg.AllowedOrigins)
+	}
+	if len(gotReq.AllowedTools) != 2 || gotReq.AllowedTools[0] != "pw-custom/browser_navigate" || gotReq.AllowedTools[1] != "pw-custom/browser_click" {
+		t.Fatalf("AllowedTools = %v, want pw-custom Playwright tools", gotReq.AllowedTools)
+	}
+	if gotReq.Target.Viewport != "1440x900" || len(gotReq.Target.AllowedOrigins) != 1 {
+		t.Fatalf("Target = %+v", gotReq.Target)
+	}
+}

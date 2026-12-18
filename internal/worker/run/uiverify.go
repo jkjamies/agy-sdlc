@@ -120,15 +120,17 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 		Steps:            stepsWriter,
 		Session:          sess,
 		Target: driver.TargetConfig{
-			AppID:      uv.AppID,
-			URL:        uv.URL,
-			Build:      uv.Build,
-			Install:    uv.Install,
-			Start:      uv.Start,
-			ReadyCheck: uv.ReadyCheck,
-			Teardown:   uv.Teardown,
-			Env:        u.cfg.Env,
-			Timeout:    timeout,
+			AppID:          uv.AppID,
+			URL:            uv.URL,
+			AllowedOrigins: uv.AllowedOrigins,
+			Viewport:       uv.Viewport,
+			Build:          uv.Build,
+			Install:        uv.Install,
+			Start:          uv.Start,
+			ReadyCheck:     uv.ReadyCheck,
+			Teardown:       uv.Teardown,
+			Env:            u.cfg.Env,
+			Timeout:        timeout,
 		},
 	})
 	if err != nil {
@@ -157,14 +159,16 @@ func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIV
 		openFn = driver.OpenSession
 	}
 	sess, err := openFn(ctx, driver.SessionConfig{
-		Provider: uv.Provider,
-		Platform: uv.Platform,
-		Device:   uv.Device,
-		URL:      uv.URL,
-		LockDir:  u.lockDir,
-		Sandbox:  u.sandbox,
-		Limits:   u.global.Limits,
-		CloseDir: closeDir,
+		Provider:       uv.Provider,
+		Platform:       uv.Platform,
+		Device:         uv.Device,
+		URL:            uv.URL,
+		AllowedOrigins: uv.AllowedOrigins,
+		Viewport:       uv.Viewport,
+		LockDir:        u.lockDir,
+		Sandbox:        u.sandbox,
+		Limits:         u.global.Limits,
+		CloseDir:       closeDir,
 	})
 	if err != nil {
 		return nil, err
@@ -184,5 +188,5 @@ func (u *runnerUIVerifier) Close(ctx context.Context) {
 }
 
 func (u *runnerUIVerifier) effectiveTools(uv *repoconfig.UIVerifyConfig) []string {
-	return u.global.EffectiveTools(uv.MCPServer)
+	return u.global.EffectiveToolsFor(uv.Provider, uv.MCPServer)
 }
