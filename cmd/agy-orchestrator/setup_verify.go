@@ -14,12 +14,45 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
+func verifierProviderLabel(name string) string {
+	switch name {
+	case uiverify.ProviderMaestro:
+		return "Maestro (iOS / Android)"
+	case uiverify.ProviderPlaywright:
+		return "Playwright (Web)"
+	default:
+		return name
+	}
+}
+
 func verifierPageState(cfg uiverify.GlobalConfig) page.VerifierState {
+	maestroCfg := cfg.ProviderConfigFor(uiverify.ProviderMaestro)
+	providers := make(map[string]page.VerifierProviderState, len(uiverify.ConfigurableProviders))
+	for _, name := range uiverify.ConfigurableProviders {
+		spec, ok := uiverify.LookupProviderSpec(name)
+		if !ok {
+			continue
+		}
+		pc := cfg.ProviderConfigFor(name)
+		ps := page.VerifierProviderState{
+			Name:              spec.Name,
+			Label:             verifierProviderLabel(spec.Name),
+			MCPServer:         pc.MCPServer,
+			DefaultMCPServer:  spec.DefaultMCPServer,
+			DefaultTools:      slices.Clone(spec.DefaultTools),
+			UsingDefaultTools: len(pc.AllowedTools) == 0,
+		}
+		if len(pc.AllowedTools) > 0 {
+			ps.AllowedTools = strings.Join(pc.AllowedTools, "\n")
+		}
+		providers[name] = ps
+	}
 	st := page.VerifierState{
-		MCPServer:           cfg.MCPServer,
+		MCPServer:           maestroCfg.MCPServer,
 		DefaultMCPServer:    uiverify.DefaultMCPServer,
 		DefaultTools:        slices.Clone(uiverify.DefaultMaestroTools),
-		UsingDefaultTools:   len(cfg.AllowedTools) == 0,
+		UsingDefaultTools:   len(maestroCfg.AllowedTools) == 0,
+		Providers:           providers,
 		RecordVideo:         cfg.EffectiveRecordVideo(),
 		DefaultMode:         cfg.EffectiveDefaultMode(),
 		DefaultMaxVideoMB:   uiverify.DefaultMaxVideoBytes >> 20,
@@ -27,8 +60,8 @@ func verifierPageState(cfg uiverify.GlobalConfig) page.VerifierState {
 		DefaultMaxShots:     uiverify.DefaultMaxScreenshots,
 		DefaultTimeoutLabel: uiverify.DefaultTimeout.String(),
 	}
-	if len(cfg.AllowedTools) > 0 {
-		st.AllowedTools = strings.Join(cfg.AllowedTools, "\n")
+	if len(maestroCfg.AllowedTools) > 0 {
+		st.AllowedTools = strings.Join(maestroCfg.AllowedTools, "\n")
 	}
 	if cfg.Limits.MaxVideoBytes > 0 {
 		st.MaxVideoMB = strconv.FormatInt(cfg.Limits.MaxVideoBytes>>20, 10)
@@ -74,6 +107,8 @@ func fillRepoUIVerifyState(r *page.RepoState, g githubRepo) {
 		Mode:             uv.Mode,
 		AppID:            uv.AppID,
 		URL:              uv.URL,
+		AllowedOrigins:   strings.Join(uv.AllowedOrigins, "\n"),
+		Viewport:         uv.Viewport,
 		Device:           uv.Device,
 		MCPServer:        uv.MCPServer,
 		Build:            formatCommandLines(uv.Build),
@@ -201,14 +236,59 @@ func parseToolList(raw string) []string {
 	return out
 }
 
-// Verifier updates top-level UI verifier and MCP driver settings in
-// orchestrator.json, matching agy-orchestrator verifier set.
+// Verifier updates top-level UI verifier and multi-provider MCP driver settings
+// in orchestrator.json, matching agy-orchestrator verifier set.
 func (s *setup) Verifier(f page.VerifierForm) (string, error) {
 	var updated uiverify.GlobalConfig
 	err := s.e.editConfig(func(m map[string]json.RawMessage) error {
-		updated.MCPServer = strings.TrimSpace(f.MCPServer)
-		if !f.DefaultTools {
-			updated.AllowedTools = parseToolList(f.AllowedTools)
+		// Preserve existing per-provider entries (e.g. playwright) when a caller
+		// submits legacy flat Maestro-only fields without f.Providers.
+		if raw, ok := m["verifier"]; ok && string(raw) != "null" {
+			var existing uiverify.GlobalConfig
+			if err := json.Unmarshal(raw, &existing); err == nil && len(existing.Providers) > 0 {
+				updated.Providers = existing.Clone().Providers
+			}
+		}
+		if len(f.Providers) > 0 {
+			if updated.Providers == nil {
+				updated.Providers = make(map[string]uiverify.ProviderConfig, len(f.Providers))
+			}
+			for rawName, pf := range f.Providers {
+				name := strings.ToLower(strings.TrimSpace(rawName))
+				if _, ok := uiverify.LookupProviderSpec(name); !ok {
+					return fmt.Errorf("unknown verifier provider %q", rawName)
+				}
+				pc := uiverify.ProviderConfig{
+					MCPServer: strings.TrimSpace(pf.MCPServer),
+				}
+				if !pf.DefaultTools {
+					pc.AllowedTools = parseToolList(pf.AllowedTools)
+				}
+				if name == uiverify.ProviderMaestro {
+					// Keep top-level legacy Maestro fields in sync for CLI parity.
+					updated.MCPServer = pc.MCPServer
+					updated.AllowedTools = slices.Clone(pc.AllowedTools)
+					delete(updated.Providers, uiverify.ProviderMaestro)
+				} else if pc.MCPServer == "" && len(pc.AllowedTools) == 0 {
+					delete(updated.Providers, name)
+				} else {
+					updated.Providers[name] = pc
+				}
+			}
+			if len(updated.Providers) == 0 {
+				updated.Providers = nil
+			}
+		} else {
+			updated.MCPServer = strings.TrimSpace(f.MCPServer)
+			if !f.DefaultTools {
+				updated.AllowedTools = parseToolList(f.AllowedTools)
+			}
+			if updated.Providers != nil {
+				delete(updated.Providers, uiverify.ProviderMaestro)
+				if len(updated.Providers) == 0 {
+					updated.Providers = nil
+				}
+			}
 		}
 		rec := f.RecordVideo
 		updated.RecordVideo = &rec
@@ -302,6 +382,8 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 				Mode:             strings.TrimSpace(f.Mode),
 				AppID:            strings.TrimSpace(f.AppID),
 				URL:              strings.TrimSpace(f.URL),
+				AllowedOrigins:   parseToolList(f.AllowedOrigins),
+				Viewport:         strings.TrimSpace(f.Viewport),
 				Device:           strings.TrimSpace(f.Device),
 				MCPServer:        strings.TrimSpace(f.MCPServer),
 				Build:            buildCmds,

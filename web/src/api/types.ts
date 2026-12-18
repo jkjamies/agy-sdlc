@@ -854,6 +854,8 @@ export interface ApiRepoUIVerify {
   mode: string;
   appId: string;
   url: string;
+  allowedOrigins?: string;
+  viewport?: string;
   device: string;
   mcpServer: string;
   build: string;
@@ -881,12 +883,23 @@ export interface ApiAgentModelState {
   rules: string;
 }
 
+export interface ApiVerifierProviderState {
+  name: string;
+  label: string;
+  mcpServer: string;
+  defaultMcpServer: string;
+  allowedTools: string;
+  defaultTools: string[];
+  usingDefaultTools: boolean;
+}
+
 export interface ApiVerifierState {
   mcpServer: string;
   defaultMcpServer: string;
   allowedTools: string;
   defaultTools: string[];
   usingDefaultTools: boolean;
+  providers?: Record<string, ApiVerifierProviderState>;
   recordVideo: boolean;
   defaultMode: string;
   maxVideoMb: string;

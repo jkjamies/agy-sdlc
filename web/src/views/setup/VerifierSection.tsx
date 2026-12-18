@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClient, ApiError } from "../../api/client";
-import type { ApiVerifierState } from "../../api/types";
+import type { ApiVerifierProviderState, ApiVerifierState } from "../../api/types";
 import { SetupSwitch } from "./SetupSwitch";
 
 interface VerifierSectionProps {
@@ -11,12 +11,40 @@ interface VerifierSectionProps {
 }
 
 const KNOWN_TOOL_DESCRIPTIONS: Record<string, string> = {
+  // Maestro (iOS / Android)
   list_devices: "Discover connected iOS simulators and Android emulators.",
   inspect_screen: "Inspect the live view hierarchy and element states.",
   take_screenshot: "Capture a live screen image for visual checks.",
   run: "Execute inline Maestro YAML gestures, assertions, and - takeScreenshot captures.",
   cheat_sheet: "Look up Maestro YAML command syntax and selectors.",
+  // Playwright (Web)
+  browser_navigate: "Navigate to a target web URL within allowed origins.",
+  browser_navigate_back: "Navigate back in browser history.",
+  browser_snapshot: "Capture the structured accessibility tree for semantic locators.",
+  browser_take_screenshot: "Save a PNG screenshot of the live web page for visual checks.",
+  browser_click: "Click an element by accessibility role or ref.",
+  browser_type: "Type text into an input element.",
+  browser_fill_form: "Fill multiple form inputs in a single action.",
+  browser_press_key: "Send keyboard keys (Enter, Escape, Tab, shortcuts).",
+  browser_select_option: "Select an option in a dropdown menu.",
+  browser_hover: "Hover over an element to inspect tooltips or menus.",
+  browser_wait_for: "Wait for text or UI state transitions to settle.",
+  browser_console_messages: "Inspect browser console errors and warnings.",
+  browser_network_requests: "Inspect network requests and detect 4xx/5xx API errors.",
+  browser_resize: "Resize the browser viewport for responsive checks.",
+  browser_tabs: "Inspect or switch open browser tabs.",
 };
+
+interface ProviderDraft {
+  name: string;
+  label: string;
+  mcpServer: string;
+  defaultMcpServer: string;
+  defaultTools: string[];
+  usingDefaultTools: boolean;
+  selectedTools: Set<string>;
+  customTools: string;
+}
 
 function parseToolList(raw: string): string[] {
   return raw
@@ -33,16 +61,16 @@ function normalizeBareTool(spec: string, server: string): string {
   return spec;
 }
 
-function splitVerifierTools(
-  verifier: ApiVerifierState,
+function splitProviderTools(
+  spec: ApiVerifierProviderState,
 ): { selected: Set<string>; customText: string } {
-  const defaults = verifier.defaultTools;
+  const defaults = spec.defaultTools;
   const defaultSet = new Set(defaults);
-  const server = (verifier.mcpServer || verifier.defaultMcpServer || "maestro").trim();
-  if (verifier.usingDefaultTools || !verifier.allowedTools.trim()) {
+  const server = (spec.mcpServer || spec.defaultMcpServer || spec.name).trim();
+  if (spec.usingDefaultTools || !spec.allowedTools.trim()) {
     return { selected: new Set(defaults), customText: "" };
   }
-  const parsed = parseToolList(verifier.allowedTools);
+  const parsed = parseToolList(spec.allowedTools);
   const selected = new Set<string>();
   const custom: string[] = [];
   for (const raw of parsed) {
@@ -56,18 +84,55 @@ function splitVerifierTools(
   return { selected, customText: custom.join("\n") };
 }
 
+function buildProviderDrafts(verifier: ApiVerifierState): Record<string, ProviderDraft> {
+  const specs: ApiVerifierProviderState[] = [];
+  if (verifier.providers && Object.keys(verifier.providers).length > 0) {
+    const order = ["maestro", "playwright"];
+    for (const key of order) {
+      if (verifier.providers[key]) specs.push(verifier.providers[key]);
+    }
+    for (const [key, val] of Object.entries(verifier.providers)) {
+      if (!order.includes(key)) specs.push(val);
+    }
+  } else {
+    specs.push({
+      name: "maestro",
+      label: "Maestro (iOS / Android)",
+      mcpServer: verifier.mcpServer,
+      defaultMcpServer: verifier.defaultMcpServer || "maestro",
+      allowedTools: verifier.allowedTools,
+      defaultTools: verifier.defaultTools,
+      usingDefaultTools: verifier.usingDefaultTools,
+    });
+  }
+
+  const out: Record<string, ProviderDraft> = {};
+  for (const spec of specs) {
+    const split = splitProviderTools(spec);
+    out[spec.name] = {
+      name: spec.name,
+      label: spec.label || spec.name,
+      mcpServer: spec.mcpServer,
+      defaultMcpServer: spec.defaultMcpServer || spec.name,
+      defaultTools: spec.defaultTools,
+      usingDefaultTools: spec.usingDefaultTools,
+      selectedTools: split.selected,
+      customTools: split.customText,
+    };
+  }
+  return out;
+}
+
 export function VerifierSection({
   client,
   verifier,
   onToast,
   onRefresh,
 }: VerifierSectionProps) {
-  const initialTools = useMemo(() => splitVerifierTools(verifier), [verifier]);
-  const [mcpServer, setMcpServer] = useState(verifier.mcpServer);
+  const initialDrafts = useMemo(() => buildProviderDrafts(verifier), [verifier]);
+  const [providers, setProviders] = useState<Record<string, ProviderDraft>>(initialDrafts);
   const [defaultMode, setDefaultMode] = useState(verifier.defaultMode || "gate");
   const [recordVideo, setRecordVideo] = useState(verifier.recordVideo);
-  const [selectedTools, setSelectedTools] = useState<Set<string>>(initialTools.selected);
-  const [customTools, setCustomTools] = useState(initialTools.customText);
   const [maxVideoMb, setMaxVideoMb] = useState(verifier.maxVideoMb);
   const [maxScreenshotMb, setMaxScreenshotMb] = useState(verifier.maxScreenshotMb);
   const [maxScreenshots, setMaxScreenshots] = useState(verifier.maxScreenshots);
@@ -77,50 +142,79 @@ export function VerifierSection({
 
   useEffect(() => {
     if (dirtyRef.current) return;
-    const split = splitVerifierTools(verifier);
-    setMcpServer(verifier.mcpServer);
+    setProviders(buildProviderDrafts(verifier));
     setDefaultMode(verifier.defaultMode || "gate");
     setRecordVideo(verifier.recordVideo);
-    setSelectedTools(split.selected);
-    setCustomTools(split.customText);
     setMaxVideoMb(verifier.maxVideoMb);
     setMaxScreenshotMb(verifier.maxScreenshotMb);
     setMaxScreenshots(verifier.maxScreenshots);
     setDefaultTimeout(verifier.defaultTimeout);
   }, [verifier]);
 
-  const effectiveServer = (mcpServer || verifier.defaultMcpServer || "maestro").trim();
-  const customParsed = parseToolList(customTools);
-  const matchesDefaults =
-    customParsed.length === 0 &&
-    selectedTools.size === verifier.defaultTools.length &&
-    verifier.defaultTools.every((t) => selectedTools.has(t));
+  const providerList = Object.values(providers);
 
-  const toggleCapability = (tool: string, checked: boolean) => {
+  const patchProvider = (name: string, patch: Partial<ProviderDraft>) => {
     dirtyRef.current = true;
-    setSelectedTools((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(tool);
-      else next.delete(tool);
-      return next;
+    setProviders((prev) => {
+      const cur = prev[name];
+      if (!cur) return prev;
+      return { ...prev, [name]: { ...cur, ...patch } };
     });
   };
 
-  const saveVerifier = async (resetTools = false) => {
+  const toggleCapability = (providerName: string, tool: string, checked: boolean) => {
+    dirtyRef.current = true;
+    setProviders((prev) => {
+      const cur = prev[providerName];
+      if (!cur) return prev;
+      const next = new Set(cur.selectedTools);
+      if (checked) next.add(tool);
+      else next.delete(tool);
+      return { ...prev, [providerName]: { ...cur, selectedTools: next } };
+    });
+  };
+
+  const saveVerifier = async (resetProvider?: string) => {
     if (busy) return;
-    const orderedBuiltins = verifier.defaultTools.filter((t) => selectedTools.has(t));
-    const combined = [...orderedBuiltins, ...customParsed];
-    if (!resetTools && combined.length === 0) {
-      onToast("error", "Enable at least one verifier MCP capability or add a custom tool.");
-      return;
+    const payloadProviders: Record<
+      string,
+      { mcpServer: string; allowedTools: string; defaultTools: boolean }
+    > = {};
+
+    for (const draft of providerList) {
+      const resetThis = resetProvider === draft.name;
+      const customParsed = parseToolList(draft.customTools);
+      const orderedBuiltins = draft.defaultTools.filter((t) => draft.selectedTools.has(t));
+      const combined = [...orderedBuiltins, ...customParsed];
+      if (!resetThis && combined.length === 0) {
+        onToast("error", "Enable at least one verifier MCP capability or add a custom tool.");
+        return;
+      }
+      const matchesDefaults =
+        customParsed.length === 0 &&
+        draft.selectedTools.size === draft.defaultTools.length &&
+        draft.defaultTools.every((t) => draft.selectedTools.has(t));
+      const useDefaults = resetThis || (matchesDefaults && draft.usingDefaultTools);
+      payloadProviders[draft.name] = {
+        mcpServer: draft.mcpServer,
+        allowedTools: useDefaults ? "" : combined.join("\n"),
+        defaultTools: resetThis,
+      };
     }
+
+    const maestroPayload = payloadProviders.maestro ?? {
+      mcpServer: verifier.mcpServer,
+      allowedTools: verifier.allowedTools,
+      defaultTools: resetProvider === "maestro",
+    };
+
     setBusy(true);
     try {
-      const useDefaults = resetTools || (matchesDefaults && verifier.usingDefaultTools);
       const res = await client.postSetup("verifier", {
-        mcpServer,
-        allowedTools: useDefaults ? "" : combined.join("\n"),
-        defaultTools: resetTools,
+        mcpServer: maestroPayload.mcpServer,
+        allowedTools: maestroPayload.allowedTools,
+        defaultTools: maestroPayload.defaultTools,
+        providers: verifier.providers ? payloadProviders : undefined,
         recordVideo,
         defaultMode,
         maxVideoMb,
@@ -142,38 +236,21 @@ export function VerifierSection({
     <div className="space-y-5" data-testid="setup-verifier-section">
       <section className="surface-card p-4 space-y-4">
         <div>
-          <h2 className="text-base font-bold">UI Verifier &amp; Maestro MCP</h2>
+          <h2 className="text-base font-bold">UI Verifier &amp; MCP Drivers</h2>
           <p className="text-xs text-[var(--muted)] mt-0.5">
-            Global driver settings shared across UI verification and bug reproduction flows,
-            inherited by repositories unless overridden per repo.
+            Global driver settings for Maestro (iOS / Android) and Playwright (Web), shared across
+            post-edit verification and pre-planning bug reproduction unless overridden per repo.
           </p>
         </div>
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void saveVerifier(false);
+            void saveVerifier();
           }}
           className="space-y-4 text-xs"
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="font-semibold text-[var(--muted)]">
-                MCP server (default: {verifier.defaultMcpServer || "maestro"})
-              </span>
-              <input
-                type="text"
-                disabled={busy}
-                placeholder={verifier.defaultMcpServer || "maestro"}
-                className="field-input w-full font-mono text-xs"
-                value={mcpServer}
-                onChange={(e) => {
-                  dirtyRef.current = true;
-                  setMcpServer(e.target.value);
-                }}
-              />
-            </label>
-
             <label className="space-y-1">
               <span className="font-semibold text-[var(--muted)]">Default enforcement mode</span>
               <select
@@ -190,96 +267,125 @@ export function VerifierSection({
                 <option value="off">off</option>
               </select>
             </label>
+
+            <div className="surface-card p-3 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold">Record screen video by default</div>
+                <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                  Mobile simctl / adb MP4 recordings (local dashboard only).
+                </p>
+              </div>
+              <SetupSwitch
+                checked={recordVideo}
+                disabled={busy}
+                label="Record screen video by default"
+                onCheckedChange={(on) => {
+                  dirtyRef.current = true;
+                  setRecordVideo(on);
+                }}
+              />
+            </div>
           </div>
 
-          <div className="surface-card p-3.5 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-xs font-semibold">Record screen video by default</div>
-              <p className="text-[11px] text-[var(--muted)] mt-0.5">
-                Capture harness-owned MP4 recordings locally via simctl / adb screenrecord (kept on
-                this dashboard only).
-              </p>
-            </div>
-            <SetupSwitch
-              checked={recordVideo}
-              disabled={busy}
-              label="Record screen video by default"
-              onCheckedChange={(on) => {
-                dirtyRef.current = true;
-                setRecordVideo(on);
-              }}
-            />
-          </div>
+          {/* Per-provider MCP server & capability allowlists */}
+          <div className="space-y-4">
+            {providerList.map((draft) => {
+              const effectiveServer = (draft.mcpServer || draft.defaultMcpServer || draft.name).trim();
+              const customParsed = parseToolList(draft.customTools);
+              const matchesDefaults =
+                customParsed.length === 0 &&
+                draft.selectedTools.size === draft.defaultTools.length &&
+                draft.defaultTools.every((t) => draft.selectedTools.has(t));
+              const customInputId = `verifier-allowed-tools-${draft.name}`;
 
-          {/* Capability switches aligned with Hydrator MCP allowlist */}
-          <div className="rounded-lg border border-[var(--line)] overflow-hidden">
-            <div className="px-3.5 py-2.5 bg-[var(--raised)] flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono font-semibold">{effectiveServer}</span>
-                <span className="pill pill-muted">local verifier capabilities</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-[var(--muted)] tabular-nums">
-                  {selectedTools.size}/{verifier.defaultTools.length}
-                </span>
-                {!matchesDefaults || !verifier.usingDefaultTools ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy}
-                    onClick={() => void saveVerifier(true)}
-                  >
-                    Reset to default tools
-                  </button>
-                ) : null}
-              </div>
-            </div>
-            <div className="p-3.5 space-y-3 border-t border-[var(--line)]">
-              <ul className="space-y-2 list-none m-0 p-0">
-                {verifier.defaultTools.map((tool) => (
-                  <li key={tool} className="flex items-start gap-2.5">
-                    <SetupSwitch
-                      checked={selectedTools.has(tool)}
-                      disabled={busy}
-                      label={`Enable ${effectiveServer}/${tool}`}
-                      onCheckedChange={(on) => toggleCapability(tool, on)}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-mono font-medium break-all">{tool}</div>
-                      {KNOWN_TOOL_DESCRIPTIONS[tool] ? (
-                        <p className="text-[11px] text-[var(--muted)]">
-                          {KNOWN_TOOL_DESCRIPTIONS[tool]}
-                        </p>
+              return (
+                <div
+                  key={draft.name}
+                  className="rounded-lg border border-[var(--line)] overflow-hidden"
+                  data-testid={`verifier-provider-${draft.name}`}
+                >
+                  <div className="px-3.5 py-2.5 bg-[var(--raised)] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold">{draft.label}</span>
+                      <span className="font-mono text-[11px] pill pill-muted">{effectiveServer}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[var(--muted)] tabular-nums">
+                        {draft.selectedTools.size}/{draft.defaultTools.length}
+                      </span>
+                      {!matchesDefaults || !draft.usingDefaultTools ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={busy}
+                          onClick={() => void saveVerifier(draft.name)}
+                        >
+                          Reset {draft.name} defaults
+                        </button>
                       ) : null}
                     </div>
-                  </li>
-                ))}
-              </ul>
+                  </div>
 
-              <details className="pt-2 border-t border-[var(--line)]" open={customParsed.length > 0}>
-                <summary className="cursor-pointer select-none font-semibold text-[var(--muted)]">
-                  Additional custom MCP tools{customParsed.length > 0 ? ` (${customParsed.length})` : ""}
-                </summary>
-                <div className="mt-2 space-y-1">
-                  <label htmlFor="verifier-allowed-tools" className="text-[11px] text-[var(--muted)] block">
-                    Optional extra tools (one per line or comma-separated, e.g.{" "}
-                    <span className="font-mono">server/tool</span>)
-                  </label>
-                  <textarea
-                    id="verifier-allowed-tools"
-                    rows={3}
-                    disabled={busy}
-                    placeholder="custom_tool"
-                    className="field-input w-full font-mono text-xs leading-relaxed"
-                    value={customTools}
-                    onChange={(e) => {
-                      dirtyRef.current = true;
-                      setCustomTools(e.target.value);
-                    }}
-                  />
+                  <div className="p-3.5 space-y-3 border-t border-[var(--line)]">
+                    <label className="space-y-1 block">
+                      <span className="font-semibold text-[var(--muted)]">
+                        MCP server (default: {draft.defaultMcpServer})
+                      </span>
+                      <input
+                        type="text"
+                        disabled={busy}
+                        placeholder={draft.defaultMcpServer}
+                        className="field-input w-full sm:max-w-sm font-mono text-xs"
+                        value={draft.mcpServer}
+                        onChange={(e) => patchProvider(draft.name, { mcpServer: e.target.value })}
+                      />
+                    </label>
+
+                    <ul className="space-y-2 list-none m-0 p-0">
+                      {draft.defaultTools.map((tool) => (
+                        <li key={tool} className="flex items-start gap-2.5">
+                          <SetupSwitch
+                            checked={draft.selectedTools.has(tool)}
+                            disabled={busy}
+                            label={`Enable ${effectiveServer}/${tool}`}
+                            onCheckedChange={(on) => toggleCapability(draft.name, tool, on)}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-mono font-medium break-all">{tool}</div>
+                            {KNOWN_TOOL_DESCRIPTIONS[tool] ? (
+                              <p className="text-[11px] text-[var(--muted)]">
+                                {KNOWN_TOOL_DESCRIPTIONS[tool]}
+                              </p>
+                            ) : null}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <details className="pt-2 border-t border-[var(--line)]" open={customParsed.length > 0}>
+                      <summary className="cursor-pointer select-none font-semibold text-[var(--muted)]">
+                        Additional custom MCP tools{customParsed.length > 0 ? ` (${customParsed.length})` : ""}
+                      </summary>
+                      <div className="mt-2 space-y-1">
+                        <label htmlFor={customInputId} className="text-[11px] text-[var(--muted)] block">
+                          Optional extra tools (one per line or comma-separated, e.g.{" "}
+                          <span className="font-mono">server/tool</span>)
+                        </label>
+                        <textarea
+                          id={customInputId}
+                          rows={2}
+                          disabled={busy}
+                          placeholder="custom_tool"
+                          className="field-input w-full font-mono text-xs leading-relaxed"
+                          value={draft.customTools}
+                          onChange={(e) => patchProvider(draft.name, { customTools: e.target.value })}
+                        />
+                      </div>
+                    </details>
+                  </div>
                 </div>
-              </details>
-            </div>
+              );
+            })}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">

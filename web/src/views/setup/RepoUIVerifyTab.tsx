@@ -18,6 +18,8 @@ function emptyVerify(uv?: ApiRepoUIVerify): ApiRepoUIVerify {
     mode: uv?.mode ?? "",
     appId: uv?.appId ?? "",
     url: uv?.url ?? "",
+    allowedOrigins: uv?.allowedOrigins ?? "",
+    viewport: uv?.viewport ?? "",
     device: uv?.device ?? "",
     mcpServer: uv?.mcpServer ?? "",
     build: uv?.build ?? "",
@@ -57,6 +59,18 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
     setForm((f) => ({ ...f, ...patch }));
   };
 
+  const isWeb = form.provider === "playwright" || form.platform === "web";
+
+  const handleProviderChange = (nextProvider: string) => {
+    const patch: Partial<ApiRepoUIVerify> = { provider: nextProvider };
+    if (nextProvider === "playwright" && form.platform !== "web") {
+      patch.platform = "web";
+    } else if (nextProvider === "maestro" && form.platform === "web") {
+      patch.platform = "";
+    }
+    patchForm(patch);
+  };
+
   const submit = async (off: boolean) => {
     if (busy) return;
     setBusy(true);
@@ -69,6 +83,8 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
         mode: form.mode,
         appId: form.appId,
         url: form.url,
+        allowedOrigins: form.allowedOrigins ?? "",
+        viewport: form.viewport ?? "",
         device: form.device,
         mcpServer: form.mcpServer,
         build: form.build,
@@ -102,7 +118,7 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
             disabled={busy}
             className="field-input w-full text-xs"
             value={form.provider}
-            onChange={(e) => patchForm({ provider: e.target.value })}
+            onChange={(e) => handleProviderChange(e.target.value)}
           >
             <option value="">Off</option>
             <option value="maestro">maestro</option>
@@ -139,52 +155,109 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
         </label>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label className="space-y-1">
-          <span className="font-semibold text-[var(--muted)]">App ID (iOS / Android)</span>
-          <input
-            type="text"
-            disabled={busy}
-            placeholder="com.example.app"
-            className="field-input w-full font-mono text-xs"
-            value={form.appId}
-            onChange={(e) => patchForm({ appId: e.target.value })}
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="font-semibold text-[var(--muted)]">Target URL (web)</span>
-          <input
-            type="text"
-            disabled={busy}
-            placeholder="http://127.0.0.1:3000"
-            className="field-input w-full font-mono text-xs"
-            value={form.url}
-            onChange={(e) => patchForm({ url: e.target.value })}
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="font-semibold text-[var(--muted)]">Device name / UDID</span>
-          <input
-            type="text"
-            disabled={busy}
-            placeholder="Auto-detect booted device"
-            className="field-input w-full font-mono text-xs"
-            value={form.device}
-            onChange={(e) => patchForm({ device: e.target.value })}
-          />
-        </label>
-        <label className="space-y-1">
-          <span className="font-semibold text-[var(--muted)]">MCP server override</span>
-          <input
-            type="text"
-            disabled={busy}
-            placeholder="Inherit global"
-            className="field-input w-full font-mono text-xs"
-            value={form.mcpServer}
-            onChange={(e) => patchForm({ mcpServer: e.target.value })}
-          />
-        </label>
-      </div>
+      {isWeb ? (
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label className="space-y-1 sm:col-span-2">
+              <span className="font-semibold text-[var(--muted)]">
+                Target URL (supports $AGY_TARGET_PORT or :0)
+              </span>
+              <input
+                type="text"
+                disabled={busy}
+                placeholder="http://127.0.0.1:3000"
+                className="field-input w-full font-mono text-xs"
+                value={form.url}
+                onChange={(e) => patchForm({ url: e.target.value })}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-[var(--muted)]">Viewport (WxH)</span>
+              <input
+                type="text"
+                disabled={busy}
+                placeholder="1280x720"
+                className="field-input w-full font-mono text-xs"
+                value={form.viewport ?? ""}
+                onChange={(e) => patchForm({ viewport: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="font-semibold text-[var(--muted)]">
+                Allowed origins (one per line, target URL always allowed)
+              </span>
+              <textarea
+                rows={2}
+                disabled={busy}
+                placeholder="http://127.0.0.1:4000"
+                className="field-input w-full font-mono text-xs"
+                value={form.allowedOrigins ?? ""}
+                onChange={(e) => patchForm({ allowedOrigins: e.target.value })}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="font-semibold text-[var(--muted)]">MCP server override</span>
+              <input
+                type="text"
+                disabled={busy}
+                placeholder="Inherit global (playwright)"
+                className="field-input w-full font-mono text-xs"
+                value={form.mcpServer}
+                onChange={(e) => patchForm({ mcpServer: e.target.value })}
+              />
+            </label>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">App ID (iOS / Android)</span>
+            <input
+              type="text"
+              disabled={busy}
+              placeholder="com.example.app"
+              className="field-input w-full font-mono text-xs"
+              value={form.appId}
+              onChange={(e) => patchForm({ appId: e.target.value })}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">Target URL (web)</span>
+            <input
+              type="text"
+              disabled={busy}
+              placeholder="http://127.0.0.1:3000"
+              className="field-input w-full font-mono text-xs"
+              value={form.url}
+              onChange={(e) => patchForm({ url: e.target.value })}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">Device name / UDID</span>
+            <input
+              type="text"
+              disabled={busy}
+              placeholder="Auto-detect booted device"
+              className="field-input w-full font-mono text-xs"
+              value={form.device}
+              onChange={(e) => patchForm({ device: e.target.value })}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">MCP server override</span>
+            <input
+              type="text"
+              disabled={busy}
+              placeholder="Inherit global"
+              className="field-input w-full font-mono text-xs"
+              value={form.mcpServer}
+              onChange={(e) => patchForm({ mcpServer: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <label className="space-y-1">
@@ -243,14 +316,15 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
         <div>
           <div className="text-xs font-semibold">Reproduce bugs before planning</div>
           <p className="text-[11px] text-[var(--muted)] mt-0.5">
-            Run a clean base-branch Maestro reproduction pass on triaged UI bugs before writing a plan, and replay it Red → Green after review.
+            Run a clean base-branch Maestro or Playwright reproduction pass on triaged UI bugs
+            before writing a plan, and replay it Red → Green after review.
           </p>
         </div>
         <SetupSwitch
           checked={form.reproduceBugs ?? false}
           disabled={busy}
           label="Reproduce bugs before planning"
-          onCheckedChange={(on) => setForm((f) => ({ ...f, reproduceBugs: on }))}
+          onCheckedChange={(on) => patchForm({ reproduceBugs: on })}
         />
       </div>
 
@@ -259,8 +333,8 @@ export function RepoUIVerifyTab({ client, repo, onToast, onRefresh }: RepoUIVeri
           [
             ["build", "Build commands (one argv command per line)"],
             ["install", "Install commands"],
-            ["start", "Start commands"],
-            ["readyCheck", "Ready-check commands"],
+            ["start", isWeb ? "Start commands (run in background, e.g. npx next start -p $AGY_TARGET_PORT)" : "Start commands"],
+            ["readyCheck", isWeb ? "Ready-check commands (optional; built-in HTTP probe runs by default)" : "Ready-check commands"],
             ["teardown", "Teardown commands"],
           ] as Array<[keyof ApiRepoUIVerify, string]>
         ).map(([field, label]) => (
