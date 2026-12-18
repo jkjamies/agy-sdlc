@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -45,5 +46,31 @@ func TestExecuteTaskStagesVerifyDirWhenUIVerifyEnabled(t *testing.T) {
 	}
 	if res.Outcome != task.Failed {
 		t.Fatalf("outcome = %q, want failed (missing clone URL)", res.Outcome)
+	}
+
+	// Dynamic VerifierConfig reload is invoked per task and fails explicitly on load error.
+	reloads := 0
+	w.VerifierConfig = func() (*uiverify.GlobalConfig, error) {
+		reloads++
+		return nil, errors.New("corrupt orchestrator.json")
+	}
+	if _, err := w.executeTask(context.Background(), nil, "", tk, cfg); err == nil {
+		t.Fatal("executeTask with failing VerifierConfig = nil, want error")
+	}
+	if reloads != 1 {
+		t.Fatalf("VerifierConfig reloads = %d, want 1", reloads)
+	}
+
+	// Dynamic VerifierConfig reload happy path passes loaded config through executeTask.
+	w.VerifierConfig = func() (*uiverify.GlobalConfig, error) {
+		reloads++
+		return &uiverify.GlobalConfig{MCPServer: "maestro-reloaded"}, nil
+	}
+	res2, err := w.executeTask(context.Background(), nil, "", tk, cfg)
+	if err != nil || res2.Outcome != task.Failed {
+		t.Fatalf("executeTask(loaded VerifierConfig) = (%q, %v), want (failed, nil)", res2.Outcome, err)
+	}
+	if reloads != 2 {
+		t.Fatalf("VerifierConfig reloads = %d, want 2", reloads)
 	}
 }

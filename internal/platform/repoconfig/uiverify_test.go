@@ -1,6 +1,7 @@
 package repoconfig
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +94,20 @@ func TestUIVerifyConfigValidationAndHelpers(t *testing.T) {
 	badJSON := []byte(`{"name":"app","clone_url":"git@github.com:o/app.git","base_branch":"main","blocking_severities":["critical"],"ui_verify":{"provider":"maestro","unknown_field":true}}`)
 	if _, err := Parse(badJSON, "app"); err == nil {
 		t.Fatal("expected unknown field in ui_verify to be rejected")
+	}
+
+	secret := "ghp_" + strings.Repeat("s", 36)
+	secretCfg := &UIVerifyConfig{
+		Provider:  secret,
+		Mode:      secret,
+		Platform:  secret,
+		MCPServer: "!" + secret,
+		Device:    "bad\n" + secret,
+		Model:     "--" + secret,
+		AppID:     "bad " + secret,
+		URL:       "http://[::1/" + secret,
+	}
+	if err := secretCfg.Validate(); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("UIVerifyConfig.Validate leaked secret or succeeded: %v", err)
 	}
 }

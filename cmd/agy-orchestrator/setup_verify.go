@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/page"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -88,26 +89,104 @@ func fillRepoUIVerifyState(r *page.RepoState, g githubRepo) {
 	}
 }
 
+func needsCommandQuote(r rune) bool {
+	return unicode.IsSpace(r) || unicode.IsControl(r) || r == '"' || r == '\'' || r == '\\'
+}
+
+func formatCommandArg(arg string) string {
+	if arg == "" || strings.ContainsFunc(arg, needsCommandQuote) {
+		return strconv.Quote(arg)
+	}
+	return arg
+}
+
 func formatCommandLines(cmds []repoconfig.Command) string {
 	lines := make([]string, 0, len(cmds))
 	for _, c := range cmds {
-		if len(c) > 0 {
-			lines = append(lines, strings.Join(c, " "))
+		if len(c) == 0 {
+			continue
 		}
+		parts := make([]string, len(c))
+		for i, arg := range c {
+			parts[i] = formatCommandArg(arg)
+		}
+		lines = append(lines, strings.Join(parts, " "))
 	}
 	return strings.Join(lines, "\n")
 }
 
-func parseCommandLines(raw string) []repoconfig.Command {
+func parseCommandLine(line string) (repoconfig.Command, error) {
+	var args repoconfig.Command
+	for i := 0; i < len(line); {
+		for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+			i++
+		}
+		if i >= len(line) {
+			break
+		}
+		var tok strings.Builder
+		for i < len(line) && line[i] != ' ' && line[i] != '\t' {
+			switch line[i] {
+			case '"':
+				end := i + 1
+				for end < len(line) {
+					if line[end] == '\\' {
+						end += 2
+						continue
+					}
+					if line[end] == '"' {
+						break
+					}
+					end++
+				}
+				if end >= len(line) || line[end] != '"' {
+					return nil, fmt.Errorf("unterminated double quote in command %q", line)
+				}
+				unq, err := strconv.Unquote(line[i : end+1])
+				if err != nil {
+					return nil, fmt.Errorf("invalid quoted argument in command %q: %w", line, err)
+				}
+				tok.WriteString(unq)
+				i = end + 1
+			case '\'':
+				end := i + 1
+				for end < len(line) && line[end] != '\'' {
+					end++
+				}
+				if end >= len(line) {
+					return nil, fmt.Errorf("unterminated single quote in command %q", line)
+				}
+				tok.WriteString(line[i+1 : end])
+				i = end + 1
+			case '\\':
+				if i+1 >= len(line) {
+					return nil, fmt.Errorf("dangling backslash in command %q", line)
+				}
+				tok.WriteByte(line[i+1])
+				i += 2
+			default:
+				tok.WriteByte(line[i])
+				i++
+			}
+		}
+		args = append(args, tok.String())
+	}
+	return args, nil
+}
+
+func parseCommandLines(field, raw string) ([]repoconfig.Command, error) {
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	var out []repoconfig.Command
 	for _, line := range strings.Split(raw, "\n") {
-		fields := strings.Fields(line)
+		fields, err := parseCommandLine(line)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", field, err)
+		}
 		if len(fields) > 0 {
-			out = append(out, repoconfig.Command(fields))
+			out = append(out, fields)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func parseToolList(raw string) []string {
@@ -196,6 +275,26 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 		if f.Off || strings.TrimSpace(f.Provider) == "" || strings.TrimSpace(f.Provider) == uiverify.ProviderOff {
 			cur.UIVerify = nil
 		} else {
+			buildCmds, err := parseCommandLines("build", f.Build)
+			if err != nil {
+				return nil, false, err
+			}
+			installCmds, err := parseCommandLines("install", f.Install)
+			if err != nil {
+				return nil, false, err
+			}
+			startCmds, err := parseCommandLines("start", f.Start)
+			if err != nil {
+				return nil, false, err
+			}
+			readyCmds, err := parseCommandLines("ready_check", f.ReadyCheck)
+			if err != nil {
+				return nil, false, err
+			}
+			teardownCmds, err := parseCommandLines("teardown", f.Teardown)
+			if err != nil {
+				return nil, false, err
+			}
 			uv := &repoconfig.UIVerifyConfig{
 				Provider:         strings.TrimSpace(f.Provider),
 				Platform:         strings.TrimSpace(f.Platform),
@@ -204,11 +303,11 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 				URL:              strings.TrimSpace(f.URL),
 				Device:           strings.TrimSpace(f.Device),
 				MCPServer:        strings.TrimSpace(f.MCPServer),
-				Build:            parseCommandLines(f.Build),
-				Install:          parseCommandLines(f.Install),
-				Start:            parseCommandLines(f.Start),
-				ReadyCheck:       parseCommandLines(f.ReadyCheck),
-				Teardown:         parseCommandLines(f.Teardown),
+				Build:            buildCmds,
+				Install:          installCmds,
+				Start:            startCmds,
+				ReadyCheck:       readyCmds,
+				Teardown:         teardownCmds,
 				StrictDeviations: f.StrictDeviations,
 				Model:            strings.TrimSpace(f.Model),
 			}

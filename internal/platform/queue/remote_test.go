@@ -1195,4 +1195,40 @@ func TestFinishShipsAndArchivesVerifyArtifacts(t *testing.T) {
 			t.Errorf("expected shipped file %s: %v", rel, err)
 		}
 	}
+
+	// Enforce core-file and verification-file caps separately even when total <= maxReportFiles.
+	if err := q.Push(task.Task{ID: "UI-LIMITS", Kind: task.KindNew, Repo: "r", BaseRef: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	_, claim2, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim(limits): ok=%v err=%v", ok, err)
+	}
+	tooManyVerify := []File{{Name: layout.ResultFile, Data: []byte(`{}`)}}
+	for i := range maxVerifyFiles + 1 {
+		tooManyVerify = append(tooManyVerify, File{Name: fmt.Sprintf("verify/shot-%02d.png", i), Data: []byte("png")})
+	}
+	_, err = rem.call("/v1/finish/"+claim2, finishRequest{
+		Done:  Done{TaskID: "UI-LIMITS", Outcome: task.ReadyForPR, Reason: "ok"},
+		Files: tooManyVerify,
+	}, &struct {
+		OK bool `json:"ok"`
+	}{})
+	if !Refused(err) || !strings.Contains(err.Error(), "verification files") {
+		t.Fatalf("Finish(11 verify files) = %v, want Refused verification files limit", err)
+	}
+
+	tooManyCore := make([]File, 0, maxFiles+1)
+	for i := range maxFiles + 1 {
+		tooManyCore = append(tooManyCore, File{Name: fmt.Sprintf("logs/extra-%d.log", i), Data: []byte("log")})
+	}
+	_, err = rem.call("/v1/finish/"+claim2, finishRequest{
+		Done:  Done{TaskID: "UI-LIMITS", Outcome: task.ReadyForPR, Reason: "ok"},
+		Files: tooManyCore,
+	}, &struct {
+		OK bool `json:"ok"`
+	}{})
+	if !Refused(err) || !strings.Contains(err.Error(), "core files") {
+		t.Fatalf("Finish(5 core files) = %v, want Refused core files limit", err)
+	}
 }

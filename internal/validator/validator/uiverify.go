@@ -1,6 +1,7 @@
 package validator
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -126,7 +127,7 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 			return &Outcome{
 				Kind:        KindNeedsHuman,
 				TaskOutcome: task.NeedsHuman,
-				Reason:      "UI verification passed with deviations while strict_deviations is enabled: " + res.Summary,
+				Reason:      "UI verification passed with deviations while strict_deviations is enabled: " + scrubVerifyLine(res.Summary),
 				WithPatch:   true,
 				Patch:       patch,
 				Files:       files,
@@ -140,7 +141,7 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 			return &Outcome{
 				Kind:        KindNeedsHuman,
 				TaskOutcome: task.NeedsHuman,
-				Reason:      fmt.Sprintf("UI verification failed after %d fix round(s): %s", v.verifyFixes, res.Summary),
+				Reason:      fmt.Sprintf("UI verification failed after %d fix round(s): %s", v.verifyFixes, scrubVerifyLine(res.Summary)),
 				WithPatch:   true,
 				Patch:       patch,
 				Files:       files,
@@ -164,7 +165,7 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 		return &Outcome{
 			Kind:        KindNeedsHuman,
 			TaskOutcome: task.NeedsHuman,
-			Reason:      "UI verification was unverifiable: " + res.Summary,
+			Reason:      "UI verification was unverifiable: " + scrubVerifyLine(res.Summary),
 			WithPatch:   true,
 			Patch:       patch,
 			Files:       files,
@@ -203,6 +204,15 @@ func (v *Validator) checkPostUIVerifyGuards(ctx context.Context, round *task.Rou
 	if len(links) > 0 {
 		round.Verdict = "UI verification added symlinks"
 		return &Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Patch: patch, Files: files, Reason: "UI verification target build added symlinks: " + strings.Join(links, ", ")}
+	}
+	after, _, err := v.Repo.Patch(ctx, v.BaseSHA)
+	if err != nil {
+		round.Verdict = "could not package change after UI verification"
+		return &Outcome{Kind: KindFailed, TaskOutcome: task.Failed, FailWithPatch: true, Patch: patch, Files: files, Reason: "package change after UI verification: " + err.Error()}
+	}
+	if !bytes.Equal(after, patch) {
+		round.Verdict = "tree changed during UI verification"
+		return &Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Patch: patch, Files: files, Reason: "the working tree changed during UI verification, so the verified build does not match the patch"}
 	}
 	return nil
 }

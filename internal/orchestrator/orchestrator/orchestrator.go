@@ -32,6 +32,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
@@ -120,6 +121,10 @@ type Orchestrator struct {
 	// the task is queued, so a change holds from the next one. Nil chooses
 	// by the repo config's model, then task.DefaultModel.
 	AgentModel func() (AgentModel, error)
+	// VerifierConfig reads the global UI verifier settings as each
+	// UI-verify-enabled task is queued so live edits apply without a restart
+	// and two-user workers receive them on task.Task.
+	VerifierConfig func() (*uiverify.GlobalConfig, error)
 	// Prune clears the files a finished record's tasks left, keeping the
 	// record, for records finished PruneAfter ago, once a day. Nil, or
 	// PruneAfter 0, never clears any.
