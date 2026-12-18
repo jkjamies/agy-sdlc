@@ -75,9 +75,13 @@ type Worker struct {
 	// AttachmentFetcher copies a cached attachment from local orchestrator
 	// context storage when serving a local queue in --shared-user mode.
 	AttachmentFetcher func(recordID, name, dstPath string, maxBytes int64) error
-	// Verifier holds global UI verifier defaults (MCP server, tool allowlist,
-	// video recording, media limits) shared across tasks.
+	// Verifier holds static global UI verifier defaults (MCP server, tool
+	// allowlist, video recording, media limits) shared across tasks.
 	Verifier *uiverify.GlobalConfig
+	// VerifierConfig, when set, reloads the global UI verifier settings as
+	// each UI-verify-enabled task starts so live config edits take effect
+	// without restarting serve, failing the task if the config cannot be read.
+	VerifierConfig func() (*uiverify.GlobalConfig, error)
 
 	// Idle is how long Serve waits when the queue is empty; 30 seconds
 	// when zero.
@@ -183,7 +187,16 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
 	var verifyStageDir string
-	if (cfg.UIVerify != nil && cfg.UIVerify.Enabled()) || len(t.ReproScreenshots) > 0 {
+	verifierCfg := w.Verifier
+	uiEnabled := cfg.UIVerify != nil && cfg.UIVerify.Enabled()
+	if uiEnabled && w.VerifierConfig != nil {
+		loaded, verr := w.VerifierConfig()
+		if verr != nil {
+			return task.Result{}, fmt.Errorf("load verifier config: %w", verr)
+		}
+		verifierCfg = loaded
+	}
+	if uiEnabled || len(t.ReproScreenshots) > 0 {
 		verifyStageDir, err = run.MakeVerifyDir()
 		if err != nil {
 			return task.Result{}, err
@@ -206,7 +219,7 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	deps.DiffDir = diffDir
 	deps.LogDir = logDir
 	deps.ContextDir = ctxDir
-	deps.VerifierConfig = w.Verifier
+	deps.VerifierConfig = verifierCfg
 	deps.VerifyStageDir = verifyStageDir
 	if len(t.ReproScreenshots) > 0 {
 		deps.ReproOutDir = filepath.Join(w.Layout.For(t.ID+"-repro").Out, "repro")

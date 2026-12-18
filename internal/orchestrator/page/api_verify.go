@@ -18,6 +18,7 @@ import (
 const (
 	maxVerifyJSONBytes = 1 << 20
 	maxVerifyYAMLBytes = 1 << 20
+	maxVerifyTextRunes = 2000
 )
 
 // VerifierState holds the global UI verifier and Maestro MCP driver settings
@@ -333,8 +334,11 @@ func readVerifyResultJSON(verifyDir string) *uiverify.Result {
 
 func scrubVerifyText(s string) string {
 	cleaned := plain(s)
-	if len(secretscan.Found(cleaned)) > 0 {
+	if len(secretscan.Found(s)) > 0 || len(secretscan.Found(cleaned)) > 0 {
 		return "(withheld: it looked like it held a credential)"
+	}
+	if utf8.RuneCountInString(cleaned) > maxVerifyTextRunes {
+		return string([]rune(cleaned)[:maxVerifyTextRunes])
 	}
 	return cleaned
 }
@@ -351,9 +355,9 @@ func toAPIVerificationPlan(plan *uiverify.Plan) *apiVerificationPlan {
 	scenarios := make([]apiVerificationScenario, 0, len(plan.Scenarios))
 	for _, sc := range plan.Scenarios {
 		scenarios = append(scenarios, apiVerificationScenario{
-			ID:            plain(sc.ID),
+			ID:            scrubVerifyText(sc.ID),
 			Title:         scrubVerifyText(sc.Title),
-			Kind:          plain(sc.Kind),
+			Kind:          scrubVerifyText(sc.Kind),
 			Preconditions: scrubVerifySlice(sc.Preconditions),
 			Steps:         scrubVerifySlice(sc.Steps),
 			Expected:      scrubVerifySlice(sc.Expected),
@@ -387,12 +391,12 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 			}
 		}
 		criteria = append(criteria, apiVerificationCriterion{
-			ID:            plain(c.ID),
-			Status:        plain(c.Status),
+			ID:            scrubVerifyText(c.ID),
+			Status:        scrubVerifyText(c.Status),
 			Observed:      scrubVerifyText(c.Observed),
 			Deviation:     scrubVerifyText(c.Deviation),
 			EvidenceFiles: ev,
-			ExecutedFlow:  plain(c.ExecutedFlow),
+			ExecutedFlow:  scrubVerifyText(c.ExecutedFlow),
 		})
 	}
 	shots := make([]apiVerificationScreenshot, 0, len(res.Artifacts.Screenshots))
@@ -405,7 +409,7 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 			Path:       plain(s.Path),
 			URL:        u,
 			Label:      scrubVerifyText(s.Label),
-			CapturedBy: plain(s.CapturedBy),
+			CapturedBy: scrubVerifyText(s.CapturedBy),
 			Bytes:      s.SizeBytes,
 		})
 	}
@@ -425,14 +429,14 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 		videoURL = p.verifyMediaURL(recordID, res.Artifacts.Video)
 	}
 	return &apiVerificationResult{
-		Provider:           plain(res.Provider),
-		Platform:           plain(res.Platform),
-		Phase:              plain(res.Phase),
-		Status:             plain(res.Status),
+		Provider:           scrubVerifyText(res.Provider),
+		Platform:           scrubVerifyText(res.Platform),
+		Phase:              scrubVerifyText(res.Phase),
+		Status:             scrubVerifyText(res.Status),
 		Summary:            scrubVerifyText(res.Summary),
-		ModelID:            plain(res.ModelID),
+		ModelID:            scrubVerifyText(res.ModelID),
 		ElapsedSeconds:     res.ElapsedSeconds,
-		ReproReplayStatus:  plain(res.ReproReplayStatus),
+		ReproReplayStatus:  scrubVerifyText(res.ReproReplayStatus),
 		ReproReplaySummary: scrubVerifyText(res.ReproReplaySummary),
 		Warnings:           scrubVerifySlice(res.Warnings),
 		Criteria:           criteria,
@@ -481,18 +485,41 @@ func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relP
 		return
 	}
 	defer cleanup()
+	if isVerifyYAML(relPath) {
+		raw, rerr := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		if rerr != nil || len(raw) == 0 || int64(len(raw)) > maxBytes || !matchesVerifyMediaMagic(relPath, raw) {
+			writeAPIError(w, http.StatusForbidden, "verification media failed content check")
+			return
+		}
+		if len(secretscan.Found(string(raw))) > 0 {
+			writeAPIError(w, http.StatusForbidden, "verification artifact withheld: it looked like it held a credential")
+			return
+		}
+		setVerifyMediaHeaders(w, contentType)
+		http.ServeContent(w, r, path.Base(relPath), info.ModTime(), bytes.NewReader(raw))
+		return
+	}
 	head := make([]byte, 512)
 	n, rerr := f.ReadAt(head, 0)
 	if (rerr != nil && rerr != io.EOF) || !matchesVerifyMediaMagic(relPath, head[:n]) {
 		writeAPIError(w, http.StatusForbidden, label+" media failed content check")
 		return
 	}
+	setVerifyMediaHeaders(w, contentType)
+	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
+}
+
+func isVerifyYAML(relPath string) bool {
+	ext := strings.ToLower(path.Ext(relPath))
+	return ext == ".yaml" || ext == ".yml"
+}
+
+func setVerifyMediaHeaders(w http.ResponseWriter, contentType string) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", "default-src 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Content-Type", contentType)
-	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
 }
 
 func verifyMediaSpec(relPath string) (contentType string, maxBytes int64, ok bool) {

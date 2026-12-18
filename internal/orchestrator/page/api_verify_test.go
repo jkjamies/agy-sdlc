@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
@@ -93,20 +94,23 @@ func TestAPIRecordVerificationAndFallbackAndRedaction(t *testing.T) {
 
 	w := f.get(t, "/"+testKey+"/api/records/KW-10")
 	if w.Code != http.StatusOK {
-		t.Fatalf("GET record = %d: %s", w.Code, w.Body.String())
+		t.Fatalf("GET record (credential-redaction fixture) = %d", w.Code)
 	}
 	if strings.Contains(w.Body.String(), leak) {
-		t.Fatalf("record JSON leaked credential: %s", w.Body.String())
+		t.Fatal("record JSON leaked synthetic GitHub token fixture")
 	}
 	got := decodeJSON[apiRecordResponse](t, w)
 	if got.Verification == nil || got.Verification.Plan == nil || got.Verification.Result == nil {
 		t.Fatalf("verification missing: %+v", got.Verification)
 	}
 	if !strings.Contains(got.Verification.Plan.Summary, "withheld") {
-		t.Errorf("plan summary not withheld: %q", got.Verification.Plan.Summary)
+		t.Error("plan.Summary not withheld (credential-redaction fixture)")
 	}
 	if !strings.Contains(got.Verification.Result.Summary, "withheld") {
-		t.Errorf("result summary not withheld: %q", got.Verification.Result.Summary)
+		t.Error("result.Summary not withheld (credential-redaction fixture)")
+	}
+	if len(got.Verification.Result.Warnings) != 2 || !strings.Contains(got.Verification.Result.Warnings[1], "withheld") {
+		t.Error("result.Warnings[1] not withheld (credential-redaction fixture)")
 	}
 	if len(got.Verification.Result.Screenshots) != 1 || got.Verification.Result.Screenshots[0].Path != "screenshots/01-receipt.png" {
 		t.Errorf("screenshots = %+v; want 1 valid screenshot", got.Verification.Result.Screenshots)
@@ -172,6 +176,16 @@ func TestAPIRecordVerificationAndFallbackAndRedaction(t *testing.T) {
 	if got4.Verification != nil {
 		t.Fatalf("unexpected verification on plain record: %+v", got4.Verification)
 	}
+
+	// Case 5: Long verification text is bounded to 2,000 runes after full-text secretscan.
+	longClean := strings.Repeat("é", maxVerifyTextRunes+250)
+	if got := scrubVerifyText(longClean); utf8.RuneCountInString(got) != maxVerifyTextRunes {
+		t.Errorf("scrubVerifyText(longClean) rune count = %d; want %d", utf8.RuneCountInString(got), maxVerifyTextRunes)
+	}
+	longWithLeak := strings.Repeat("a", maxVerifyTextRunes+100) + leak
+	if got := scrubVerifyText(longWithLeak); !strings.Contains(got, "withheld") || strings.Contains(got, leak) {
+		t.Error("scrubVerifyText(longWithLeak) did not withhold trailing synthetic GitHub token fixture")
+	}
 }
 
 func TestReadVerifyResultJSONEdgeCases(t *testing.T) {
@@ -235,11 +249,16 @@ func TestAPIVerifyMediaConfinementMagicAndRange(t *testing.T) {
 	jpgData := append([]byte{0xff, 0xd8, 0xff, 0xe0}, []byte("fake-jpg-payload")...)
 	mp4Data := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'}, bytes.Repeat([]byte{'a'}, 64)...)
 	yamlData := []byte("appId: com.example.app\n---\n- launchApp\n")
+	// Multibyte UTF-8 rune ("é" = 0xc3 0xa9) intentionally straddles the 512-byte boundary.
+	yamlUTF8Boundary := append(bytes.Repeat([]byte("a"), 511), []byte("é\n- tapOn: ok\n")...)
+	yamlLeak := []byte("appId: com.example.app\n# token: " + "gh" + "p_" + strings.Repeat("c3D4", 9) + "\n")
 
 	writeVerifyFile(t, verifyDir, "screenshots/home.png", pngData)
 	writeVerifyFile(t, verifyDir, "screenshots/home.jpg", jpgData)
 	writeVerifyFile(t, verifyDir, "recording.mp4", mp4Data)
 	writeVerifyFile(t, verifyDir, "flows/login.yaml", yamlData)
+	writeVerifyFile(t, verifyDir, "flows/utf8-boundary.yaml", yamlUTF8Boundary)
+	writeVerifyFile(t, verifyDir, "flows/leak.yaml", yamlLeak)
 	writeVerifyFile(t, verifyDir, "screenshots/fake.png", []byte("<html>not png</html>"))
 	writeVerifyFile(t, verifyDir, "screenshots/fake.jpg", []byte("not jpg"))
 	writeVerifyFile(t, verifyDir, "fake.mp4", []byte("not mp4 header"))
@@ -292,6 +311,7 @@ func TestAPIVerifyMediaConfinementMagicAndRange(t *testing.T) {
 		{"screenshots/home.jpg", "image/jpeg", jpgData},
 		{"recording.mp4", "video/mp4", mp4Data},
 		{"flows/login.yaml", "text/plain; charset=utf-8", yamlData},
+		{"flows/utf8-boundary.yaml", "text/plain; charset=utf-8", yamlUTF8Boundary},
 	} {
 		w := f.get(t, "/"+testKey+"/api/records/KW-20/verify-media/"+tc.rel)
 		if w.Code != http.StatusOK {
@@ -361,6 +381,9 @@ func TestAPIVerifyMediaConfinementMagicAndRange(t *testing.T) {
 		if w := f.get(t, tc.path); w.Code != tc.code {
 			t.Errorf("GET %s = %d; want %d (%s)", tc.path, w.Code, tc.code, w.Body.String())
 		}
+	}
+	if w := f.get(t, "/"+testKey+"/api/records/KW-20/verify-media/flows/leak.yaml"); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "gh"+"p_") {
+		t.Errorf("GET flows/leak.yaml (credential-redaction fixture) = %d; want 403 without secret", w.Code)
 	}
 
 	if matchesVerifyMediaMagic("bad.txt", []byte("hello")) {
@@ -669,8 +692,14 @@ func TestAPIRecordReproConfinedMediaActionsAndVerifierPod(t *testing.T) {
 	if len(gotReproRec.Row.Runs) != 1 || gotReproRec.Row.Runs[0].Stage != store.StageRepro {
 		t.Errorf("live repro overlaid runs = %+v", gotReproRec.Row.Runs)
 	}
+	if !strings.Contains(wReproRec.Body.String(), `"stepsTried":[]`) || !strings.Contains(wReproRec.Body.String(), `"screenshots":[]`) {
+		t.Errorf("pending repro JSON must encode empty arrays, got %s", wReproRec.Body.String())
+	}
 	if !board.Working[0].Can(ActionSkipRepro) || board.Working[0].Can(ActionRetryRepro) {
 		t.Errorf("reproducing actions: skip=%v retry=%v", board.Working[0].Can(ActionSkipRepro), board.Working[0].Can(ActionRetryRepro))
+	}
+	if (Row{Record: record("BUG-NO-REPRO", store.Reproducing, "Missing repro state", "running")}).Can(ActionSkipRepro) {
+		t.Error("Can(ActionSkipRepro) = true when Repro == nil; want false")
 	}
 	wfRepro := BuildWorkflow(board.Working[0], nil)
 	if wfRepro.Verifier == nil || wfRepro.Verifier.Repro.State != StageActive || stageByID(t, wfRepro, "plan").Caption != "waiting repro" {

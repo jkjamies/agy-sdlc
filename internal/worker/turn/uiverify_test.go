@@ -64,4 +64,16 @@ func TestBriefIncludesFencedBugReproSection(t *testing.T) {
 			t.Errorf("Brief missing %q:\n%s", want, brief)
 		}
 	}
+
+	// Credentials in ReproSummary or ReproFlow must be redacted before leaving the machine.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	tk.ReproSummary = "Observed leak " + fakeToken
+	tk.ReproFlow = "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n"
+	scrubbedBrief := p.Brief(tk, repoconfig.Config{Name: "app"}, "/work/app", nil)
+	if strings.Contains(scrubbedBrief, fakeToken) {
+		t.Fatal("Brief leaked synthetic GitHub token fixture from BUG-REPRO section")
+	}
+	if !strings.Contains(scrubbedBrief, "[credential withheld: GitHub token]") {
+		t.Fatal("Brief missing credential withheld placeholder in BUG-REPRO section")
+	}
 }

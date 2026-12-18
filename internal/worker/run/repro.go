@@ -211,6 +211,8 @@ func newRunnerUIVerifier(t task.Task, cfg repoconfig.Config, p layout.Paths, d D
 	var global uiverify.GlobalConfig
 	if d.VerifierConfig != nil {
 		global = *d.VerifierConfig
+	} else if t.VerifierConfig != nil {
+		global = *t.VerifierConfig
 	}
 	stateRoot := filepath.Dir(filepath.Dir(p.Out))
 	workRoot := filepath.Dir(filepath.Dir(p.Checkout))

@@ -37,8 +37,10 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   (optional override; defaults to `runnerUIVerifier` adapting
   [verifier](/modules/verifier.md) when `UIVerify.Enabled()` and
   `Task.VerificationPlan != nil`, holding one `driver.Session` open across
-  Verify #1 → Fix Round → Verify #2 and closing it via `defer` on task exit),
-  `VerifierConfig` (`*uiverify.GlobalConfig`), `Clone`,
+  Verify #1 → Fix Round → Verify #2 and closing it via `defer` with a 30-second
+  timeout on task exit),
+  `VerifierConfig` (`*uiverify.GlobalConfig`, falling back to
+  `Task.VerifierConfig` for two-user workers), `Clone`,
   `PrepareMerge`, `PrepareSeedMerge`, `Exec` (wired to `workspace.ExecCommand`
   in `DefaultDeps`, running setup/checks in a process group killed on exit),
   `Sandbox` (wrapping setup and checks in macOS Seatbelt when `sandbox_checks`

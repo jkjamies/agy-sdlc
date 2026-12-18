@@ -187,44 +187,56 @@ func (r *ReproResult) Clone() *ReproResult {
 	return &cp
 }
 
-// Validate checks r's status, relative artifact paths, and optional Maestro
-// flow safety.
+// Validate checks r's status, bounds, credentials, relative artifact paths,
+// and optional Maestro flow safety.
 func (r ReproResult) Validate(allowRunScript bool) error {
 	var errs []error
 	if !slices.Contains(ValidReproStatuses, r.Status) {
-		errs = append(errs, fmt.Errorf("repro status %q must be one of %v", r.Status, ValidReproStatuses))
+		errs = append(errs, fmt.Errorf("repro status must be one of %v", ValidReproStatuses))
+	}
+	if len(r.Summary) > MaxReproSummaryBytes {
+		errs = append(errs, fmt.Errorf("repro summary is %d bytes; at most %d", len(r.Summary), MaxReproSummaryBytes))
+	} else if rules := secretscan.Found(r.Summary); len(rules) > 0 {
+		errs = append(errs, fmt.Errorf("repro summary matched credential rule %s", rules[0]))
 	}
 	if r.FlowPath != "" && !ValidArtifactRelPath(r.FlowPath) {
-		errs = append(errs, fmt.Errorf("repro flow_path %q is not a clean relative path", r.FlowPath))
+		errs = append(errs, errors.New("repro flow_path is not a clean relative path"))
 	}
 	if r.FlowYAML != "" {
 		if len(r.FlowYAML) > MaxReproFlowBytes {
 			errs = append(errs, fmt.Errorf("repro flow_yaml is %d bytes; at most %d", len(r.FlowYAML), MaxReproFlowBytes))
 		} else if err := ValidateMaestroYAML(r.FlowYAML, allowRunScript); err != nil {
 			errs = append(errs, fmt.Errorf("repro flow_yaml: %w", err))
+		} else if rules := secretscan.Found(r.FlowYAML); len(rules) > 0 {
+			errs = append(errs, fmt.Errorf("repro flow_yaml matched credential rule %s", rules[0]))
 		}
 	}
-	if r.Status == ReproStatusReproduced && !r.ReplayConfirmedRed {
-		errs = append(errs, errors.New("reproduced status requires deterministic Red replay confirmation"))
+	if r.Status == ReproStatusReproduced {
+		if !r.ReplayConfirmedRed {
+			errs = append(errs, errors.New("reproduced status requires deterministic Red replay confirmation"))
+		}
+		if strings.TrimSpace(r.FlowYAML) == "" {
+			errs = append(errs, errors.New("reproduced status requires a validated flow_yaml"))
+		}
 	}
 	if r.Artifacts.Video != "" && !ValidArtifactRelPath(r.Artifacts.Video) {
-		errs = append(errs, fmt.Errorf("artifacts.video %q is not a clean relative path", r.Artifacts.Video))
+		errs = append(errs, errors.New("artifacts.video is not a clean relative path"))
 	}
 	for i, sh := range r.Artifacts.Screenshots {
 		if !ValidArtifactRelPath(sh.Path) {
-			errs = append(errs, fmt.Errorf("artifacts.screenshots[%d].path %q is not a clean relative path", i, sh.Path))
+			errs = append(errs, fmt.Errorf("artifacts.screenshots[%d].path is not a clean relative path", i))
 		}
 	}
 	for i, f := range r.Artifacts.Flows {
 		if !ValidArtifactRelPath(f) {
-			errs = append(errs, fmt.Errorf("artifacts.flows[%d] %q is not a clean relative path", i, f))
+			errs = append(errs, fmt.Errorf("artifacts.flows[%d] is not a clean relative path", i))
 		}
 	}
 	if r.Artifacts.HarnessLog != "" && !ValidArtifactRelPath(r.Artifacts.HarnessLog) {
-		errs = append(errs, fmt.Errorf("artifacts.harness_log %q is not a clean relative path", r.Artifacts.HarnessLog))
+		errs = append(errs, errors.New("artifacts.harness_log is not a clean relative path"))
 	}
 	if r.Artifacts.StepsLog != "" && !ValidArtifactRelPath(r.Artifacts.StepsLog) {
-		errs = append(errs, fmt.Errorf("artifacts.steps_log %q is not a clean relative path", r.Artifacts.StepsLog))
+		errs = append(errs, errors.New("artifacts.steps_log is not a clean relative path"))
 	}
 	return errors.Join(errs...)
 }

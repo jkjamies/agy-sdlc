@@ -205,7 +205,9 @@ export function RecordVerificationTab({ data, busyKey, onAction }: RecordVerific
 
           {repro.flowUrl ? (
             <div className="space-y-1.5 pt-2 border-t border-[var(--line)]" data-testid="repro-flow">
-              <div className="text-xs font-semibold text-[var(--muted)]">Confirmed reproduction flow</div>
+              <div className="text-xs font-semibold text-[var(--muted)]">
+                {repro.status === "reproduced" ? "Confirmed reproduction flow" : "Reproduction flow"}
+              </div>
               <a
                 href={repro.flowUrl}
                 target="_blank"

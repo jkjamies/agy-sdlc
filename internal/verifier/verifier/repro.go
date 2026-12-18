@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
 
@@ -140,7 +142,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		var err error
 		sess, err = driver.OpenSession(ctx, scfg)
 		if err != nil {
-			return v.reproInfraFailure(req, provider, platform, started, "open device session: "+err.Error()), nil
+			return v.reproInfraFailure(req, provider, platform, started, "open device session: "+err.Error())
 		}
 		ownedSession = true
 		defer func() { _ = sess.Close(context.Background()) }()
@@ -149,7 +151,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.ReproDir, req.CheckoutDir, req.Target); err != nil {
-		return v.reproInfraFailure(req, provider, sess.Platform(), started, err.Error()), nil
+		return v.reproInfraFailure(req, provider, sess.Platform(), started, err.Error())
 	}
 	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "before.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
@@ -264,6 +266,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	if finalRes.Summary == "" {
 		finalRes.Summary = fmt.Sprintf("bug reproduction %s on base_branch", finalRes.Status)
 	}
+	finalRes.Summary = clipBytes(finalRes.Summary, uiverify.MaxReproSummaryBytes)
 
 	if err := writeJSONAtomic(filepath.Join(req.ReproDir, "repro.json"), finalRes); err != nil {
 		return ReproResponse{Result: finalRes, Usage: totalUsage, Elapsed: elapsed, Model: req.Model, Denied: allDenied}, fmt.Errorf("write repro.json: %w", err)
@@ -334,11 +337,14 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
 	}
+	if rules := secretscan.Found(flowYAML); len(rules) > 0 {
+		return base, fmt.Sprintf("flow_yaml matched credential rule %s; remove any credentials or tokens from the flow", rules[0])
+	}
 
 	flowAbs := filepath.Join(req.ReproDir, filepath.FromSlash(flowRel))
-	if err := os.WriteFile(flowAbs, []byte(flowYAML+"\n"), layout.FileMode); err != nil {
+	if err := writeFileAtomic(flowAbs, []byte(flowYAML+"\n")); err != nil {
 		base.Status = uiverify.ReproStatusUnverifiable
-		base.Summary = scrubLine("write " + flowRel + ": " + err.Error())
+		base.Summary = clipBytes(scrubLine("write "+flowRel+": "+err.Error()), uiverify.MaxReproSummaryBytes)
 		return base, ""
 	}
 
@@ -363,7 +369,13 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	if ctx.Err() != nil {
 		_ = os.Remove(flowAbs)
 		base.Status = uiverify.ReproStatusUnverifiable
-		base.Summary = scrubLine("repro replay canceled: " + ctx.Err().Error())
+		base.Summary = clipBytes(scrubLine("repro replay canceled: "+ctx.Err().Error()), uiverify.MaxReproSummaryBytes)
+		return base, ""
+	}
+	if isReplayInfraErr(replayErr) {
+		_ = os.Remove(flowAbs)
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = clipBytes(scrubLine("repro replay failed to execute: "+replayErr.Error()), uiverify.MaxReproSummaryBytes)
 		return base, ""
 	}
 
@@ -373,7 +385,28 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	return base, ""
 }
 
-func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string, started time.Time, msg string) ReproResponse {
+func isReplayInfraErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	for _, target := range []error{context.Canceled, context.DeadlineExceeded, exec.ErrNotFound, os.ErrNotExist, os.ErrPermission} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	var execErr *exec.Error
+	if errors.As(err, &execErr) {
+		return true
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() < 0
+}
+
+func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string, started time.Time, msg string) (ReproResponse, error) {
 	elapsed := v.now().Sub(started)
 	if elapsed < 0 {
 		elapsed = 0
@@ -384,12 +417,15 @@ func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string,
 		Phase:          uiverify.PhaseRepro,
 		Status:         uiverify.ReproStatusUnverifiable,
 		BaseSHA:        strings.TrimSpace(req.BaseSHA),
-		Summary:        scrubLine(msg),
+		Summary:        clipBytes(scrubLine(msg), uiverify.MaxReproSummaryBytes),
 		ModelID:        strings.TrimSpace(req.Model),
 		ElapsedSeconds: elapsed.Seconds(),
 	}
-	_ = writeJSONAtomic(filepath.Join(req.ReproDir, "repro.json"), res)
-	return ReproResponse{Result: res, Elapsed: elapsed, Model: req.Model}
+	resp := ReproResponse{Result: res, Elapsed: elapsed, Model: req.Model}
+	if err := writeJSONAtomic(filepath.Join(req.ReproDir, "repro.json"), res); err != nil {
+		return resp, fmt.Errorf("write repro.json: %w", err)
+	}
+	return resp, nil
 }
 
 func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, retryFeedback string) string {
@@ -484,15 +520,33 @@ func clipBytes(s string, maxBytes int) string {
 	return s[:cut]
 }
 
+func writeFileAtomic(dst string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp, layout.FileMode)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, dst)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
+}
+
 func writeJSONAtomic(dst string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, b, layout.FileMode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return writeFileAtomic(dst, b)
 }

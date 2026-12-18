@@ -119,13 +119,15 @@ validator verification through typed values.
    `task.MaxProgressDetailTotalRunes` across all items) populated on CodeRabbit
    review-fix retries.
 5. **Blind UI verification gate (`uiverify.go`).** When step 4 returns a
-   publishable `KindPass` (`ReadyForPR` or `Unreviewed`), `UIVerifier` is wired,
-   `Config.UIVerify.Enabled()`, and `Task.VerificationPlan != nil`, runs the
-   post-edit blind UI verification flow ([verifier](/modules/verifier.md)) on
-   the reviewed, settled code (avoiding duplicate simulator builds when
-   CodeRabbit flags code issues first), updating `StageVerify` progress, passing
-   `KindResolve` review deltas from `PR.Threads` and `PR.Comments`, and
-   re-checking `HEAD`, protected paths, and symlinks after the run. Under
+   publishable `KindPass` (`ReadyForPR` or `Unreviewed`)—other than the clean
+   3-way merge fast path (`CleanMerge: true`), which returns before review and
+   skips UI verification—`UIVerifier` is wired, `Config.UIVerify.Enabled()`, and
+   `Task.VerificationPlan != nil`, runs the post-edit blind UI verification flow
+   ([verifier](/modules/verifier.md)) on the reviewed, settled code (avoiding
+   duplicate simulator builds when CodeRabbit flags code issues first), updating
+   `StageVerify` progress, passing `KindResolve` review deltas from `PR.Threads`
+   and `PR.Comments`, and re-checking `HEAD`, protected paths, symlinks, and
+   patch equality after the run. Under
    `mode: "gate"` (default), `failed` resets `checkFixes` and triggers at most
    `max_verify_fixes` (`1` default) coding fix rounds with fenced
    `UI-VERIFY-FAILURES` feedback, `FixItems`, and `0400` staged failure
