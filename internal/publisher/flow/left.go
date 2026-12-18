@@ -110,12 +110,47 @@ func (d Dirs) VerifyDir(id string) string {
 }
 
 // ReproDir returns the local directory holding pre-planning bug reproduction
-// artifacts for task id, or empty when id is invalid.
+// artifacts for task id, or empty when id is invalid or any existing component
+// under worker outputs is not a real directory.
 func (d Dirs) ReproDir(id string) string {
-	if !task.ValidID(id) {
+	if !task.ValidID(id) || !d.isSafeOutSubdir(id, "repro") {
 		return ""
 	}
 	return filepath.Join(d.out(id), "repro")
+}
+
+func (d Dirs) isSafeOutSubdir(id, sub string) bool {
+	if d.Outputs.State == "" {
+		return true
+	}
+	stateRoot, err := os.OpenRoot(d.Outputs.State)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer stateRoot.Close()
+	cur := stateRoot
+	var opened []*os.Root
+	defer func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = opened[i].Close()
+		}
+	}()
+	for _, seg := range []string{strings.ToLower(id), "out", sub} {
+		info, err := cur.Lstat(seg)
+		if err != nil {
+			return errors.Is(err, os.ErrNotExist)
+		}
+		if !info.IsDir() {
+			return false
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return false
+		}
+		opened = append(opened, next)
+		cur = next
+	}
+	return true
 }
 
 // Left reads what task id's last run left in the worker's outputs. Only a

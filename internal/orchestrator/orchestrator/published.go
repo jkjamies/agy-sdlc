@@ -481,6 +481,9 @@ func (o *Orchestrator) settlePendingCancel(rec *store.Record) (bool, error) {
 		return false, nil
 	}
 	rec.CancelPending = false
+	if rec.Task.Kind == task.KindRepro && rec.State != store.Reproducing {
+		rec.Task = task.Task{}
+	}
 	if err := o.Table.Put(*rec); err != nil {
 		return false, err
 	}

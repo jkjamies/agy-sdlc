@@ -428,14 +428,9 @@ func TestStepReproducingEdgeCasesAndQueueLoss(t *testing.T) {
 		t.Fatalf("after cancelled repro: state=%s reason=%q", rec.State, rec.Reason)
 	}
 
-	// Re-enter Reproducing, then ticket becomes ineligible -> Closed and task cancelled.
-	rec := e.record(t)
-	rec.Repro.Status = uiverify.ReproStatusUnverifiable
-	if err := e.table.Put(rec); err != nil {
-		t.Fatal(err)
-	}
+	// Operator can immediately RetryRepro after a cancelled reproduction without rewriting state.
 	if err := e.o.RetryRepro("KW-12"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("RetryRepro after cancelled repro = %v", err)
 	}
 	e.tick(t) // Triaged -> Reproducing
 	delete(e.src.tickets, "KW-12")
@@ -629,5 +624,293 @@ func TestReproHelpersAndErrorPaths(t *testing.T) {
 	}
 	if workerStage(store.Record{State: store.Reproducing}) != store.StageRepro {
 		t.Fatal("workerStage(Reproducing) != StageRepro")
+	}
+}
+
+type failingCancelQueue struct {
+	Queue
+	cancelErr error
+}
+
+func (q *failingCancelQueue) Cancel(id string) (queue.CancelOutcome, error) {
+	if q.cancelErr != nil {
+		return queue.NotQueued, q.cancelErr
+	}
+	return q.Queue.Cancel(id)
+}
+
+func TestReproCancelPendingDrainAndLateReportIsolation(t *testing.T) {
+	e := newEnv(t)
+	enableReproConfig(e, true)
+	e.o.Triager = reproTriager{
+		tr: Triage{Workable: true, Kind: "bugfix", Risk: "medium", Reason: "UI bug", NeedsUIRepro: true},
+	}
+	e.o.Planner = &reproCapturePlanner{}
+
+	// Attempt 1 enters Reproducing and is claimed by a worker.
+	e.tick(t) // Found -> Triaged
+	e.tick(t) // Triaged -> Reproducing (Attempt 1)
+	it1, claim1, ok, err := e.q.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim 1 = %v, %v", ok, err)
+	}
+
+	// Ticket edit while Attempt 1 is claimed sets CancelPending and keeps Task ID until Attempt 1 drains.
+	tk := e.src.tickets["KW-12"]
+	tk.Title = "Edited while claimed"
+	e.src.tickets["KW-12"] = tk
+	e.tick(t)
+	rec := e.record(t)
+	if rec.State != store.Found || !rec.CancelPending || rec.Task.ID != it1.Task.ID {
+		t.Fatalf("after edit while claimed: state=%s cancelPending=%v task=%q", rec.State, rec.CancelPending, rec.Task.ID)
+	}
+
+	// While Attempt 1 is still claimed, another tick must NOT triage or dispatch Attempt 2.
+	e.tick(t)
+	if rec = e.record(t); rec.State != store.Found || !rec.CancelPending {
+		t.Fatalf("advanced while CancelPending active: state=%s cancelPending=%v", rec.State, rec.CancelPending)
+	}
+
+	// Attempt 1 finishes late with old reproduced evidence -> collect discards/acks it, CancelPending clears,
+	// and record re-triages without installing Attempt 1's evidence.
+	oldFlow := "appId: com.example.app\n---\n- launchApp\n# old-attempt-1\n"
+	e.used[it1.Task.ID] = task.Result{
+		TaskID:     it1.Task.ID,
+		Issued:     it1.Task.Issued,
+		Outcome:    task.ReadyForPR,
+		FinishedAt: e.o.Now(),
+		Repro: &uiverify.ReproResult{
+			Status:             uiverify.ReproStatusReproduced,
+			BaseSHA:            "1111111111111111",
+			Summary:            "Old attempt 1 evidence",
+			FlowYAML:           oldFlow,
+			ReplayConfirmedRed: true,
+		},
+	}
+	if err := e.q.Finish(claim1, queue.Done{TaskID: it1.Task.ID, Outcome: task.ReadyForPR, Reason: "old reproduced", Finished: e.o.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t) // collect acks old report, settlePendingCancel clears CancelPending, stepFound -> Triaged
+	rec = e.record(t)
+	if rec.State != store.Triaged || rec.CancelPending || (rec.Repro != nil && rec.Repro.FlowYAML == oldFlow) {
+		t.Fatalf("after old report drained: state=%s cancelPending=%v repro=%+v", rec.State, rec.CancelPending, rec.Repro)
+	}
+
+	// Attempt 2 runs with a newer Issued timestamp and is accepted cleanly.
+	e.tick(t) // Triaged -> Reproducing (Attempt 2)
+	it2, claim2, ok, err := e.q.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim 2 = %v, %v", ok, err)
+	}
+	newFlow := "appId: com.example.app\n---\n- launchApp\n# new-attempt-2\n"
+	e.used[it2.Task.ID] = task.Result{
+		TaskID:     it2.Task.ID,
+		Issued:     it2.Task.Issued,
+		Outcome:    task.ReadyForPR,
+		FinishedAt: e.o.Now(),
+		Repro: &uiverify.ReproResult{
+			Status:             uiverify.ReproStatusReproduced,
+			BaseSHA:            "2222222222222222",
+			Summary:            "Attempt 2 evidence",
+			FlowYAML:           newFlow,
+			ReplayConfirmedRed: true,
+		},
+	}
+	if err := e.q.Finish(claim2, queue.Done{TaskID: it2.Task.ID, Outcome: task.ReadyForPR, Reason: "reproduced", Finished: e.o.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.tick(t)
+	if rec = e.record(t); rec.State != store.Planned || rec.Repro == nil || rec.Repro.FlowYAML != newFlow {
+		t.Fatalf("after attempt 2: state=%s repro=%+v", rec.State, rec.Repro)
+	}
+
+	// Failed Queue.Cancel during SkipRepro, ticket edit, and ticket removal retains CancelPending until cancel succeeds.
+	e2 := newEnv(t)
+	enableReproConfig(e2, true)
+	e2.o.Triager = reproTriager{
+		tr: Triage{Workable: true, Kind: "bugfix", Risk: "medium", Reason: "UI bug", NeedsUIRepro: true},
+	}
+	e2.o.Planner = &reproCapturePlanner{}
+	fq := &failingCancelQueue{Queue: e2.q, cancelErr: os.ErrPermission}
+	e2.o.Queue = fq
+
+	e2.tick(t) // Triaged
+	e2.tick(t) // Reproducing
+	if err := e2.o.SkipRepro("KW-12"); err == nil {
+		t.Fatal("expected SkipRepro to surface cancel error")
+	}
+	if rec2 := e2.record(t); rec2.State != store.Triaged || !rec2.CancelPending || rec2.Task.ID != ReproTaskID("KW-12") {
+		t.Fatalf("after failed SkipRepro cancel: state=%s cancelPending=%v task=%q", rec2.State, rec2.CancelPending, rec2.Task.ID)
+	}
+	// While cancel still fails, Tick does NOT plan.
+	if err := e2.o.Tick(context.Background()); err == nil {
+		t.Fatal("expected Tick error while cancel still fails")
+	}
+	if rec2 := e2.record(t); rec2.State != store.Triaged || !rec2.CancelPending {
+		t.Fatalf("planned despite failing cancel: state=%s cancelPending=%v", rec2.State, rec2.CancelPending)
+	}
+	// Once cancel recovers, next ticks drain the dropped task and advance to Planned.
+	fq.cancelErr = nil
+	e2.tick(t) // cancels pending -> done
+	e2.tick(t) // collects done, clears CancelPending, plans -> Planned
+	if rec2 := e2.record(t); rec2.State != store.Planned || rec2.CancelPending {
+		t.Fatalf("after cancel recovery: state=%s cancelPending=%v", rec2.State, rec2.CancelPending)
+	}
+}
+
+func TestApplyReproRejectsStaleIssuanceKeepOutputsAndBadSHA(t *testing.T) {
+	e := newEnv(t)
+	enableReproConfig(e, true)
+	t1 := e.o.Now()
+	t2 := t1.Add(5 * time.Minute)
+	e.used["KW-12-repro"] = task.Result{
+		TaskID:     "KW-12-repro",
+		Issued:     t1,
+		Outcome:    task.ReadyForPR,
+		FinishedAt: t1.Add(time.Minute),
+		Repro: &uiverify.ReproResult{
+			Status:             uiverify.ReproStatusReproduced,
+			BaseSHA:            "0123456789abcdef",
+			Summary:            "Stale attempt 1 repro",
+			FlowYAML:           "appId: com.example.app\n---\n- launchApp\n",
+			ReplayConfirmedRed: true,
+		},
+	}
+
+	// Attempt 2 with Issued=t2 must reject attempt 1's stale result (Issued=t1) -> unverifiable.
+	rec := store.Record{
+		ID:    "KW-12",
+		State: store.Reproducing,
+		Task:  task.Task{ID: "KW-12-repro", Kind: task.KindRepro, Issued: t2},
+		Repro: &store.ReproState{Needed: true, Attempts: 2},
+	}
+	if err := e.o.applyRepro(&rec, queue.Done{TaskID: "KW-12-repro", Outcome: task.ReadyForPR, Reason: "done"}, t2.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if rec.State != store.Waiting || rec.Repro.Status != uiverify.ReproStatusUnverifiable || rec.Repro.FlowYAML != "" {
+		t.Fatalf("stale result was not rejected: state=%s repro=%+v", rec.State, rec.Repro)
+	}
+
+	// KeepOutputs=true must also ignore retained out/result.json even when Issued matches.
+	recKeep := store.Record{
+		ID:    "KW-12",
+		State: store.Reproducing,
+		Task:  task.Task{ID: "KW-12-repro", Kind: task.KindRepro, Issued: t1},
+		Repro: &store.ReproState{Needed: true, Attempts: 1},
+	}
+	if err := e.o.applyRepro(&recKeep, queue.Done{TaskID: "KW-12-repro", Outcome: task.ReadyForPR, Reason: "kept", KeepOutputs: true}, t1.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if recKeep.State != store.Waiting || recKeep.Repro.Status != uiverify.ReproStatusUnverifiable {
+		t.Fatalf("KeepOutputs did not ignore retained result: state=%s repro=%+v", recKeep.State, recKeep.Repro)
+	}
+
+	// Non-hex BaseSHA in a matching result is dropped.
+	e.used["KW-12-repro"] = task.Result{
+		TaskID:     "KW-12-repro",
+		Issued:     t2,
+		Outcome:    task.ReadyForPR,
+		FinishedAt: t2.Add(time.Minute),
+		Repro: &uiverify.ReproResult{
+			Status:             uiverify.ReproStatusReproduced,
+			BaseSHA:            "not-a-hex-sha!",
+			Summary:            "Valid repro",
+			FlowYAML:           "appId: com.example.app\n---\n- launchApp\n",
+			ReplayConfirmedRed: true,
+		},
+	}
+	recSHA := store.Record{
+		ID:    "KW-12",
+		State: store.Reproducing,
+		Task:  task.Task{ID: "KW-12-repro", Kind: task.KindRepro, Issued: t2},
+		Repro: &store.ReproState{Needed: true, Attempts: 2},
+	}
+	if err := e.o.applyRepro(&recSHA, queue.Done{TaskID: "KW-12-repro", Outcome: task.ReadyForPR, Reason: "ok"}, t2.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if recSHA.State != store.Triaged || recSHA.Repro.BaseSHA != "" {
+		t.Fatalf("expected Triaged with empty sanitized BaseSHA, got state=%s baseSHA=%q", recSHA.State, recSHA.Repro.BaseSHA)
+	}
+
+	// staleReproDone rejects reports finished before Task.Issued or carrying mismatched Telemetry.Issued.
+	if !staleReproDone(store.Record{Task: task.Task{Kind: task.KindRepro, Issued: t2}}, queue.Done{Finished: t1}) {
+		t.Error("expected staleReproDone true for Finished < Issued")
+	}
+	if !staleReproDone(store.Record{Task: task.Task{Kind: task.KindRepro, Issued: t2}}, queue.Done{Telemetry: &queue.DoneTelemetry{Issued: t1}}) {
+		t.Error("expected staleReproDone true for Telemetry.Issued != Task.Issued")
+	}
+
+	// Cover reproCanRecover, cancelReproTask, and reproResultMatchesAttempt edge branches.
+	if reproCanRecover(nil) {
+		t.Error("reproCanRecover(nil) = true")
+	}
+	if pending, err := e.o.cancelReproTask(""); pending || err != nil {
+		t.Fatalf("cancelReproTask(empty) = %v, %v", pending, err)
+	}
+	if pending, err := e.o.cancelReproTask("NO-SUCH-TASK-repro"); pending || err != nil {
+		t.Fatalf("cancelReproTask(absent) = %v, %v", pending, err)
+	}
+	if !reproResultMatchesAttempt(&store.Record{}, task.Result{}) {
+		t.Error("expected zero Issued to match")
+	}
+	if reproResultMatchesAttempt(&store.Record{Task: task.Task{Issued: t2}}, task.Result{StartedAt: t1}) {
+		t.Error("expected StartedAt < Issued to be rejected")
+	}
+	if reproResultMatchesAttempt(&store.Record{Task: task.Task{Issued: t2}, Repro: &store.ReproState{Attempts: 2}}, task.Result{FinishedAt: t1}) {
+		t.Error("expected retry FinishedAt < Issued to be rejected")
+	}
+	if !reproResultMatchesAttempt(&store.Record{Task: task.Task{Issued: t2}, Repro: &store.ReproState{Attempts: 2}}, task.Result{FinishedAt: t2}) {
+		t.Error("expected retry FinishedAt == Issued to match")
+	}
+	// Failed Queue.Cancel during ticket edit and ticket removal in stepReproducing.
+	fq := &failingCancelQueue{Queue: e.q, cancelErr: os.ErrPermission}
+	e.o.Queue = fq
+	editRec := store.Record{
+		ID: "KW-12", Source: e.src.Name(), State: store.Reproducing,
+		Ticket: tickets.Ticket{Key: "KW-12", Title: "Old", Repo: "kodalitywasm"},
+		Task:   task.Task{ID: "KW-12-repro", Kind: task.KindRepro},
+	}
+	if err := e.o.stepReproducing(context.Background(), &editRec, []tickets.Source{e.src}, t2); err == nil || !editRec.CancelPending || editRec.Task.ID != "KW-12-repro" {
+		t.Fatalf("stepReproducing(edit cancel fail) = %v, pending=%v task=%q", err, editRec.CancelPending, editRec.Task.ID)
+	}
+	delete(e.src.tickets, "KW-12")
+	rmRec := store.Record{
+		ID: "KW-12", Source: e.src.Name(), State: store.Reproducing,
+		Ticket: tickets.Ticket{Key: "KW-12", Title: "Old", Repo: "kodalitywasm"},
+		Task:   task.Task{ID: "KW-12-repro", Kind: task.KindRepro},
+	}
+	if err := e.o.stepReproducing(context.Background(), &rmRec, []tickets.Source{e.src}, t2); err == nil || !rmRec.CancelPending || rmRec.State != store.Closed {
+		t.Fatalf("stepReproducing(remove cancel fail) = %v, state=%s pending=%v", err, rmRec.State, rmRec.CancelPending)
+	}
+	// NotQueued + !Finished clears rec.Task cleanly on removal and SkipRepro.
+	fq.cancelErr = nil
+	rmClean := store.Record{
+		ID: "KW-12", Source: e.src.Name(), State: store.Reproducing,
+		Ticket: tickets.Ticket{Key: "KW-12", Title: "Old", Repo: "kodalitywasm"},
+		Task:   task.Task{ID: "KW-ABSENT-repro", Kind: task.KindRepro},
+	}
+	if err := e.o.stepReproducing(context.Background(), &rmClean, []tickets.Source{e.src}, t2); err != nil || rmClean.CancelPending || rmClean.Task.ID != "" {
+		t.Fatalf("stepReproducing(remove clean) = %v, pending=%v task=%q", err, rmClean.CancelPending, rmClean.Task.ID)
+	}
+	skipRec := store.Record{
+		ID: "KW-SKIP", State: store.Reproducing,
+		Task:  task.Task{ID: "KW-SKIP-repro", Kind: task.KindRepro},
+		Repro: &store.ReproState{Needed: true},
+	}
+	if err := e.table.Put(skipRec); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.o.SkipRepro("KW-SKIP"); err != nil {
+		t.Fatalf("SkipRepro(not queued) = %v", err)
+	}
+	waitDoneRec := store.Record{
+		ID: "KW-DONE", State: store.Waiting,
+		Repro: &store.ReproState{Needed: true, Status: uiverify.ReproStatusReproduced},
+	}
+	if err := e.table.Put(waitDoneRec); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.o.SkipRepro("KW-DONE"); err == nil {
+		t.Fatal("expected SkipRepro to reject Waiting record with Status=reproduced")
 	}
 }

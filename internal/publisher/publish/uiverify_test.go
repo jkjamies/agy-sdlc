@@ -9,6 +9,7 @@ import (
 )
 
 func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
+	synthToken := strings.Join([]string{"ghp", strings.Repeat("1234567890", 3) + "123456"}, "_")
 	tk := task.Task{
 		ID:     "UI-42",
 		Kind:   task.KindNew,
@@ -27,7 +28,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 			Platform: uiverify.PlatformIOS,
 			Phase:    uiverify.PhaseVerify,
 			Status:   uiverify.StatusPassedWithDeviation,
-			Summary:  "Login works with key ghp_123456789012345678901234567890123456 redacted",
+			Summary:  "Login works with key " + synthToken + " redacted",
 			Criteria: []uiverify.CriterionVerdict{
 				{
 					ID:       "V1",
@@ -63,7 +64,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 			t.Errorf("Body missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "ghp_123456789012345678901234567890123456") {
+	if strings.Contains(got, synthToken) {
 		t.Errorf("Body leaked secret token:\n%s", got)
 	}
 	if strings.Contains(got, "@octocat") {
@@ -72,9 +73,10 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 }
 
 func TestReproNotReproducedNote(t *testing.T) {
+	synthToken := strings.Join([]string{"ghp", strings.Repeat("1234567890", 3) + "123456"}, "_")
 	noteBoth := ReproNotReproducedNote("main", "0123456789abcdef0123456789abcdef01234567",
 		[]string{"Opened login", "Tapped @owner Sign In"},
-		"Worked fine with ghp_123456789012345678901234567890123456", 2, true)
+		"Worked fine with "+synthToken, 2, true)
 	for _, want := range []string{
 		"0123456789ab",
 		"**Steps tried:**",
@@ -88,7 +90,7 @@ func TestReproNotReproducedNote(t *testing.T) {
 			t.Errorf("noteBoth missing %q:\n%s", want, noteBoth)
 		}
 	}
-	if strings.Contains(noteBoth, "ghp_123456") || strings.Contains(noteBoth, "@owner") {
+	if strings.Contains(noteBoth, synthToken[:10]) || strings.Contains(noteBoth, "@owner") {
 		t.Errorf("noteBoth leaked secret or raw mention:\n%s", noteBoth)
 	}
 

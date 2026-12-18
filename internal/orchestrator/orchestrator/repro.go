@@ -105,6 +105,72 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	return o.dispatch(ctx, rec, store.Reproducing, "reproducing bug on "+cfg.BaseBranch)
 }
 
+func (o *Orchestrator) cancelReproTask(taskID string) (pending bool, err error) {
+	if taskID == "" || o.Queue == nil {
+		return false, nil
+	}
+	outcome, cerr := o.Queue.Cancel(taskID)
+	if cerr != nil {
+		return true, cerr
+	}
+	if outcome == queue.Stopping || outcome == queue.Dropped {
+		return true, nil
+	}
+	finished, ferr := o.Queue.Finished(taskID)
+	if ferr != nil {
+		return true, ferr
+	}
+	return finished, nil
+}
+
+func reproCanRecover(r *store.ReproState) bool {
+	if r == nil {
+		return false
+	}
+	return r.Held() || (r.Needed && !r.Skipped && r.Status == "")
+}
+
+func staleReproDone(rec store.Record, r queue.Done) bool {
+	if rec.Task.Kind != task.KindRepro || rec.Task.Issued.IsZero() {
+		return false
+	}
+	if r.Telemetry != nil && !r.Telemetry.Issued.IsZero() && !r.Telemetry.Issued.Equal(rec.Task.Issued) {
+		return true
+	}
+	return !r.Finished.IsZero() && r.Finished.Before(rec.Task.Issued)
+}
+
+func reproResultMatchesAttempt(rec *store.Record, res task.Result) bool {
+	issued := rec.Task.Issued
+	if issued.IsZero() {
+		return true
+	}
+	if !res.Issued.IsZero() {
+		return res.Issued.Equal(issued)
+	}
+	if !res.StartedAt.IsZero() && res.StartedAt.Before(issued) {
+		return false
+	}
+	isRetry := rec.Attempts > 1 || (rec.Repro != nil && rec.Repro.Attempts > 1) || hasRunForTask(rec.Runs, res.TaskID)
+	if isRetry && (res.FinishedAt.IsZero() || res.FinishedAt.Before(issued)) {
+		return false
+	}
+	return true
+}
+
+func isHexSHA(s string) bool {
+	if len(s) < 7 || len(s) > 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func (o *Orchestrator) stepReproducing(ctx context.Context, rec *store.Record, sources []tickets.Source, now time.Time) error {
 	if o.Sources != nil && hasTicket(*rec) {
 		tk, ok, err := o.reread(ctx, rec, sources)
@@ -112,16 +178,21 @@ func (o *Orchestrator) stepReproducing(ctx context.Context, rec *store.Record, s
 			return err
 		}
 		if !ok {
-			if rec.Task.ID != "" && o.Queue != nil {
-				_, _ = o.Queue.Cancel(rec.Task.ID)
+			cancelPending, cerr := o.cancelReproTask(rec.Task.ID)
+			if cancelPending {
+				rec.CancelPending = true
+			} else {
+				rec.Task = task.Task{}
 			}
 			rec.Move(store.Closed, "the ticket no longer qualifies", now)
+			if cerr != nil {
+				return fmt.Errorf("cancel repro task: %w", cerr)
+			}
 			return nil
 		}
 		if ticketEdited(tk, rec.Ticket) {
-			if rec.Task.ID != "" && o.Queue != nil {
-				_, _ = o.Queue.Cancel(rec.Task.ID)
-			}
+			reproTask := rec.Task
+			cancelPending, cerr := o.cancelReproTask(reproTask.ID)
 			invalidateEditedTicket(rec, tk, ticketEditPolicy{
 				updateTicketAlways: true,
 				clearTriage:        true,
@@ -131,6 +202,13 @@ func (o *Orchestrator) stepReproducing(ctx context.Context, rec *store.Record, s
 				reasonContext:      "while reproducing the bug",
 			}, now)
 			rec.Repro = nil
+			if cancelPending {
+				rec.Task = reproTask
+				rec.CancelPending = true
+			}
+			if cerr != nil {
+				return fmt.Errorf("cancel repro task: %w", cerr)
+			}
 			return nil
 		}
 	}
@@ -160,8 +238,8 @@ func (o *Orchestrator) stepReproducing(ctx context.Context, rec *store.Record, s
 
 func (o *Orchestrator) applyRepro(rec *store.Record, r queue.Done, now time.Time) error {
 	var reproRes *uiverify.ReproResult
-	if o.Results != nil {
-		if res, err := o.Results(r.TaskID); err == nil && res.TaskID == r.TaskID && res.Repro != nil {
+	if o.Results != nil && !r.KeepOutputs {
+		if res, err := o.Results(r.TaskID); err == nil && res.TaskID == r.TaskID && res.Repro != nil && reproResultMatchesAttempt(rec, res) {
 			reproRes = res.Repro.Clone()
 		}
 	}
@@ -178,7 +256,11 @@ func (o *Orchestrator) applyRepro(rec *store.Record, r queue.Done, now time.Time
 		return nil
 	}
 	if reproRes != nil {
-		rec.Repro.BaseSHA = reproRes.BaseSHA
+		if sha := strings.TrimSpace(reproRes.BaseSHA); isHexSHA(sha) {
+			rec.Repro.BaseSHA = sha
+		} else {
+			rec.Repro.BaseSHA = ""
+		}
 		rec.Repro.Summary = publish.Scrub(reproRes.Summary)
 		rec.Repro.Observed = publish.Scrub(reproRes.Observed)
 		rec.Repro.StepsTried = scrubStrings(reproRes.StepsTried)
@@ -343,7 +425,7 @@ func (o *Orchestrator) RetryRepro(id string) error {
 	if !ok {
 		return fmt.Errorf("no record %s", id)
 	}
-	if rec.State != store.Waiting || rec.PR != 0 || rec.Repro == nil || !rec.Repro.Held() {
+	if rec.State != store.Waiting || rec.PR != 0 || !reproCanRecover(rec.Repro) {
 		return fmt.Errorf("%s is not waiting on a bug reproduction hold", id)
 	}
 	o.cancelModel(rec.ID)
@@ -372,12 +454,18 @@ func (o *Orchestrator) SkipRepro(id string) error {
 	if rec.PR != 0 || rec.Repro == nil || (rec.State != store.Waiting && rec.State != store.Reproducing) {
 		return fmt.Errorf("%s cannot skip bug reproduction in state %s", id, rec.State)
 	}
-	if rec.State == store.Waiting && !rec.Repro.Held() {
+	if rec.State == store.Waiting && !reproCanRecover(rec.Repro) {
 		return fmt.Errorf("%s is not waiting on a bug reproduction hold", id)
 	}
+	var cancelErr error
 	if rec.State == store.Reproducing && rec.Task.ID != "" && o.Queue != nil {
-		_, _ = o.Queue.Cancel(rec.Task.ID)
-		rec.Task = task.Task{}
+		cancelPending, cerr := o.cancelReproTask(rec.Task.ID)
+		cancelErr = cerr
+		if cancelPending {
+			rec.CancelPending = true
+		} else {
+			rec.Task = task.Task{}
+		}
 	}
 	o.cancelModel(rec.ID)
 	rec.Failures = 0
@@ -386,7 +474,13 @@ func (o *Orchestrator) SkipRepro(id string) error {
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
 	rec.Move(store.Triaged, "owner chose to plan without bug reproduction", o.Now())
-	return o.Table.Put(rec)
+	if err := o.Table.Put(rec); err != nil {
+		return err
+	}
+	if cancelErr != nil {
+		return fmt.Errorf("cancel repro task: %w", cancelErr)
+	}
+	return nil
 }
 
 func reproInputFingerprint(tk tickets.Ticket, cb *ctxbundle.Bundle) string {

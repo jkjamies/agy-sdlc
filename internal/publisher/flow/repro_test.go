@@ -50,4 +50,44 @@ func TestDirsReproDirAndLeftReproProjection(t *testing.T) {
 	if left.Repro == nil || left.Repro.Status != uiverify.ReproStatusReproduced || left.ReproSeconds != 14.5 {
 		t.Fatalf("Left repro = %+v, sec=%v", left.Repro, left.ReproSeconds)
 	}
+
+	// Real repro directory succeeds; symlinked repro or out directory is rejected.
+	reproReal := filepath.Join(outDir, "repro")
+	if err := os.MkdirAll(reproReal, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.ReproDir("KW-1-repro"); got != reproReal {
+		t.Fatalf("ReproDir(real) = %q, want %q", got, reproReal)
+	}
+
+	outside := t.TempDir()
+	symTaskOut := d.Outputs.For("KW-2-repro").Out
+	if err := os.MkdirAll(symTaskOut, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symTaskOut, "repro")); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.ReproDir("KW-2-repro"); got != "" {
+		t.Fatalf("ReproDir(symlinked repro) = %q, want empty", got)
+	}
+
+	symOutBase := filepath.Dir(d.Outputs.For("KW-3-repro").Out)
+	if err := os.MkdirAll(symOutBase, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symOutBase, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.ReproDir("KW-3-repro"); got != "" {
+		t.Fatalf("ReproDir(symlinked out) = %q, want empty", got)
+	}
+
+	if got := (Dirs{}).ReproDir("KW-1-repro"); got == "" {
+		t.Fatal("ReproDir with empty State returned empty")
+	}
+	missingState := Dirs{Outputs: layout.Layout{State: filepath.Join(t.TempDir(), "does-not-exist")}}
+	if got := missingState.ReproDir("KW-1-repro"); got == "" {
+		t.Fatal("ReproDir with missing State returned empty")
+	}
 }
