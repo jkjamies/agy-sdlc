@@ -572,7 +572,7 @@ export function RecordWorkspace({
             Checks &amp; Review
             {checksCount > 0 ? <span className="pill pill-muted ml-1">{checksCount}</span> : null}
           </Tabs.Trigger>
-          {data.verification ? (
+          {data.verification || activeTab === "verification" ? (
             <Tabs.Trigger
               ref={(el) => {
                 tabRefs.current.verification = el;
@@ -581,7 +581,7 @@ export function RecordWorkspace({
               className={activeTab === "verification" ? "btn btn-sm btn-primary" : "btn btn-sm"}
             >
               Verification
-              {data.verification.result?.status ? (
+              {data.verification?.result?.status ? (
                 <span
                   className={
                     data.verification.result.status === "passed"

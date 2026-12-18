@@ -35,11 +35,11 @@ import (
 
 // What a report may bring.
 const (
-	maxResultFile  = 1 << 20  // result.json
-	maxPatchFile   = 16 << 20 // the patch
-	maxLogFile     = 8 << 20  // the latest review log
-	maxTailFile    = 64 << 10 // the end of the last round's failing check's or agent's step log
-	maxVerifyFile  = 4 << 20  // one UI verification screenshot, flow, or verification.json
+	maxResultFile  = 1 << 20                           // result.json
+	maxPatchFile   = 16 << 20                          // the patch
+	maxLogFile     = 8 << 20                           // the latest review log
+	maxTailFile    = 64 << 10                          // the end of the last round's failing check's or agent's step log
+	maxVerifyFile  = uiverify.DefaultMaxScreenshotSize // 10 MiB; one UI verification or repro screenshot, flow, or JSON artifact
 	maxFiles       = 4
 	maxVerifyFiles = 10
 	maxReportFiles = maxFiles + maxVerifyFiles

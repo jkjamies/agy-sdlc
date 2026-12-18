@@ -193,7 +193,7 @@ func TestPrepareTargetExpandsArgvAndScrubsLogs(t *testing.T) {
 				}
 				ranArgv = append(ranArgv, slices.Clone(argv))
 				ranEnv = append(ranEnv, slices.Clone(env))
-				return []byte("built ok\nghp_123456789012345678901234567890123456\n"), []byte("warn line"), nil
+				return []byte("built ok\n" + "ghp_" + "123456" + strings.Repeat("7890", 7) + "12\n"), []byte("warn line"), nil
 			},
 		},
 		device: DeviceInfo{Platform: uiverify.PlatformIOS, ID: "UDID-1", Name: "iPhone 16"},

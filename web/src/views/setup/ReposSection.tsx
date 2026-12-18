@@ -741,14 +741,16 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                         Close
                       </button>
                     </Dialog.Close>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={busyKey !== null}
-                      onClick={handleSaveDrawer}
-                    >
-                      Save changes
-                    </button>
+                    {drawerTab !== "uiverify" ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busyKey !== null}
+                        onClick={handleSaveDrawer}
+                      >
+                        Save changes
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </>

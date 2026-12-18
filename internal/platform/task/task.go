@@ -92,6 +92,10 @@ type Task struct {
 	// reproduction on when ui_verify is enabled; empty falls back to
 	// DefaultVerifyModel.
 	VerifyModel string `json:"verify_model,omitempty"`
+	// VerifierConfig carries global UI verifier settings (MCP server, tool
+	// allowlist, video recording default, and media limits) resolved from
+	// orchestrator.json so both shared-user and two-user workers honor them.
+	VerifierConfig *uiverify.GlobalConfig `json:"verifier_config,omitempty"`
 	// Questions holds open questions and recommended defaults from planning
 	// that the ticket owner approved with /approve. Like the ticket and plan,
 	// it is untrusted text.
@@ -544,6 +548,8 @@ func (t Task) Validate() error {
 			errs = append(errs, fmt.Errorf("repro_flow is %d bytes; at most %d", len(t.ReproFlow), uiverify.MaxReproFlowBytes))
 		} else if err := uiverify.ValidateMaestroYAML(t.ReproFlow, allowScript); err != nil {
 			errs = append(errs, fmt.Errorf("repro_flow: %w", err))
+		} else if rules := secretscan.Found(t.ReproFlow); len(rules) > 0 {
+			errs = append(errs, fmt.Errorf("repro_flow matched credential rule %s", rules[0]))
 		}
 	}
 	if t.ReproSummary != "" {
@@ -558,12 +564,17 @@ func (t Task) Validate() error {
 	} else {
 		for i, rel := range t.ReproScreenshots {
 			if !uiverify.ValidArtifactRelPath(rel) {
-				errs = append(errs, fmt.Errorf("repro_screenshots[%d] %q is not a clean relative path", i, rel))
+				errs = append(errs, fmt.Errorf("repro_screenshots[%d] is not a clean relative path", i))
 			}
 		}
 	}
 	if t.VerifyModel != "" && !ValidModel(t.VerifyModel) {
 		errs = append(errs, fmt.Errorf("verify_model %q is not a valid model name", t.VerifyModel))
+	}
+	if t.VerifierConfig != nil {
+		if err := t.VerifierConfig.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("verifier_config: %w", err))
+		}
 	}
 	if len(t.Questions) > MaxQuestions {
 		errs = append(errs, fmt.Errorf("questions has %d items; at most %d", len(t.Questions), MaxQuestions))
