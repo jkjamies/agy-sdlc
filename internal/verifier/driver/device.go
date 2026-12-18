@@ -137,6 +137,12 @@ func resolveAndBootAndroid(ctx context.Context, cfg SessionConfig) (DeviceInfo, 
 			return DeviceInfo{Platform: uiverify.PlatformAndroid, ID: serial, Name: serial}, nil, nil
 		}
 	}
+	if serial := findRunningAndroidAVD(ctx, cfg, online, want); serial != "" {
+		if err := waitForAndroidBootComplete(ctx, cfg, serial, cfg.Now().Add(androidBootMaxWait)); err != nil {
+			return DeviceInfo{}, nil, fmt.Errorf("wait for running Android AVD %q (%s) boot: %w", want, serial, err)
+		}
+		return DeviceInfo{Platform: uiverify.PlatformAndroid, ID: serial, Name: want}, nil, nil
+	}
 
 	existing := make(map[string]bool, len(online))
 	for _, s := range online {
@@ -152,15 +158,24 @@ func resolveAndBootAndroid(ctx context.Context, cfg SessionConfig) (DeviceInfo, 
 		cur, listErr := listOnlineADBDevices(ctx, cfg)
 		if listErr == nil {
 			for _, s := range cur {
-				if !existing[s] {
-					dev := DeviceInfo{
-						Platform:        uiverify.PlatformAndroid,
-						ID:              s,
-						Name:            want,
-						BootedByHarness: true,
-					}
-					return dev, proc, nil
+				if existing[s] || !strings.HasPrefix(s, "emulator-") {
+					continue
 				}
+				avdName, ok := androidAVDName(ctx, cfg, s)
+				if !ok || !strings.EqualFold(avdName, want) {
+					continue
+				}
+				if err := waitForAndroidBootComplete(ctx, cfg, s, deadline); err != nil {
+					_ = proc.Kill()
+					return DeviceInfo{}, nil, fmt.Errorf("wait for Android emulator %q boot: %w", want, err)
+				}
+				dev := DeviceInfo{
+					Platform:        uiverify.PlatformAndroid,
+					ID:              s,
+					Name:            want,
+					BootedByHarness: true,
+				}
+				return dev, proc, nil
 			}
 		}
 		if cfg.Now().After(deadline) {
@@ -170,6 +185,55 @@ func resolveAndBootAndroid(ctx context.Context, cfg SessionConfig) (DeviceInfo, 
 		if err := sleepWith(ctx, cfg.Sleep, androidBootPollInterval); err != nil {
 			_ = proc.Kill()
 			return DeviceInfo{}, nil, fmt.Errorf("wait for Android emulator %q: %w", want, err)
+		}
+	}
+}
+
+func findRunningAndroidAVD(ctx context.Context, cfg SessionConfig, online []string, want string) string {
+	for _, serial := range online {
+		avdName, ok := androidAVDName(ctx, cfg, serial)
+		if ok && strings.EqualFold(avdName, want) {
+			return serial
+		}
+	}
+	return ""
+}
+
+func androidAVDName(ctx context.Context, cfg SessionConfig, serial string) (string, bool) {
+	if !strings.HasPrefix(serial, "emulator-") {
+		return "", false
+	}
+	out, _, err := cfg.Exec(ctx, "", nil, []string{"adb", "-s", serial, "emu", "avd", "name"})
+	if err != nil {
+		return "", false
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.EqualFold(name, "OK") {
+			continue
+		}
+		return name, true
+	}
+	return "", false
+}
+
+func waitForAndroidBootComplete(ctx context.Context, cfg SessionConfig, serial string, deadline time.Time) error {
+	for {
+		rem := deadline.Sub(cfg.Now())
+		if rem <= 0 {
+			return fmt.Errorf("timed out waiting for %s sys.boot_completed=1", serial)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, rem)
+		out, _, err := cfg.Exec(callCtx, "", nil, []string{"adb", "-s", serial, "shell", "getprop", "sys.boot_completed"})
+		cancel()
+		if err == nil && strings.TrimSpace(string(out)) == "1" && !cfg.Now().After(deadline) {
+			return nil
+		}
+		if !cfg.Now().Before(deadline) {
+			return fmt.Errorf("timed out waiting for %s sys.boot_completed=1", serial)
+		}
+		if err := sleepWith(ctx, cfg.Sleep, androidBootPollInterval); err != nil {
+			return err
 		}
 	}
 }

@@ -42,6 +42,7 @@ func killGroup(cmd *exec.Cmd) error {
 var keep = map[string]bool{
 	"PATH": true, "HOME": true, "USER": true, "LOGNAME": true, "SHELL": true,
 	"TMPDIR": true, "TERM": true, "LANG": true, "LC_ALL": true, "LC_CTYPE": true,
+	"ANDROID_HOME": true, "ANDROID_SDK_ROOT": true, "JAVA_HOME": true, "DEVELOPER_DIR": true,
 	"NODE_USE_SYSTEM_CA": true, "NODE_EXTRA_CA_CERTS": true,
 	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true,

@@ -25,7 +25,9 @@ checks.
 - `KillGroup(cmd)` kills anything still running in the group after the
   command exits, such as a preview server a check started.
 - `CleanEnv(extra...)` passes through only `PATH`, `HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `TMPDIR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, and the TLS root
+  `SHELL`, `TMPDIR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, the local SDK
+  toolchain directories `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `JAVA_HOME`, and
+  `DEVELOPER_DIR`, and the TLS root
   certificate variables `NODE_USE_SYSTEM_CA`, `NODE_EXTRA_CA_CERTS`,
   `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`,
   plus whatever the caller adds, resolving any relative CA certificate file or

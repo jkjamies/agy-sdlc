@@ -81,7 +81,7 @@ func deriveVerifierRepro(ctx workflowCtx) WorkflowStage {
 	case repro != nil && repro.Needed:
 		st.State, st.Kind, st.Caption = StageTodo, KindLLM, "pending"
 	case row.State == store.Found || row.State == store.Triaged:
-		st.State, st.Kind, st.Caption = StageTodo, KindGo, "if bugfix"
+		st.State, st.Kind, st.Caption = StageTodo, KindLLM, "if bugfix"
 	default:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "not needed"
 	}
@@ -129,7 +129,7 @@ func deriveVerifierVerify(ctx workflowCtx) WorkflowStage {
 	case ctx.workerReached && !row.Running && row.State != store.Queued && row.State != store.Fixing:
 		st.State, st.Kind, st.Caption = StageSkipped, KindGo, "off"
 	default:
-		st.State, st.Kind, st.Caption = StageTodo, KindGo, "if enabled"
+		st.State, st.Kind, st.Caption = StageTodo, KindLLM, "if enabled"
 	}
 	st.KindLabel = stageKindLabel(st.Kind)
 	finalizeStage(&st)

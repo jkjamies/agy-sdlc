@@ -386,3 +386,87 @@ func TestVerifyErrorAndFailureModes(t *testing.T) {
 		t.Fatalf("buildFail = %+v, %v", respBuild.Result, err)
 	}
 }
+
+func TestIsUIActionTool(t *testing.T) {
+	for _, wantTrue := range []string{"call_mcp_tool", "maestro/run", "run", "maestro/inspect_screen", "take_screenshot"} {
+		if !isUIActionTool(wantTrue) {
+			t.Errorf("isUIActionTool(%q) = false, want true", wantTrue)
+		}
+	}
+	for _, wantFalse := range []string{"", "read_file", "agent_response", "maestro/list_devices", "cheat_sheet"} {
+		if isUIActionTool(wantFalse) {
+			t.Errorf("isUIActionTool(%q) = true, want false", wantFalse)
+		}
+	}
+}
+
+func TestExecutedFlowPathVsProseWarnings(t *testing.T) {
+	reply := `{
+		"status": "passed",
+		"summary": "Both scenarios passed.",
+		"criteria": [
+			{"id":"V1","status":"passed","observed":"ok","executed_flow":"missing-flow"},
+			{"id":"V2","status":"passed","observed":"ok","executed_flow":"launchApp -> tapOn Add -> assertVisible Total: 1"}
+		]
+	}`
+	v := Verifier{SessionConfig: makeSessionConfig(t, reply, nil, "")}
+	resp, err := v.Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if resp.Result.Criteria[0].ExecutedFlow != "" || resp.Result.Criteria[1].ExecutedFlow != "" {
+		t.Fatalf("expected both unverified executed_flow values to be cleared: %+v", resp.Result.Criteria)
+	}
+	var sawPathWarn, sawProseWarn bool
+	for _, w := range resp.Result.Warnings {
+		if strings.Contains(w, "missing-flow") {
+			sawPathWarn = true
+		}
+		if strings.Contains(w, "launchApp ->") {
+			sawProseWarn = true
+		}
+	}
+	if !sawPathWarn {
+		t.Fatalf("expected warning for unverified path-like executed_flow missing-flow; warnings=%q", resp.Result.Warnings)
+	}
+	if sawProseWarn {
+		t.Fatalf("did not expect warning for prose executed_flow summary; warnings=%q", resp.Result.Warnings)
+	}
+	if looksLikeFlowPath("") || !looksLikeFlowPath("flows/v1.yaml") {
+		t.Fatal("unexpected looksLikeFlowPath result")
+	}
+
+	// Cover WarmupDriver and lazyRecorder start-failure warning paths.
+	scfgWarn := makeSessionConfig(t, reply, nil, "")
+	origExec := scfgWarn.Exec
+	scfgWarn.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
+		if slices.Contains(argv, "hierarchy") {
+			return nil, []byte("driver busy"), os.ErrDeadlineExceeded
+		}
+		return origExec(ctx, dir, env, argv)
+	}
+	scfgWarn.Start = func(_ context.Context, _ string, _, _ []string) (driver.RunningProc, error) {
+		return nil, os.ErrPermission
+	}
+	respWarn, err := (Verifier{SessionConfig: scfgWarn}).Verify(t.Context(), Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		RecordVideo: true,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil {
+		t.Fatalf("Verify(warn) = %v", err)
+	}
+	joined := strings.Join(respWarn.Result.Warnings, "\n")
+	if !strings.Contains(joined, "driver warmup:") || !strings.Contains(joined, "video recording unavailable:") {
+		t.Fatalf("expected warmup and video start warnings, got %q", respWarn.Result.Warnings)
+	}
+}

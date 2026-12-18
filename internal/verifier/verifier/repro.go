@@ -146,13 +146,15 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "before.png"); err != nil {
 		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
 	}
-	if req.RecordVideo {
-		if err := sess.StartRecording(ctx, req.ReproDir); err != nil {
-			warnings = append(warnings, "video recording unavailable: "+scrubLine(err.Error()))
-		} else {
-			defer func() { _ = sess.StopRecording(context.Background()) }()
-		}
+	if err := sess.WarmupDriver(ctx); err != nil {
+		warnings = append(warnings, "driver warmup: "+scrubLine(err.Error()))
 	}
+	rec := newLazyRecorder(sess, req.ReproDir, req.RecordVideo)
+	defer func() {
+		if rec.wasStarted() {
+			_ = sess.StopRecording(context.Background())
+		}
+	}()
 
 	var readOnlyDirs []string
 	if strings.TrimSpace(req.ContextDir) != "" {
@@ -169,18 +171,22 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		attempts = attempt
 		prompt := v.buildReproPrompt(req, sess.Device(), attempt, retryFeedback)
 		turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
-			VerifyDir:    req.ReproDir,
-			Prompt:       prompt,
-			SchemaJSON:   reproJSONSchema,
-			Model:        req.Model,
-			AllowedTools: allowedTools,
-			ReadOnlyDirs: readOnlyDirs,
-			StateRoot:    req.StateRoot,
-			WorkRoot:     req.WorkRoot,
-			Timeout:      req.Timeout,
-			MaxDuration:  req.Timeout,
-			Steps:        req.Steps,
+			VerifyDir:        req.ReproDir,
+			Prompt:           prompt,
+			SchemaJSON:       reproJSONSchema,
+			Model:            req.Model,
+			AllowedTools:     allowedTools,
+			ReadOnlyDirs:     readOnlyDirs,
+			AllowReadWorkDir: true,
+			AllowRunScript:   req.AllowRunScript,
+			StateRoot:        req.StateRoot,
+			WorkRoot:         req.WorkRoot,
+			Timeout:          req.Timeout,
+			MaxDuration:      req.Timeout,
+			Steps:            req.Steps,
+			OnProgress:       func(p agy.TurnProgress) { rec.onProgress(ctx, p) },
 		})
+		warnings = append(warnings, turnRes.SyncWarnings...)
 		if turnRes.Run.Envelope.Usage != nil {
 			totalUsage.InputTokens += turnRes.Run.Envelope.Usage.InputTokens
 			totalUsage.OutputTokens += turnRes.Run.Envelope.Usage.OutputTokens
@@ -210,7 +216,10 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		warnings = append(warnings, fmt.Sprintf("attempt %d: %s; retrying once", attempt, retryMsg))
 	}
 
-	if req.RecordVideo {
+	if warn := rec.startWarning(); warn != "" {
+		warnings = append(warnings, warn)
+	}
+	if rec.wasStarted() {
 		if err := sess.StopRecording(ctx); err != nil {
 			warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
 		}

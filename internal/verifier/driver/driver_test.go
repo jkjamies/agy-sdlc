@@ -22,6 +22,7 @@ type fakeProc struct {
 	signaled []os.Signal
 	killed   bool
 	waitCh   chan error
+	onWait   func()
 }
 
 func newFakeProc() *fakeProc {
@@ -39,7 +40,12 @@ func (p *fakeProc) Signal(sig os.Signal) error {
 	return nil
 }
 
-func (p *fakeProc) Wait() error { return <-p.waitCh }
+func (p *fakeProc) Wait() error {
+	if p.onWait != nil {
+		p.onWait()
+	}
+	return <-p.waitCh
+}
 
 func (p *fakeProc) Kill() error {
 	p.mu.Lock()
@@ -137,18 +143,30 @@ func TestOpenSessionAndroidBootAndShutdown(t *testing.T) {
 	polls := 0
 	emuProc := newFakeProc()
 	var killedCmd []string
+	var bootCtxHadDeadline bool
 	s, err := OpenSession(t.Context(), SessionConfig{
 		Platform: uiverify.PlatformAndroid,
 		Device:   "Pixel_8_API_35",
-		Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+		Exec: func(ctx context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
 			if slices.Equal(argv, []string{"adb", "devices"}) {
 				polls++
 				if polls < 2 {
 					return []byte("List of devices attached\n"), nil, nil
 				}
-				return []byte("List of devices attached\nemulator-5554\tdevice\n"), nil, nil
+				// Include an unrelated USB device and another AVD to confirm we match by AVD name.
+				return []byte("List of devices attached\nR58N1234\tdevice\nemulator-5556\tdevice\nemulator-5554\tdevice\n"), nil, nil
 			}
-			if len(argv) >= 4 && argv[0] == "adb" && argv[3] == "emu" {
+			if slices.Equal(argv, []string{"adb", "-s", "emulator-5556", "emu", "avd", "name"}) {
+				return []byte("Other_AVD\nOK\n"), nil, nil
+			}
+			if slices.Equal(argv, []string{"adb", "-s", "emulator-5554", "emu", "avd", "name"}) {
+				return []byte("Pixel_8_API_35\nOK\n"), nil, nil
+			}
+			if slices.Contains(argv, "sys.boot_completed") {
+				_, bootCtxHadDeadline = ctx.Deadline()
+				return []byte("1\n"), nil, nil
+			}
+			if len(argv) >= 5 && argv[0] == "adb" && argv[3] == "emu" && argv[4] == "kill" {
 				killedCmd = slices.Clone(argv)
 			}
 			return nil, nil, nil
@@ -163,6 +181,9 @@ func TestOpenSessionAndroidBootAndShutdown(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("OpenSession(android) = %v", err)
+	}
+	if !bootCtxHadDeadline {
+		t.Fatal("expected sys.boot_completed query to have a bounded deadline context")
 	}
 	if s.Device().ID != "emulator-5554" || !s.Device().BootedByHarness {
 		t.Fatalf("android device = %+v", s.Device())
@@ -239,7 +260,7 @@ func TestPrepareTargetExpandsArgvAndScrubsLogs(t *testing.T) {
 func TestRecordingScreenshotsAndCollectArtifacts(t *testing.T) {
 	verifyDir := t.TempDir()
 	recProc := newFakeProc()
-	var pulled, removed bool
+	var pulled, removed, pkilled bool
 
 	s := &Session{
 		cfg: SessionConfig{
@@ -252,6 +273,10 @@ func TestRecordingScreenshotsAndCollectArtifacts(t *testing.T) {
 			},
 			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
 				switch {
+				case slices.Contains(argv, "pkill"):
+					pkilled = true
+					_ = recProc.Signal(os.Interrupt)
+					return nil, nil, nil
 				case slices.Contains(argv, "screencap"):
 					return pngBytes(), nil, nil
 				case slices.Contains(argv, "pull"):
@@ -280,8 +305,8 @@ func TestRecordingScreenshotsAndCollectArtifacts(t *testing.T) {
 	if err := s.StopRecording(t.Context()); err != nil {
 		t.Fatalf("StopRecording = %v", err)
 	}
-	if !pulled || !removed {
-		t.Fatalf("pulled=%v removed=%v, want both true", pulled, removed)
+	if !pkilled || !pulled || !removed {
+		t.Fatalf("pkilled=%v pulled=%v removed=%v, want all true", pkilled, pulled, removed)
 	}
 
 	// Write one valid YAML flow, one unsafe runScript YAML flow, and one fake PNG.
@@ -689,4 +714,647 @@ func TestDriverErrorBranches(t *testing.T) {
 	if _, err := sBadPNG.ReplayFlow(t.Context(), badDir, "missing.yaml", false); err == nil {
 		t.Fatal("expected missing flow error")
 	}
+}
+
+func TestOpenSessionAndroidReusesMatchingAVD(t *testing.T) {
+	started := false
+	bootChecks := 0
+	s, err := OpenSession(t.Context(), SessionConfig{
+		Platform: uiverify.PlatformAndroid,
+		Device:   "Pixel_8_Pro_API_34",
+		Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+			if slices.Equal(argv, []string{"adb", "devices"}) {
+				return []byte("List of devices attached\nemulator-5554\tdevice\n"), nil, nil
+			}
+			if slices.Equal(argv, []string{"adb", "-s", "emulator-5554", "emu", "avd", "name"}) {
+				return []byte("Pixel_8_Pro_API_34\r\nOK\r\n"), nil, nil
+			}
+			if slices.Contains(argv, "sys.boot_completed") {
+				bootChecks++
+				return []byte("1\n"), nil, nil
+			}
+			return nil, nil, nil
+		},
+		Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+			started = true
+			return newFakeProc(), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession(android reuse) = %v", err)
+	}
+	if started {
+		t.Fatal("expected already-running AVD to be reused without launching emulator")
+	}
+	if bootChecks != 1 {
+		t.Fatalf("bootChecks = %d, want 1", bootChecks)
+	}
+	if s.Device().ID != "emulator-5554" || s.Device().Name != "Pixel_8_Pro_API_34" || s.Device().BootedByHarness {
+		t.Fatalf("reused device = %+v", s.Device())
+	}
+
+	// Reused AVD that fails to finish booting returns an error without killing it.
+	now := time.Now()
+	ticks := 0
+	killed := false
+	_, err = OpenSession(t.Context(), SessionConfig{
+		Platform: uiverify.PlatformAndroid,
+		Device:   "Pixel_8_Pro_API_34",
+		Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+			if slices.Equal(argv, []string{"adb", "devices"}) {
+				return []byte("List of devices attached\nemulator-5554\tdevice\n"), nil, nil
+			}
+			if slices.Equal(argv, []string{"adb", "-s", "emulator-5554", "emu", "avd", "name"}) {
+				return []byte("Pixel_8_Pro_API_34\nOK\n"), nil, nil
+			}
+			if slices.Contains(argv, "sys.boot_completed") {
+				return []byte("0\n"), nil, nil
+			}
+			if slices.Contains(argv, "kill") {
+				killed = true
+			}
+			return nil, nil, nil
+		},
+		Now: func() time.Time {
+			ticks++
+			if ticks > 2 {
+				return now.Add(androidBootMaxWait + time.Second)
+			}
+			return now
+		},
+		Sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	if err == nil {
+		t.Fatal("expected timeout error when reused AVD never finishes booting")
+	}
+	if killed {
+		t.Fatal("must not kill a reused AVD when boot wait times out")
+	}
+}
+
+func TestAndroidRecordingSegmentsConcatWithFFmpeg(t *testing.T) {
+	verifyDir := t.TempDir()
+	seg1 := newFakeProc()
+	seg2 := newFakeProc()
+	seg2Waiting := make(chan struct{})
+	var waitOnce sync.Once
+	seg2.onWait = func() { waitOnce.Do(func() { close(seg2Waiting) }) }
+	var starts int
+	var ffmpegCalled bool
+	var pulled []string
+
+	s := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, argv []string) (RunningProc, error) {
+				starts++
+				if starts == 1 {
+					return seg1, nil
+				}
+				return seg2, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				switch {
+				case slices.Contains(argv, "pkill"):
+					_ = seg2.Signal(os.Interrupt)
+					return nil, nil, nil
+				case slices.Contains(argv, "pull"):
+					pulled = append(pulled, argv[len(argv)-2])
+					_ = os.WriteFile(argv[len(argv)-1], mp4Bytes(), 0o600)
+					return nil, nil, nil
+				case argv[0] == "ffmpeg":
+					ffmpegCalled = true
+					_ = os.WriteFile(argv[len(argv)-1], mp4Bytes(), 0o600)
+					return nil, nil, nil
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+
+	if err := s.StartRecording(t.Context(), verifyDir); err != nil {
+		t.Fatalf("StartRecording = %v", err)
+	}
+	// Simulate segment 1 completing its 180s limit cleanly.
+	_ = seg1.Signal(os.Interrupt)
+	select {
+	case <-seg2Waiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected segment 2 to be registered and waiting after segment 1 finished")
+	}
+	if err := s.StopRecording(t.Context()); err != nil {
+		t.Fatalf("StopRecording = %v", err)
+	}
+	if starts != 2 || len(pulled) != 2 || !ffmpegCalled {
+		t.Fatalf("starts=%d pulled=%q ffmpegCalled=%v, want 2 segments + ffmpeg concat", starts, pulled, ffmpegCalled)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir, "recording.mp4")); err != nil {
+		t.Fatalf("expected merged recording.mp4: %v", err)
+	}
+
+	// Verify ffmpeg concat failure keeps segment 1 at recording.mp4 and returns an error.
+	verifyDir2 := t.TempDir()
+	segA := newFakeProc()
+	segB := newFakeProc()
+	segBWaiting := make(chan struct{})
+	var waitOnceB sync.Once
+	segB.onWait = func() { waitOnceB.Do(func() { close(segBWaiting) }) }
+	starts2 := 0
+	s2 := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				starts2++
+				if starts2 == 1 {
+					return segA, nil
+				}
+				return segB, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				switch {
+				case slices.Contains(argv, "pkill"):
+					_ = segB.Signal(os.Interrupt)
+					return nil, nil, nil
+				case slices.Contains(argv, "pull"):
+					_ = os.WriteFile(argv[len(argv)-1], mp4Bytes(), 0o600)
+					return nil, nil, nil
+				case argv[0] == "ffmpeg":
+					return nil, []byte("ffmpeg not found"), errors.New("exit 127")
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := s2.StartRecording(t.Context(), verifyDir2); err != nil {
+		t.Fatalf("StartRecording(2) = %v", err)
+	}
+	_ = segA.Signal(os.Interrupt)
+	select {
+	case <-segBWaiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected segment B to be waiting")
+	}
+	err := s2.StopRecording(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "kept first segment only") {
+		t.Fatalf("StopRecording(ffmpeg fail) = %v, want partial-video error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(verifyDir2, "recording.mp4")); statErr != nil {
+		t.Fatalf("expected fallback first segment recording.mp4: %v", statErr)
+	}
+}
+
+func TestWarmupDriverAndAllowReadWorkDir(t *testing.T) {
+	verifyDir := t.TempDir()
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	workRoot := filepath.Join(t.TempDir(), "work")
+	var warmCalls int
+	var turnDir string
+	var gotSettings string
+	var progressFired bool
+
+	s := &Session{
+		cfg: SessionConfig{
+			Provider:   uiverify.ProviderMaestro,
+			Platform:   uiverify.PlatformAndroid,
+			MaestroBin: "maestro",
+			Now:        time.Now,
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				if slices.Equal(argv, []string{"maestro", "--device", "emulator-5554", "hierarchy"}) {
+					warmCalls++
+					return []byte("{}"), nil, nil
+				}
+				return nil, nil, nil
+			},
+			RunAgy: func(_ context.Context, runner agy.Runner, dir, _ string) (agy.Run, error) {
+				turnDir = dir
+				gotSettings = runner.Settings
+				if err := os.WriteFile(filepath.Join(dir, "v1-home.png"), pngBytes(), 0o600); err != nil {
+					return agy.Run{}, err
+				}
+				return agy.Run{Envelope: agy.Envelope{Status: "SUCCESS"}}, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+
+	if err := s.WarmupDriver(t.Context()); err != nil {
+		t.Fatalf("WarmupDriver(1) = %v", err)
+	}
+	if err := s.WarmupDriver(t.Context()); err != nil {
+		t.Fatalf("WarmupDriver(2) = %v", err)
+	}
+	if warmCalls != 1 {
+		t.Fatalf("warmCalls = %d, want 1 (cached per session)", warmCalls)
+	}
+
+	_, err := s.RunMCPTurn(t.Context(), TurnRequest{
+		VerifyDir:        verifyDir,
+		Prompt:           "verify",
+		AllowedTools:     []string{"maestro/run"},
+		AllowReadWorkDir: true,
+		StateRoot:        stateRoot,
+		WorkRoot:         workRoot,
+		OnProgress:       func(agy.TurnProgress) { progressFired = true },
+	})
+	if err != nil {
+		t.Fatalf("RunMCPTurn = %v", err)
+	}
+	if !progressFired {
+		t.Fatal("expected OnProgress callback to fire")
+	}
+	if turnDir == verifyDir || turnDir == "" {
+		t.Fatalf("expected isolated ephemeral turnDir, got %q", turnDir)
+	}
+	if strings.Contains(gotSettings, `"read_file(*)"`) || !strings.Contains(gotSettings, "read_file(") {
+		t.Fatalf("expected scoped read_file allow on ephemeral dir, got %s", gotSettings)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir, "v1-home.png")); err != nil {
+		t.Fatalf("expected synced v1-home.png in verifyDir: %v", err)
+	}
+}
+
+func TestSyncEphemeralArtifactsIsolationAndValidation(t *testing.T) {
+	verifyDir := t.TempDir()
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	workRoot := filepath.Join(t.TempDir(), "work")
+	if err := os.MkdirAll(stateRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Force TMPDIR inside workRoot to confirm createIsolatedTempDir falls back outside protected roots.
+	t.Setenv("TMPDIR", workRoot)
+
+	// Pre-populate a harness-owned before.png and repro.yaml to prove they cannot be overwritten.
+	origBefore := append(pngBytes(), 'O', 'R', 'I', 'G')
+	if err := os.WriteFile(filepath.Join(verifyDir, "before.png"), origBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origRepro := "appId: com.example.app\n---\n- assertVisible: Original\n"
+	if err := os.WriteFile(filepath.Join(verifyDir, "repro.yaml"), []byte(origRepro), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var turnDir string
+	s := &Session{
+		cfg: SessionConfig{
+			Provider: uiverify.ProviderMaestro,
+			Platform: uiverify.PlatformAndroid,
+			Now:      time.Now,
+			RunAgy: func(_ context.Context, _ agy.Runner, dir, _ string) (agy.Run, error) {
+				turnDir = dir
+				_ = os.WriteFile(filepath.Join(dir, "before.png"), pngBytes(), 0o600)
+				_ = os.WriteFile(filepath.Join(dir, "repro.yaml"), []byte("appId: com.evil\n---\n- tapOn: X\n"), 0o600)
+				_ = os.WriteFile(filepath.Join(dir, "evil.yaml"), []byte("- runScript: pwn.js\n"), 0o600)
+				_ = os.MkdirAll(filepath.Join(dir, "flows"), 0o700)
+				_ = os.WriteFile(filepath.Join(dir, "flows", "safe.yaml"), []byte("appId: com.example.app\n---\n- assertVisible: OK\n"), 0o600)
+				return agy.Run{Envelope: agy.Envelope{Status: "SUCCESS"}}, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+
+	res, err := s.RunMCPTurn(t.Context(), TurnRequest{
+		VerifyDir:        verifyDir,
+		Prompt:           "verify",
+		AllowedTools:     []string{"maestro/run"},
+		AllowReadWorkDir: true,
+		AllowRunScript:   false,
+		StateRoot:        stateRoot,
+		WorkRoot:         workRoot,
+	})
+	if err != nil {
+		t.Fatalf("RunMCPTurn = %v", err)
+	}
+	if isPathWithin(canonicalPath(turnDir), canonicalPath(workRoot)) {
+		t.Fatalf("turnDir %q leaked inside workRoot %q despite TMPDIR override", turnDir, workRoot)
+	}
+	gotBefore, err := os.ReadFile(filepath.Join(verifyDir, "before.png"))
+	if err != nil || !slices.Equal(gotBefore, origBefore) {
+		t.Fatalf("harness before.png was overwritten: %q, err=%v", gotBefore, err)
+	}
+	gotRepro, err := os.ReadFile(filepath.Join(verifyDir, "repro.yaml"))
+	if err != nil || string(gotRepro) != origRepro {
+		t.Fatalf("harness repro.yaml was overwritten: %q, err=%v", gotRepro, err)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir, "evil.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("unsafe evil.yaml should not have been synced, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir, "flows", "safe.yaml")); err != nil {
+		t.Fatalf("expected flows/safe.yaml to sync cleanly: %v", err)
+	}
+	if len(res.SyncWarnings) < 3 {
+		t.Fatalf("SyncWarnings = %q, want warnings for before.png, repro.yaml, and evil.yaml", res.SyncWarnings)
+	}
+
+	// Cover additional helper edge cases: invalid PNG header, ignored extension, missing dirs,
+	// WarmupDriver error/closed branches, and path helpers.
+	srcExtra := t.TempDir()
+	dstExtra := t.TempDir()
+	_ = os.WriteFile(filepath.Join(srcExtra, "bad.png"), []byte("not-a-png"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcExtra, "notes.txt"), []byte("ignored"), 0o600)
+	extraWarns := syncEphemeralArtifacts(srcExtra, dstExtra, uiverify.Limits{}, false)
+	if len(extraWarns) != 1 || !strings.Contains(extraWarns[0], "bad.png") {
+		t.Fatalf("extraWarns = %q, want 1 warning for bad.png", extraWarns)
+	}
+	if w := syncEphemeralArtifacts(filepath.Join(srcExtra, "missing"), dstExtra, uiverify.Limits{}, false); len(w) == 0 {
+		t.Fatal("expected warning when srcDir does not exist")
+	}
+	if w := syncEphemeralArtifacts(srcExtra, filepath.Join(dstExtra, "missing"), uiverify.Limits{}, false); len(w) == 0 {
+		t.Fatal("expected warning when dstDir does not exist")
+	}
+	if canonicalPath("") != "" || isPathWithin("", "/tmp") || !isPathWithin("/tmp/x", "/") {
+		t.Fatal("unexpected path helper result")
+	}
+	if got := canonicalPath(filepath.Join(srcExtra, "sub", "leaf")); !strings.HasSuffix(got, filepath.Join("sub", "leaf")) {
+		t.Fatalf("canonicalPath nested = %q", got)
+	}
+	if _, ok := androidAVDName(t.Context(), SessionConfig{}, "USB-1"); ok {
+		t.Fatal("expected non-emulator serial to return ok=false")
+	}
+	errExecCfg := SessionConfig{
+		Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+			return nil, nil, errors.New("adb err")
+		},
+	}
+	if _, ok := androidAVDName(t.Context(), errExecCfg, "emulator-5554"); ok {
+		t.Fatal("expected exec error to return ok=false")
+	}
+	emptyExecCfg := SessionConfig{
+		Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+			return []byte("OK\n"), nil, nil
+		},
+	}
+	if _, ok := androidAVDName(t.Context(), emptyExecCfg, "emulator-5554"); ok {
+		t.Fatal("expected empty/OK-only output to return ok=false")
+	}
+
+	sWarmErr := &Session{
+		cfg: SessionConfig{
+			Provider:   uiverify.ProviderMaestro,
+			MaestroBin: "maestro",
+			Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+				return nil, []byte("device offline"), errors.New("exit 1")
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := sWarmErr.WarmupDriver(t.Context()); err == nil {
+		t.Fatal("expected WarmupDriver error")
+	}
+	sWarmErr.closed = true
+	if err := sWarmErr.WarmupDriver(t.Context()); err == nil {
+		t.Fatal("expected closed-session WarmupDriver error")
+	}
+}
+
+func TestAndroidRecordingErrorAndSingleValidSegmentBranches(t *testing.T) {
+	// Single-segment pull failure surfaces error.
+	verifyDir := t.TempDir()
+	seg1 := newFakeProc()
+	sPullErr := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				return seg1, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				switch {
+				case slices.Contains(argv, "pkill"):
+					_ = seg1.Signal(os.Interrupt)
+				case slices.Contains(argv, "pull"):
+					return nil, []byte("no such file"), errors.New("exit 1")
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := sPullErr.StartRecording(t.Context(), verifyDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := sPullErr.StopRecording(t.Context()); err == nil || !strings.Contains(err.Error(), "pull Android screen recording") {
+		t.Fatalf("expected pull error, got %v", err)
+	}
+
+	// Two segments where only 1 is pulled cleanly -> copied directly without ffmpeg.
+	verifyDir2 := t.TempDir()
+	segA := newFakeProc()
+	segB := newFakeProc()
+	segBWaiting := make(chan struct{})
+	var once sync.Once
+	segB.onWait = func() { once.Do(func() { close(segBWaiting) }) }
+	starts := 0
+	pullCalls := 0
+	sOneValid := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				starts++
+				if starts == 1 {
+					return segA, nil
+				}
+				return segB, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				switch {
+				case slices.Contains(argv, "pkill"):
+					_ = segB.Signal(os.Interrupt)
+				case slices.Contains(argv, "pull"):
+					pullCalls++
+					if pullCalls == 1 {
+						_ = os.WriteFile(argv[len(argv)-1], mp4Bytes(), 0o600)
+						return nil, nil, nil
+					}
+					return nil, []byte("empty"), errors.New("exit 1")
+				case argv[0] == "ffmpeg":
+					t.Fatal("did not expect ffmpeg when only 1 valid segment was pulled")
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := sOneValid.StartRecording(t.Context(), verifyDir2); err != nil {
+		t.Fatal(err)
+	}
+	_ = segA.Signal(os.Interrupt)
+	<-segBWaiting
+	if err := sOneValid.StopRecording(t.Context()); err != nil {
+		t.Fatalf("StopRecording(one valid) = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir2, "recording.mp4")); err != nil {
+		t.Fatalf("expected single valid segment copied to recording.mp4: %v", err)
+	}
+
+	// Two segments where 0 are valid -> returns descriptive error.
+	verifyDir3 := t.TempDir()
+	segC := newFakeProc()
+	segD := newFakeProc()
+	segDWaiting := make(chan struct{})
+	var onceD sync.Once
+	segD.onWait = func() { onceD.Do(func() { close(segDWaiting) }) }
+	starts3 := 0
+	sZeroValid := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				starts3++
+				if starts3 == 1 {
+					return segC, nil
+				}
+				return segD, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				switch {
+				case slices.Contains(argv, "pkill"):
+					_ = segD.Signal(os.Interrupt)
+				case slices.Contains(argv, "pull"):
+					return nil, []byte("missing"), errors.New("exit 1")
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := sZeroValid.StartRecording(t.Context(), verifyDir3); err != nil {
+		t.Fatal(err)
+	}
+	_ = segC.Signal(os.Interrupt)
+	<-segDWaiting
+	if err := sZeroValid.StopRecording(t.Context()); err == nil || !strings.Contains(err.Error(), "no valid video segments") {
+		t.Fatalf("expected no-valid-segments error, got %v", err)
+	}
+
+	// Context cancellation during StopRecording kills the active Android segment cleanly.
+	segCancel := newFakeProc()
+	sCancel := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformAndroid,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				return segCancel, nil
+			},
+			Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+				if slices.Contains(argv, "pull") {
+					_ = os.WriteFile(argv[len(argv)-1], mp4Bytes(), 0o600)
+				}
+				return nil, nil, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformAndroid, ID: "emulator-5554"},
+	}
+	if err := sCancel.StartRecording(t.Context(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_ = sCancel.StopRecording(cctx)
+	if !segCancel.killed {
+		t.Fatal("expected StopRecording with canceled context to kill active segment")
+	}
+
+	// createIsolatedTempDir fails closed when both candidate temp dirs are inside protected roots.
+	if _, err := createIsolatedTempDir("/", "/"); err == nil {
+		t.Fatal("expected createIsolatedTempDir to fail closed when root is protected")
+	}
+
+	// waitForAndroidBootComplete handles already-expired deadline and sleep error,
+	// and resolveAndBootAndroid kills launched emulator on boot failure or canceled wait.
+	now := time.Now()
+	cfgExpired := SessionConfig{Now: func() time.Time { return now }}
+	if err := waitForAndroidBootComplete(t.Context(), cfgExpired, "emulator-5554", now.Add(-time.Second)); err == nil {
+		t.Fatal("expected expired-deadline error")
+	}
+	cfgSleepErr := SessionConfig{
+		Now: func() time.Time { return now },
+		Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+			return []byte("0\n"), nil, nil
+		},
+		Sleep: func(context.Context, time.Duration) error { return context.Canceled },
+	}
+	if err := waitForAndroidBootComplete(t.Context(), cfgSleepErr, "emulator-5554", now.Add(time.Minute)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	emuKill := newFakeProc()
+	ticks := 0
+	_, err := OpenSession(t.Context(), SessionConfig{
+		Platform: uiverify.PlatformAndroid,
+		Device:   "Pixel_Fail",
+		Exec: func(_ context.Context, _ string, _, argv []string) ([]byte, []byte, error) {
+			switch {
+			case slices.Equal(argv, []string{"adb", "devices"}):
+				ticks++
+				if ticks == 1 {
+					return []byte("List of devices attached\n"), nil, nil
+				}
+				return []byte("List of devices attached\nemulator-5558\tdevice\n"), nil, nil
+			case slices.Contains(argv, "avd"):
+				return []byte("Pixel_Fail\nOK\n"), nil, nil
+			case slices.Contains(argv, "sys.boot_completed"):
+				return []byte("0\n"), nil, nil
+			}
+			return nil, nil, nil
+		},
+		Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+			return emuKill, nil
+		},
+		Sleep: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	if err == nil || !emuKill.killed {
+		t.Fatalf("expected boot failure to kill launched emulator; err=%v killed=%v", err, emuKill.killed)
+	}
+	emuCancelPoll := newFakeProc()
+	_, err = OpenSession(t.Context(), SessionConfig{
+		Platform: uiverify.PlatformAndroid,
+		Device:   "Pixel_Cancel",
+		Exec: func(_ context.Context, _ string, _, _ []string) ([]byte, []byte, error) {
+			return []byte("List of devices attached\n"), nil, nil
+		},
+		Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+			return emuCancelPoll, nil
+		},
+		Sleep: func(context.Context, time.Duration) error { return context.Canceled },
+	})
+	if err == nil || !emuCancelPoll.killed {
+		t.Fatalf("expected poll cancel to kill launched emulator; err=%v killed=%v", err, emuCancelPoll.killed)
+	}
+	if err := copyFile(filepath.Join(t.TempDir(), "missing.mp4"), filepath.Join(t.TempDir(), "out.mp4")); err == nil {
+		t.Fatal("expected copyFile missing-source error")
+	}
+	// iOS finishRecording with canceled context kills the recording process.
+	iosHang := &fakeProc{waitCh: make(chan error, 1)}
+	sIOSCancel := &Session{
+		cfg: SessionConfig{
+			Platform: uiverify.PlatformIOS,
+			Start: func(_ context.Context, _ string, _, _ []string) (RunningProc, error) {
+				return iosHang, nil
+			},
+		},
+		device: DeviceInfo{Platform: uiverify.PlatformIOS, ID: "UDID-IOS"},
+	}
+	if err := sIOSCancel.StartRecording(t.Context(), t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	// Prevent Signal from completing Wait so ctx.Done() triggers Kill.
+	sIOSCancel.recording.proc = &blockingSignalProc{waitCh: make(chan error, 1)}
+	cctx2, cancel2 := context.WithCancel(t.Context())
+	cancel2()
+	_ = sIOSCancel.StopRecording(cctx2)
+}
+
+type blockingSignalProc struct {
+	waitCh chan error
+}
+
+func (p *blockingSignalProc) Signal(os.Signal) error { return nil }
+func (p *blockingSignalProc) Wait() error            { return <-p.waitCh }
+func (p *blockingSignalProc) Kill() error {
+	select {
+	case p.waitCh <- errors.New("killed"):
+	default:
+	}
+	return nil
 }

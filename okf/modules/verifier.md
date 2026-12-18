@@ -26,30 +26,40 @@ future flows such as pre-pickup bug reproduction share one hardened harness:
 - **Locked device session (`OpenSession`, `Session.Close`):** acquires a
   per-device lock via [lock](/modules/lock.md) (`AcquireDevice`), resolves a
   running iOS Simulator (`xcrun simctl list devices -j`) or Android emulator
-  (`adb devices`), auto-boots a named idle simulator/AVD when needed, keeps the
-  device alive across multiple verification attempts within one task, and shuts
-  down the simulator/emulator on `Close` **only when the harness booted it**.
+  (`adb devices` plus `adb -s <serial> emu avd name` AVD reuse), auto-boots a
+  named idle simulator/AVD when needed (waiting for Android `sys.boot_completed=1`),
+  keeps the device alive across multiple verification attempts within one task,
+  and shuts down the simulator/emulator on `Close` **only when the harness booted it**.
 - **Argv-only target lifecycle (`PrepareTarget`, `TeardownTarget`):** runs
   per-repo `build`, `install`, `start`, `ready_check`, and `teardown` commands
   through `proc.Group` and `proc.CleanEnv` (never a shell), expanding
   `$AGY_DEVICE_ID`, `$AGY_APP_ID`, `$AGY_PLATFORM`, `$AGY_VERIFY_DIR`, and
   `$AGY_CHECKOUT` element-wise and writing [secretscan](/modules/secretscan.md)-scrubbed
   logs under `<verifyDir>/logs/`.
-- **Harness-owned media capture & artifact collection (`StartRecording`,
-  `StopRecording`, `CaptureScreenshot`, `CollectArtifacts`):** records full MP4
-  video via `xcrun simctl io <udid> recordVideo` or `adb shell screenrecord`
-  (flushed with `SIGINT`), captures `before.png` and `after.png`, and walks
-  `<verifyDir>` inside a confined `os.OpenRoot` rejecting symlinks, checking
-  PNG/JPEG/MP4 magic bytes and [uiverify](/modules/uiverify.md) size/count caps,
-  and scanning `.yaml` flows via `uiverify.ValidateMaestroYAML`.
+- **Harness-owned media capture & artifact collection (`WarmupDriver`,
+  `StartRecording`, `StopRecording`, `CaptureScreenshot`, `CollectArtifacts`):**
+  pre-warms Maestro's on-device driver once per session (`maestro --device <id> hierarchy`)
+  and starts video recording lazily on the first UI interaction step (or
+  deterministic `ReplayFlow`), eliminating headless `agy`/JVM startup dead air;
+  records MP4 video via `xcrun simctl io <udid> recordVideo` or `adb shell screenrecord`
+  (finalized on-device via `adb shell pkill -2 screenrecord` before `adb pull`;
+  segments past Android's 180-second limit are chained with `ffmpeg` concat when
+  available, falling back to the first segment with a warning if concat fails),
+  captures `before.png` and `after.png`, and walks `<verifyDir>` inside a confined
+  `os.OpenRoot` rejecting symlinks, checking PNG/JPEG/MP4 magic bytes and
+  [uiverify](/modules/uiverify.md) size/count caps, and scanning `.yaml` flows
+  via `uiverify.ValidateMaestroYAML`.
 - **Blind MCP turn & flow replay (`RunMCPTurn`, `ReplayFlow`):** runs a fresh
   headless [agy](/modules/agy.md) turn using `agy.VerifySettingsWithDirs` (exact
-  `mcp(<server>/<tool>)` allowlist; `read_file(*)` denied on post-edit
-  verification, or scoped `read_file(<dir>)` only for validated `0400` staged
-  ticket-attachment directories on pre-planning reproduction while keeping
-  state/work/secret reads, writes, commands, and URL built-ins denied) with
-  working directory set to `<verifyDir>` or `<reproDir>` (never the checkout),
-  and replays validated `.yaml` flows via `maestro --device <id> test`.
+  `mcp(<server>/<tool>)` allowlist; when `AllowReadWorkDir` is enabled, runs in
+  an ephemeral `0700` working directory guaranteed outside state/work roots and
+  granted read-only so the verifier can visually inspect screenshots it captures
+  via `- takeScreenshot` alongside any validated `0400` staged ticket-attachment
+  directories while keeping state/work/checkout/secret reads, writes, commands,
+  and URL built-ins denied, then atomically syncs validated screenshots and
+  `ValidateMaestroYAML`-checked flows back into `<verifyDir>`/`<reproDir>` via
+  confined `os.OpenRoot` without overwriting harness-owned files), and replays
+  validated `.yaml` flows via `maestro --device <id> test`.
 
 ## Post-edit blind UI verifier & pre-planning bug reproducer (`internal/verifier/verifier`)
 
