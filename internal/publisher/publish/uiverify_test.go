@@ -15,6 +15,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 		Repo:   "demo",
 		Ticket: task.Ticket{Source: task.SourceGitHub, Key: "#42", Title: "Fix login button"},
 	}
+	leak := "ghp_" + strings.Repeat("1", 36)
 	res := task.Result{
 		TaskID:  "UI-42",
 		Outcome: task.ReadyForPR,
@@ -27,7 +28,7 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 			Platform: uiverify.PlatformIOS,
 			Phase:    uiverify.PhaseVerify,
 			Status:   uiverify.StatusPassedWithDeviation,
-			Summary:  "Login works with key ghp_123456789012345678901234567890123456 redacted",
+			Summary:  "Login works with key " + leak + " redacted",
 			Criteria: []uiverify.CriterionVerdict{
 				{
 					ID:       "V1",
@@ -56,14 +57,38 @@ func TestBodyIncludesAutomatedUIVerificationSection(t *testing.T) {
 		"kept on the local dashboard only",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("Body missing %q in:\n%s", want, got)
+			t.Errorf("UI verification body fixture missing %q", want)
 		}
 	}
-	if strings.Contains(got, "ghp_123456789012345678901234567890123456") {
-		t.Errorf("Body leaked secret token:\n%s", got)
+	if strings.Contains(got, leak) {
+		t.Error("UI verification body fixture leaked synthetic GitHub token")
 	}
 	if strings.Contains(got, "@octocat") {
-		t.Errorf("Body did not defuse @mention:\n%s", got)
+		t.Error("UI verification body fixture did not defuse @mention")
+	}
+	if err := CheckOutgoing(got); err != nil {
+		t.Errorf("UI verification body fixture failed CheckOutgoing: %v", err)
+	}
+
+	// Untrusted result.json with credential-bearing metadata/IDs must be scrubbed too.
+	dirty := res
+	dirty.UIVerification = &uiverify.Result{
+		Provider: "maestro " + leak,
+		Platform: "ios " + leak,
+		Status:   "status " + leak,
+		Criteria: []uiverify.CriterionVerdict{{
+			ID:        "V1-" + leak,
+			Status:    uiverify.StatusPassedWithDeviation,
+			Observed:  "ok",
+			Deviation: "minor diff",
+		}},
+	}
+	dirtyBody := Body(tk, dirty, nil, nil, 3, false)
+	if strings.Contains(dirtyBody, leak) {
+		t.Error("dirty UI verification metadata fixture leaked synthetic GitHub token")
+	}
+	if err := CheckOutgoing(dirtyBody); err != nil {
+		t.Errorf("dirty UI verification metadata fixture failed CheckOutgoing: %v", err)
 	}
 }
 

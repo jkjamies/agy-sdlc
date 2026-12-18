@@ -61,6 +61,15 @@ func TestTaskValidateVerifyModel(t *testing.T) {
 		t.Fatal("invalid VerificationPlan accepted, want error")
 	}
 	tk.VerificationPlan = nil
+	tk.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "maestro-local"}
+	if err := tk.Validate(); err != nil {
+		t.Fatalf("valid VerifierConfig rejected: %v", err)
+	}
+	tk.VerifierConfig = &uiverify.GlobalConfig{MCPServer: "bad server!"}
+	if err := tk.Validate(); err == nil {
+		t.Fatal("invalid VerifierConfig accepted, want error")
+	}
+	tk.VerifierConfig = nil
 	tk.Kind = KindResolve
 	tk.PR = &PullRequest{
 		Number:  7,

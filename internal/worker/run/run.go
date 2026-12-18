@@ -140,7 +140,11 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, ly layout.
 	p := ly.For(t.ID)
 	r := newRunner(t, cfg, p, d)
 	if r.uiCloser != nil {
-		defer r.uiCloser(context.Background())
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r.uiCloser(closeCtx)
+		}()
 	}
 
 	if res, done, err := r.prepareDirs(p); done {
@@ -243,6 +247,8 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		var global uiverify.GlobalConfig
 		if d.VerifierConfig != nil {
 			global = *d.VerifierConfig
+		} else if t.VerifierConfig != nil {
+			global = *t.VerifierConfig
 		}
 		stateRoot := filepath.Dir(filepath.Dir(p.Out))
 		rv := &runnerUIVerifier{

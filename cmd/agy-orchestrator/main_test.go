@@ -701,6 +701,15 @@ func TestASandboxedTaskIsKeptFromTheSecretsTheConfigNamesNow(t *testing.T) {
 	if _, err := e.configSecrets(); err == nil {
 		t.Fatal("configSecrets() of a broken config = nil error")
 	}
+	if _, err := e.configVerifier(); err == nil {
+		t.Fatal("configVerifier() of a broken config = nil error")
+	}
+	if err := os.WriteFile(e.orchPath, []byte(`{"github":[{"repo":"x"}],"verifier":{"mcp_server":"maestro-live"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if vcfg, err := e.configVerifier(); err != nil || vcfg == nil || vcfg.MCPServer != "maestro-live" {
+		t.Fatalf("configVerifier() = %+v, %v; want maestro-live", vcfg, err)
+	}
 }
 
 func TestJiraProjectsLoadAndAreChecked(t *testing.T) {

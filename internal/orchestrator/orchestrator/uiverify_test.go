@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -84,7 +85,10 @@ func TestStartPopulatesVerifyModelWhenUIVerifyEnabled(t *testing.T) {
 		Queue:      q,
 		Repos:      func(name string) (repoconfig.Config, error) { return cfg, nil },
 		AgentModel: func() (AgentModel, error) { return AgentModel{Verify: "gemini-4-neon-high"}, nil },
-		Now:        time.Now,
+		VerifierConfig: func() (*uiverify.GlobalConfig, error) {
+			return &uiverify.GlobalConfig{MCPServer: "maestro-custom", AllowedTools: []string{"run"}}, nil
+		},
+		Now: time.Now,
 	}
 	rec := store.Record{
 		ID:    "UI-START",
@@ -111,6 +115,16 @@ func TestStartPopulatesVerifyModelWhenUIVerifyEnabled(t *testing.T) {
 	}
 	if rec.Task.VerificationPlan == nil || len(rec.Task.VerificationPlan.Scenarios) != 1 {
 		t.Fatalf("Task.VerificationPlan = %+v", rec.Task.VerificationPlan)
+	}
+	if rec.Task.VerifierConfig == nil || rec.Task.VerifierConfig.MCPServer != "maestro-custom" {
+		t.Fatalf("Task.VerifierConfig = %+v, want maestro-custom", rec.Task.VerifierConfig)
+	}
+	o.VerifierConfig = func() (*uiverify.GlobalConfig, error) { return nil, errors.New("broken config") }
+	recErr := rec
+	recErr.ID = "UI-START-ERR"
+	recErr.State = store.Planned
+	if err := o.start(t.Context(), &recErr, "ready"); err == nil {
+		t.Fatal("start with broken VerifierConfig = nil, want error")
 	}
 	o.Table = store.Dir{Root: t.TempDir()}
 	done := store.Record{ID: "UI-DONE", State: store.Merged}
