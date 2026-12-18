@@ -1056,14 +1056,14 @@ func TestSyncEphemeralArtifactsIsolationAndValidation(t *testing.T) {
 	dstExtra := t.TempDir()
 	_ = os.WriteFile(filepath.Join(srcExtra, "bad.png"), []byte("not-a-png"), 0o600)
 	_ = os.WriteFile(filepath.Join(srcExtra, "notes.txt"), []byte("ignored"), 0o600)
-	extraWarns := syncEphemeralArtifacts(srcExtra, dstExtra, uiverify.Limits{}, false)
+	extraWarns := syncEphemeralArtifacts(srcExtra, dstExtra, uiverify.Limits{}, false, nil)
 	if len(extraWarns) != 1 || !strings.Contains(extraWarns[0], "bad.png") {
 		t.Fatalf("extraWarns = %q, want 1 warning for bad.png", extraWarns)
 	}
-	if w := syncEphemeralArtifacts(filepath.Join(srcExtra, "missing"), dstExtra, uiverify.Limits{}, false); len(w) == 0 {
+	if w := syncEphemeralArtifacts(filepath.Join(srcExtra, "missing"), dstExtra, uiverify.Limits{}, false, nil); len(w) == 0 {
 		t.Fatal("expected warning when srcDir does not exist")
 	}
-	if w := syncEphemeralArtifacts(srcExtra, filepath.Join(dstExtra, "missing"), uiverify.Limits{}, false); len(w) == 0 {
+	if w := syncEphemeralArtifacts(srcExtra, filepath.Join(dstExtra, "missing"), uiverify.Limits{}, false, nil); len(w) == 0 {
 		t.Fatal("expected warning when dstDir does not exist")
 	}
 	if canonicalPath("") != "" || isPathWithin("", "/tmp") || !isPathWithin("/tmp/x", "/") {
@@ -1339,7 +1339,7 @@ func TestAndroidRecordingErrorAndSingleValidSegmentBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Prevent Signal from completing Wait so ctx.Done() triggers Kill.
-	sIOSCancel.recording.proc = &blockingSignalProc{waitCh: make(chan error, 1)}
+	sIOSCancel.recording = &iosRecording{proc: &blockingSignalProc{waitCh: make(chan error, 1)}}
 	cctx2, cancel2 := context.WithCancel(t.Context())
 	cancel2()
 	_ = sIOSCancel.StopRecording(cctx2)

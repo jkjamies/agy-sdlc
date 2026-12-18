@@ -79,6 +79,32 @@ const verdictJSONSchema = `{
 }
 `
 
+// Session is the consumer-owned driver contract used by Verifier.Verify and
+// Verifier.Reproduce. *driver.Session implements it directly; custom or future
+// platform/provider drivers (web/Playwright, BFF/API, cloud) can satisfy it
+// without changing verifier orchestration.
+type Session interface {
+	Device() driver.DeviceInfo
+	Platform() string
+	Provider() string
+	PromptHints() driver.PromptHints
+	IsActionTool(toolName string) bool
+	FlowExtensions() []string
+	DefaultReproFlowFile() string
+	ValidateFlow(raw string, allowRunScript bool) error
+	PrepareTarget(ctx context.Context, verifyDir, checkoutDir string, target driver.TargetConfig) error
+	WarmupDriver(ctx context.Context) error
+	StartRecording(ctx context.Context, verifyDir string) error
+	StopRecording(ctx context.Context) error
+	CaptureScreenshot(ctx context.Context, verifyDir, relPath string) error
+	RunMCPTurn(ctx context.Context, req driver.TurnRequest) (driver.TurnResult, error)
+	ReplayFlow(ctx context.Context, verifyDir, flowRelPath string, allowRunScript bool) ([]byte, error)
+	CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript bool) (uiverify.ArtifactManifest, []string, error)
+	Close(ctx context.Context) error
+}
+
+var _ Session = (*driver.Session)(nil)
+
 // Request holds all inputs for one post-edit UI verification attempt.
 type Request struct {
 	TaskID           string
@@ -106,10 +132,10 @@ type Request struct {
 	Target           driver.TargetConfig
 	Steps            io.Writer
 
-	// Session, when non-nil, reuses an already-open driver.Session (keeping
-	// the simulator/emulator alive across Verify #1 -> Fix Round -> Verify #2).
-	// When nil, Verify opens and closes a fresh Session using Verifier.SessionConfig.
-	Session *driver.Session
+	// Session, when non-nil, reuses an already-open Session (keeping the target
+	// runtime alive across Verify #1 -> Fix Round -> Verify #2). When nil,
+	// Verify opens and closes a fresh driver.Session using Verifier.SessionConfig.
+	Session Session
 }
 
 // Response is the validated outcome of one UI verification attempt.
@@ -167,10 +193,17 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	ownedSession := false
 	if sess == nil {
 		scfg := v.SessionConfig
-		scfg.Provider = provider
-		scfg.Platform = platform
+		if strings.TrimSpace(scfg.Provider) == "" && scfg.ProviderImpl == nil {
+			scfg.Provider = provider
+		}
+		if strings.TrimSpace(scfg.Platform) == "" && scfg.PlatformImpl == nil {
+			scfg.Platform = platform
+		}
 		if scfg.Device == "" {
 			scfg.Device = req.Device
+		}
+		if scfg.URL == "" {
+			scfg.URL = req.Target.URL
 		}
 		scfg.Limits = req.Limits
 		var err error
@@ -181,15 +214,16 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		ownedSession = true
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
+	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.VerifyDir, req.CheckoutDir, req.Target); err != nil {
 		return v.infraFailure(req, provider, sess.Platform(), attempt, started, err.Error()), nil
 	}
-	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "before.png"); err != nil {
+	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "before.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
 	}
-	if err := sess.WarmupDriver(ctx); err != nil {
+	if err := sess.WarmupDriver(ctx); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "driver warmup: "+scrubLine(err.Error()))
 	}
 	rec := newLazyRecorder(sess, req.VerifyDir, req.RecordVideo)
@@ -201,32 +235,37 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 
 	var replayStatus, replaySummary, replayOutput string
 	if flowYAML := strings.TrimSpace(req.ReproFlow); flowYAML != "" {
-		if err := uiverify.ValidateMaestroYAML(flowYAML, req.AllowRunScript); err != nil {
+		flowFile := cmp.Or(sess.DefaultReproFlowFile(), "repro.yaml")
+		if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 			replayStatus = uiverify.ReplayStatusSkipped
-			replaySummary = scrubLine("repro.yaml skipped: " + err.Error())
+			replaySummary = scrubLine(flowFile + " skipped: " + err.Error())
 			warnings = append(warnings, replaySummary)
 		} else {
-			flowAbs := filepath.Join(req.VerifyDir, "repro.yaml")
+			flowAbs := filepath.Join(req.VerifyDir, filepath.FromSlash(flowFile))
 			if werr := os.WriteFile(flowAbs, []byte(flowYAML+"\n"), layout.FileMode); werr != nil {
 				replayStatus = uiverify.ReplayStatusSkipped
-				replaySummary = scrubLine("write repro.yaml: " + werr.Error())
+				replaySummary = scrubLine("write " + flowFile + ": " + werr.Error())
 				warnings = append(warnings, replaySummary)
 			} else {
 				rec.start(ctx)
-				out, rerr := sess.ReplayFlow(ctx, req.VerifyDir, "repro.yaml", req.AllowRunScript)
+				out, rerr := sess.ReplayFlow(ctx, req.VerifyDir, flowFile, req.AllowRunScript)
 				replayOutput = clipBytes(scrubBlock(string(out)), uiverify.MaxReproReplayOutBytes)
-				if rerr == nil {
+				switch {
+				case rerr == nil:
 					replayStatus = uiverify.ReplayStatusPassed
-					replaySummary = "deterministic repro.yaml replay passed (Red -> Green)"
-				} else {
+					replaySummary = "deterministic " + flowFile + " replay passed (Red -> Green)"
+				case errors.Is(rerr, driver.ErrUnsupported):
+					replayStatus = uiverify.ReplayStatusSkipped
+					replaySummary = "deterministic replay unsupported by provider " + provider
+				default:
 					replayStatus = uiverify.ReplayStatusFailed
-					replaySummary = scrubLine("deterministic repro.yaml replay failed: " + rerr.Error())
+					replaySummary = scrubLine("deterministic " + flowFile + " replay failed: " + rerr.Error())
 				}
 			}
 		}
 	}
 
-	prompt := v.buildBlindPrompt(req, plan, sess.Device(), attempt, replayStatus, replaySummary, replayOutput)
+	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput)
 	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 		VerifyDir:        req.VerifyDir,
 		Prompt:           prompt,
@@ -252,11 +291,11 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 			warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
 		}
 	}
-	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "after.png"); err != nil {
+	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "after.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
 	}
 
-	manifest, collectWarns, collectErr := driver.CollectArtifacts(req.VerifyDir, req.Limits, req.AllowRunScript)
+	manifest, collectWarns, collectErr := sess.CollectArtifacts(req.VerifyDir, req.Limits, req.AllowRunScript)
 	if collectErr != nil {
 		warnings = append(warnings, "collect artifacts: "+scrubLine(collectErr.Error()))
 	}
@@ -283,6 +322,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		plan:          plan,
 		provider:      provider,
 		platform:      sess.Platform(),
+		flowExts:      sess.FlowExtensions(),
 		elapsed:       elapsed,
 		turnRes:       turnRes,
 		turnErr:       turnErr,
@@ -310,6 +350,7 @@ type evalInput struct {
 	plan          *uiverify.Plan
 	provider      string
 	platform      string
+	flowExts      []string
 	elapsed       time.Duration
 	turnRes       driver.TurnResult
 	turnErr       error
@@ -402,7 +443,7 @@ func (v Verifier) evaluateTurn(in evalInput) uiverify.Result {
 		}
 		execFlow := strings.TrimSpace(got.ExecutedFlow)
 		if execFlow != "" && !knownFlows[execFlow] {
-			if looksLikeFlowPath(execFlow) {
+			if looksLikeFlowPath(execFlow, in.flowExts) {
 				warnings = append(warnings, fmt.Sprintf("dropped unverified executed_flow %q on %s", execFlow, sc.ID))
 			}
 			execFlow = ""
@@ -447,13 +488,34 @@ func (v Verifier) infraFailure(req Request, provider, platform string, attempt i
 	return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}
 }
 
-func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, dev driver.DeviceInfo, attempt int, replayStatus, replaySummary, replayOutput string) string {
+func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Session, attempt int, replayStatus, replaySummary, replayOutput string) string {
+	dev := sess.Device()
+	hints := sess.PromptHints()
+	safeAppID := scrubLine(req.Target.AppID)
+	safeURL := scrubLine(req.Target.URL)
+	safeDevID := scrubLine(dev.ID)
+	tokenReplacer := strings.NewReplacer(
+		"{{VERIFY_DIR}}", req.VerifyDir,
+		"{{PLATFORM}}", dev.Platform,
+		"{{APP_ID}}", safeAppID,
+		"{{TARGET_URL}}", safeURL,
+		"{{DEVICE_ID}}", safeDevID,
+		"{{ATTEMPT}}", strconv.Itoa(attempt),
+	)
+	evidence := cmp.Or(strings.TrimSpace(hints.VerifyEvidence), "Save any screenshots or evidence artifacts inside your working directory and cite their exact relative filenames in `evidence_files`.")
+	targetNote := strings.TrimSpace(tokenReplacer.Replace(hints.VerifyTargetNote))
+	targetInfo := formatTargetInfo(dev.Platform, safeAppID, safeURL, safeDevID, attempt)
+
 	sys := strings.NewReplacer(
 		"{{VERIFY_DIR}}", req.VerifyDir,
 		"{{PLATFORM}}", dev.Platform,
-		"{{APP_ID}}", req.Target.AppID,
-		"{{DEVICE_ID}}", dev.ID,
+		"{{APP_ID}}", safeAppID,
+		"{{TARGET_URL}}", safeURL,
+		"{{DEVICE_ID}}", safeDevID,
 		"{{ATTEMPT}}", strconv.Itoa(attempt),
+		"{{EVIDENCE_INSTRUCTIONS}}", tokenReplacer.Replace(evidence),
+		"{{TARGET_INFO}}", targetInfo,
+		"{{TARGET_NOTE}}", targetNote,
 	).Replace(systemPromptTemplate)
 
 	var b strings.Builder
@@ -600,11 +662,11 @@ func writeVerificationJSON(path string, res uiverify.Result) error {
 	return writeJSONAtomic(path, res)
 }
 
-// lazyRecorder delays harness video recording until Maestro actually begins
-// interacting with the target app (or deterministic repro.yaml replay starts),
-// eliminating headless agy/JVM/thinking dead time at the front of recordings.
+// lazyRecorder delays harness video recording until the provider actually
+// begins interacting with the target (or deterministic replay starts),
+// eliminating headless agy/MCP startup dead time at the front of recordings.
 type lazyRecorder struct {
-	sess    *driver.Session
+	sess    Session
 	dir     string
 	enabled bool
 
@@ -614,7 +676,7 @@ type lazyRecorder struct {
 	err       error
 }
 
-func newLazyRecorder(sess *driver.Session, dir string, enabled bool) *lazyRecorder {
+func newLazyRecorder(sess Session, dir string, enabled bool) *lazyRecorder {
 	return &lazyRecorder{sess: sess, dir: dir, enabled: enabled}
 }
 
@@ -633,7 +695,9 @@ func (r *lazyRecorder) start(ctx context.Context) {
 	err := r.sess.StartRecording(ctx, r.dir)
 	r.mu.Lock()
 	if err != nil {
-		r.err = err
+		if !errors.Is(err, driver.ErrUnsupported) {
+			r.err = err
+		}
 	} else {
 		r.started = true
 	}
@@ -641,7 +705,7 @@ func (r *lazyRecorder) start(ctx context.Context) {
 }
 
 func (r *lazyRecorder) onProgress(ctx context.Context, p agy.TurnProgress) {
-	if isUIActionTool(p.ToolName) {
+	if r.sess != nil && r.sess.IsActionTool(p.ToolName) {
 		r.start(ctx)
 	}
 }
@@ -661,26 +725,40 @@ func (r *lazyRecorder) startWarning() string {
 	return "video recording unavailable: " + scrubLine(r.err.Error())
 }
 
-func looksLikeFlowPath(s string) bool {
+func formatTargetInfo(platform, appID, targetURL, devID string, attempt int) string {
+	parts := []string{"platform `" + platform + "`"}
+	if appID != "" {
+		parts = append(parts, "app ID `"+appID+"`")
+	}
+	if targetURL != "" {
+		parts = append(parts, "URL `"+targetURL+"`")
+	}
+	if devID != "" {
+		parts = append(parts, "device `"+devID+"`")
+	}
+	if attempt > 0 {
+		parts = append(parts, "attempt `"+strconv.Itoa(attempt)+"`")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func looksLikeFlowPath(s string, flowExts []string) bool {
 	if s == "" {
 		return false
 	}
 	lower := strings.ToLower(s)
+	for _, ext := range flowExts {
+		if clean := strings.ToLower(strings.TrimSpace(ext)); clean != "" {
+			if !strings.HasPrefix(clean, ".") {
+				clean = "." + clean
+			}
+			if strings.HasSuffix(lower, clean) {
+				return true
+			}
+		}
+	}
 	if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
 		return true
 	}
 	return !strings.ContainsAny(s, " \t\r\n")
-}
-
-func isUIActionTool(toolName string) bool {
-	name := strings.ToLower(strings.TrimSpace(toolName))
-	if idx := strings.LastIndex(name, "/"); idx >= 0 {
-		name = name[idx+1:]
-	}
-	switch name {
-	case "call_mcp_tool", "run", "inspect_screen", "take_screenshot":
-		return true
-	default:
-		return false
-	}
 }

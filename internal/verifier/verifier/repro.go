@@ -78,8 +78,8 @@ type ReproRequest struct {
 	Target         driver.TargetConfig
 	Steps          io.Writer
 
-	// Session, when non-nil, reuses an already-open driver.Session.
-	Session *driver.Session
+	// Session, when non-nil, reuses an already-open Session.
+	Session Session
 }
 
 // ReproResponse is the validated outcome of a pre-planning bug reproduction run.
@@ -124,10 +124,17 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	ownedSession := false
 	if sess == nil {
 		scfg := v.SessionConfig
-		scfg.Provider = provider
-		scfg.Platform = platform
+		if strings.TrimSpace(scfg.Provider) == "" && scfg.ProviderImpl == nil {
+			scfg.Provider = provider
+		}
+		if strings.TrimSpace(scfg.Platform) == "" && scfg.PlatformImpl == nil {
+			scfg.Platform = platform
+		}
 		if scfg.Device == "" {
 			scfg.Device = req.Device
+		}
+		if scfg.URL == "" {
+			scfg.URL = req.Target.URL
 		}
 		scfg.Limits = req.Limits
 		var err error
@@ -138,15 +145,16 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		ownedSession = true
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
+	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.ReproDir, req.CheckoutDir, req.Target); err != nil {
 		return v.reproInfraFailure(req, provider, sess.Platform(), started, err.Error()), nil
 	}
-	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "before.png"); err != nil {
+	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "before.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "before screenshot unavailable: "+scrubLine(err.Error()))
 	}
-	if err := sess.WarmupDriver(ctx); err != nil {
+	if err := sess.WarmupDriver(ctx); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "driver warmup: "+scrubLine(err.Error()))
 	}
 	rec := newLazyRecorder(sess, req.ReproDir, req.RecordVideo)
@@ -169,7 +177,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 
 	for attempt := 1; attempt <= maxReproAttempts; attempt++ {
 		attempts = attempt
-		prompt := v.buildReproPrompt(req, sess.Device(), attempt, retryFeedback)
+		prompt := v.buildReproPrompt(req, sess, attempt, retryFeedback)
 		turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 			VerifyDir:        req.ReproDir,
 			Prompt:           prompt,
@@ -224,11 +232,11 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 			warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
 		}
 	}
-	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "after.png"); err != nil {
+	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "after.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
 	}
 
-	manifest, collectWarns, collectErr := driver.CollectArtifacts(req.ReproDir, req.Limits, req.AllowRunScript)
+	manifest, collectWarns, collectErr := sess.CollectArtifacts(req.ReproDir, req.Limits, req.AllowRunScript)
 	if collectErr != nil {
 		warnings = append(warnings, "collect artifacts: "+scrubLine(collectErr.Error()))
 	}
@@ -269,7 +277,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	}, nil
 }
 
-func (v Verifier) evaluateReproTurn(ctx context.Context, sess *driver.Session, req ReproRequest, provider, platform string, turnRes driver.TurnResult, turnErr error) (uiverify.ReproResult, string) {
+func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req ReproRequest, provider, platform string, turnRes driver.TurnResult, turnErr error) (uiverify.ReproResult, string) {
 	base := uiverify.ReproResult{
 		Provider: provider,
 		Platform: platform,
@@ -312,30 +320,45 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess *driver.Session, r
 		return base, ""
 	}
 
+	flowRel := strings.TrimSpace(sess.DefaultReproFlowFile())
+	if flowRel == "" {
+		return base, ""
+	}
 	flowYAML := strings.TrimSpace(raw.FlowYAML)
 	if flowYAML == "" {
-		return base, "status was 'reproduced' but flow_yaml was empty; provide a minimal Maestro flow asserting the expected fixed behavior"
+		return base, fmt.Sprintf("status was 'reproduced' but flow_yaml was empty; provide a minimal %s flow asserting the expected fixed behavior", flowRel)
 	}
 	if len(flowYAML) > uiverify.MaxReproFlowBytes {
 		return base, fmt.Sprintf("flow_yaml exceeded %d bytes", uiverify.MaxReproFlowBytes)
 	}
-	if err := uiverify.ValidateMaestroYAML(flowYAML, req.AllowRunScript); err != nil {
+	if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
 	}
 
-	flowRel := "repro.yaml"
-	flowAbs := filepath.Join(req.ReproDir, flowRel)
+	flowAbs := filepath.Join(req.ReproDir, filepath.FromSlash(flowRel))
 	if err := os.WriteFile(flowAbs, []byte(flowYAML+"\n"), layout.FileMode); err != nil {
 		base.Status = uiverify.ReproStatusUnverifiable
-		base.Summary = scrubLine("write repro.yaml: " + err.Error())
+		base.Summary = scrubLine("write " + flowRel + ": " + err.Error())
 		return base, ""
 	}
 
 	out, replayErr := sess.ReplayFlow(ctx, req.ReproDir, flowRel, req.AllowRunScript)
 	base.ReplayOutput = clipBytes(scrubBlock(string(out)), uiverify.MaxReproReplayOutBytes)
+	if errors.Is(replayErr, driver.ErrUnsupported) {
+		base.FlowPath = flowRel
+		base.FlowYAML = flowYAML
+		base.Warnings = append(base.Warnings, "deterministic replay unsupported by provider "+provider+"; reproduction not replay-confirmed")
+		return base, ""
+	}
+	if errors.Is(replayErr, driver.ErrReplayInfra) {
+		_ = os.Remove(flowAbs)
+		base.Status = uiverify.ReproStatusUnverifiable
+		base.Summary = scrubLine("repro replay infrastructure error: " + replayErr.Error())
+		return base, ""
+	}
 	if replayErr == nil {
 		_ = os.Remove(flowAbs)
-		return base, "maestro test repro.yaml exited 0 (passed) on unpatched base_branch; a bug reproduction flow must assert the expected fixed behavior so it fails (exits non-zero / Red) on unpatched base_branch"
+		return base, flowRel + " replay exited 0 (passed) on unpatched base_branch; a bug reproduction flow must assert the expected fixed behavior so it fails (exits non-zero / Red) on unpatched base_branch"
 	}
 	if ctx.Err() != nil {
 		_ = os.Remove(flowAbs)
@@ -369,14 +392,38 @@ func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string,
 	return ReproResponse{Result: res, Elapsed: elapsed, Model: req.Model}
 }
 
-func (v Verifier) buildReproPrompt(req ReproRequest, dev driver.DeviceInfo, attempt int, retryFeedback string) string {
+func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, retryFeedback string) string {
+	dev := sess.Device()
+	hints := sess.PromptHints()
+	safeAppID := scrubLine(req.Target.AppID)
+	safeURL := scrubLine(req.Target.URL)
+	safeDevID := scrubLine(dev.ID)
+	tokenReplacer := strings.NewReplacer(
+		"{{REPRO_DIR}}", req.ReproDir,
+		"{{PLATFORM}}", dev.Platform,
+		"{{APP_ID}}", safeAppID,
+		"{{TARGET_URL}}", safeURL,
+		"{{DEVICE_ID}}", safeDevID,
+		"{{BASE_SHA}}", strings.TrimSpace(req.BaseSHA),
+		"{{ATTEMPT}}", strconv.Itoa(attempt),
+	)
+	evidence := cmp.Or(strings.TrimSpace(hints.ReproEvidence), "capture and visually inspect any relevant evidence files inside your working directory.")
+	flowRules := cmp.Or(strings.TrimSpace(hints.ReproFlowRules), "Record exact minimal reproduction steps in `steps_tried` and clear observed behavior in `observed`.")
+	targetNote := strings.TrimSpace(tokenReplacer.Replace(hints.ReproTargetNote))
+	targetInfo := formatTargetInfo(dev.Platform, safeAppID, safeURL, safeDevID, 0)
+
 	sys := strings.NewReplacer(
 		"{{REPRO_DIR}}", req.ReproDir,
 		"{{PLATFORM}}", dev.Platform,
-		"{{APP_ID}}", req.Target.AppID,
-		"{{DEVICE_ID}}", dev.ID,
+		"{{APP_ID}}", safeAppID,
+		"{{TARGET_URL}}", safeURL,
+		"{{DEVICE_ID}}", safeDevID,
 		"{{BASE_SHA}}", strings.TrimSpace(req.BaseSHA),
 		"{{ATTEMPT}}", strconv.Itoa(attempt),
+		"{{EVIDENCE_INSTRUCTIONS}}", tokenReplacer.Replace(evidence),
+		"{{REPRO_FLOW_RULES}}", tokenReplacer.Replace(flowRules),
+		"{{TARGET_INFO}}", targetInfo,
+		"{{TARGET_NOTE}}", targetNote,
 	).Replace(reproSystemPromptTemplate)
 
 	var b strings.Builder

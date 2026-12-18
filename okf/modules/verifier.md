@@ -20,68 +20,101 @@ publisher, or validator ([Architecture tests](/tooling/architecture-tests.md)).
 
 ## Reusable UI MCP driver (`internal/verifier/driver`)
 
-`internal/verifier/driver` is flow-agnostic so post-edit verification today and
-future flows such as pre-pickup bug reproduction share one hardened harness:
+`internal/verifier/driver` is flow-agnostic and interface-driven so post-edit
+verification and pre-planning bug reproduction share one hardened harness across
+current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
 
+- **Orthogonal `Platform` and `Provider` interfaces (`interfaces.go`, `maestro.go`):**
+  - `Platform` encapsulates target-surface lifecycle (`Name`, `NeedsDeviceLock`,
+    `Acquire`, `Shutdown`) and optional harness-owned media capture
+    (`CaptureScreenshot`, `StartRecording` returning a `Recording` handle with
+    `Stop`). Built-in implementations (`LookupPlatform`) cover `ios`
+    (`xcrun simctl`) and `android` (`adb` / `emulator` / segmented `screenrecord`
+    with `ffmpeg` concat); headless, BFF, or cloud platforms can return
+    `ErrUnsupported` from `CaptureScreenshot`/`StartRecording` and set
+    `NeedsDeviceLock() == false` so the harness skips locking and media capture
+    cleanly without spurious warnings.
+  - `Provider` encapsulates the MCP verification driver (`Name`,
+    `SupportsPlatform`, `Warmup`, `IsActionTool`, `FlowExtensions`,
+    `DefaultReproFlowFile`, `ValidateFlow`, `ReplayFlow`, `PromptHints`). The
+    built-in `maestro` implementation (`LookupProvider`) supplies Maestro warmup,
+    tool detection, YAML validation/replay, and prompt hints; `SessionConfig`
+    accepts optional `ProviderImpl` and `PlatformImpl` overrides for custom or
+    future stacks without changing `Session` or `Verifier`.
 - **Locked device session (`OpenSession`, `Session.Close`):** acquires a
-  per-device lock via [lock](/modules/lock.md) (`AcquireDevice`), resolves a
-  running iOS Simulator (`xcrun simctl list devices -j`) or Android emulator
-  (`adb devices` plus `adb -s <serial> emu avd name` AVD reuse), auto-boots a
-  named idle simulator/AVD when needed (waiting for Android `sys.boot_completed=1`),
-  keeps the device alive across multiple verification attempts within one task,
-  and shuts down the simulator/emulator on `Close` **only when the harness booted it**.
+  per-device lock via [lock](/modules/lock.md) (`AcquireDevice`) when required
+  by `Platform.NeedsDeviceLock()`, resolves a running iOS Simulator
+  (`xcrun simctl list devices -j`) or Android emulator (`adb devices` plus
+  `adb -s <serial> emu avd name` AVD reuse), auto-boots a named idle
+  simulator/AVD when needed (waiting for Android `sys.boot_completed=1`), keeps
+  the target alive across multiple verification attempts within one task, and
+  shuts down the runtime via `Platform.Shutdown` on `Close` **only when the
+  harness booted it**.
 - **Argv-only target lifecycle (`PrepareTarget`, `TeardownTarget`):** runs
   per-repo `build`, `install`, `start`, `ready_check`, and `teardown` commands
   through `proc.Group` and `proc.CleanEnv` (never a shell), expanding
-  `$AGY_DEVICE_ID`, `$AGY_APP_ID`, `$AGY_PLATFORM`, `$AGY_VERIFY_DIR`, and
-  `$AGY_CHECKOUT` element-wise and writing [secretscan](/modules/secretscan.md)-scrubbed
-  logs under `<verifyDir>/logs/`.
+  `$AGY_DEVICE_ID`, `$AGY_APP_ID`, `$AGY_TARGET_URL`, `$AGY_PLATFORM`,
+  `$AGY_VERIFY_DIR`, and `$AGY_CHECKOUT` element-wise and writing
+  [secretscan](/modules/secretscan.md)-scrubbed logs under `<verifyDir>/logs/`.
 - **Harness-owned media capture & artifact collection (`WarmupDriver`,
-  `StartRecording`, `StopRecording`, `CaptureScreenshot`, `CollectArtifacts`):**
-  pre-warms Maestro's on-device driver once per session (`maestro --device <id> hierarchy`)
-  and starts video recording lazily on the first UI interaction step (or
-  deterministic `ReplayFlow`), eliminating headless `agy`/JVM startup dead air;
-  records MP4 video via `xcrun simctl io <udid> recordVideo` or `adb shell screenrecord`
-  (finalized on-device via `adb shell pkill -2 screenrecord` before `adb pull`;
-  segments past Android's 180-second limit are chained with `ffmpeg` concat when
+  `StartRecording`, `StopRecording`, `CaptureScreenshot`, `CollectArtifacts`,
+  `CollectArtifactsWithProvider`):** pre-warms the provider driver once per
+  session (ignoring `ErrUnsupported`) and starts video recording lazily on the
+  first provider action tool (`Provider.IsActionTool`, or before `ReplayFlow`),
+  eliminating headless `agy`/JVM startup dead air; records MP4 video via
+  `xcrun simctl io <udid> recordVideo` or `adb shell screenrecord` (finalized
+  on-device via `adb shell pkill -2 screenrecord` before `adb pull`; segments
+  past Android's 180-second limit are chained with `ffmpeg` concat when
   available, falling back to the first segment with a warning if concat fails),
-  captures `before.png` and `after.png`, and walks `<verifyDir>` inside a confined
-  `os.OpenRoot` rejecting symlinks, checking PNG/JPEG/MP4 magic bytes and
-  [uiverify](/modules/uiverify.md) size/count caps, and scanning `.yaml` flows
-  via `uiverify.ValidateMaestroYAML`.
+  captures `before.png` and `after.png`, and walks `<verifyDir>` inside a
+  confined `os.OpenRoot` rejecting symlinks, checking PNG/JPEG/MP4 magic bytes
+  and [uiverify](/modules/uiverify.md) size/count caps, attributing non-harness
+  screenshots to `Provider.Name()`, and validating provider flow files
+  (`Provider.FlowExtensions()` / `Provider.ValidateFlow`).
 - **Blind MCP turn & flow replay (`RunMCPTurn`, `ReplayFlow`):** runs a fresh
   headless [agy](/modules/agy.md) turn using `agy.VerifySettingsWithDirs` (exact
   `mcp(<server>/<tool>)` allowlist; when `AllowReadWorkDir` is enabled, runs in
   an ephemeral `0700` working directory guaranteed outside state/work roots and
   granted read-only so the verifier can visually inspect screenshots it captures
-  via `- takeScreenshot` alongside any validated `0400` staged ticket-attachment
-  directories while keeping state/work/checkout/secret reads, writes, commands,
-  and URL built-ins denied, then atomically syncs validated screenshots and
-  `ValidateMaestroYAML`-checked flows back into `<verifyDir>`/`<reproDir>` via
-  confined `os.OpenRoot` without overwriting harness-owned files), and replays
-  validated `.yaml` flows via `maestro --device <id> test`.
+  alongside any validated `0400` staged ticket-attachment directories while
+  keeping state/work/checkout/secret reads, writes, commands, and URL built-ins
+  denied, then atomically syncs validated screenshots and provider-checked flows
+  back into `<verifyDir>`/`<reproDir>` via confined `os.OpenRoot` without
+  overwriting harness-owned files), and replays validated flows via
+  `Provider.ReplayFlow`.
 
 ## Post-edit blind UI verifier & pre-planning bug reproducer (`internal/verifier/verifier`)
 
-`internal/verifier/verifier` bolts both UI flows onto `driver`:
+`internal/verifier/verifier` bolts both flows onto a consumer-owned `Session`
+interface (satisfied by `*driver.Session`), interpolating provider-specific
+evidence, flow, and target instructions from `Session.PromptHints()` and
+skipping `driver.ErrUnsupported` capabilities cleanly without warnings:
 
 - **Pre-planning bug reproduction (`Verifier.Reproduce`, `phase: "repro"`):**
   runs against clean unpatched `base_branch` with fenced sanitized ticket
   metadata, triage `ReproHypothesis`, hydrated context, and optional scoped
-  `0400` staged ticket attachments. When the model reports `reproduced`, Go
-  validates `repro_flow` with `uiverify.ValidateMaestroYAML`, writes
-  `<reproDir>/repro.yaml`, and runs a deterministic plain-Go
-  `Session.ReplayFlow` (`maestro test`) that **must exit non-zero (Red)** to
-  confirm reproduction (retrying at most once if the flow passes or fails YAML
-  safety, and downgrading to `not_reproduced` if still Green/invalid). Writes
-  [secretscan](/modules/secretscan.md)-scrubbed `repro.json` atomically (`0600`).
+  `0400` staged ticket attachments. When the model reports `reproduced` and
+  `Session.DefaultReproFlowFile()` is non-empty (such as `repro.yaml` for
+  Maestro), Go validates `flow_yaml` via `Session.ValidateFlow`, writes the
+  provider's repro flow file into `<reproDir>`, and runs a deterministic
+  plain-Go `Session.ReplayFlow` that **must fail (Red)** to set
+  `ReplayConfirmedRed: true` (retrying at most once if the flow passes or fails
+  safety validation, downgrading to `not_reproduced` if still Green/invalid,
+  downgrading to `unverifiable` on `driver.ErrReplayInfra` or context
+  cancellation, and keeping `ReplayConfirmedRed: false` with a warning when
+  `driver.ErrUnsupported` is returned). Providers with an empty
+  `DefaultReproFlowFile()` record `reproduced` without deterministic flow
+  replay (`ReplayConfirmedRed: false`). Target metadata (`AppID`, `URL`,
+  `Device.ID`) is [secretscan](/modules/secretscan.md)-scrubbed before prompt
+  interpolation, and `repro.json` is written atomically (`0600`).
 - **Post-edit blind UI verification (`Verifier.Verify`, `phase: "verify"`):**
   builds a blind prompt fencing only sanitized ticket metadata, the frozen
   upfront `uiverify.Plan`, optional PR fix-round `ReviewDeltas`, and—when a
   confirmed `ReproFlow` exists—the deterministic `REPRO-REPLAY` result of
-  replaying `repro.yaml` on the patched build in the same simulator session
+  replaying the provider's repro flow on the patched target in the same session
   (never git diffs, `agent_summary`, or repo code paths). Distinguishes real
   regressions (`failed`) from intentional selector/UI drift
   (`passed_with_deviation` with explanation), drops hallucinated evidence paths
-  with warnings, scrubs prose with [secretscan](/modules/secretscan.md), and
-  writes `verification.json` atomically (`0600`).
+  with warnings, scrubs target metadata and prose with
+  [secretscan](/modules/secretscan.md), and writes `verification.json`
+  atomically (`0600`).

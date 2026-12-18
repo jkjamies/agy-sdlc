@@ -93,6 +93,7 @@ func (u *runnerUIVerifier) ReproduceUI(ctx context.Context, baseSHA string) (UIR
 		Session:        sess,
 		Target: driver.TargetConfig{
 			AppID:      uv.AppID,
+			URL:        uv.URL,
 			Build:      uv.Build,
 			Install:    uv.Install,
 			Start:      uv.Start,

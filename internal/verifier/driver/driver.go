@@ -52,10 +52,11 @@ type DeviceInfo struct {
 	BootedByHarness bool
 }
 
-// TargetConfig configures how the target application under test is built,
-// installed, started, checked for readiness, and torn down.
+// TargetConfig configures how the target application or service under test is
+// built, installed, started, checked for readiness, and torn down.
 type TargetConfig struct {
 	AppID      string
+	URL        string
 	Build      []repoconfig.Command
 	Install    []repoconfig.Command
 	Start      []repoconfig.Command
@@ -70,11 +71,18 @@ type SessionConfig struct {
 	Provider   string
 	Platform   string
 	Device     string
+	URL        string
 	LockDir    string
 	AgyBin     string
 	MaestroBin string
 	Sandbox    bool
 	Limits     uiverify.Limits
+
+	// Optional interface overrides for custom/future providers (such as
+	// Playwright, BFF/API, or cloud backends) and tests. When nil, OpenSession
+	// resolves Provider and Platform via LookupProvider and LookupPlatform.
+	ProviderImpl Provider
+	PlatformImpl Platform
 
 	// Test/runtime hooks; nil uses real OS executables.
 	Exec     ExecFunc
@@ -112,36 +120,40 @@ type TurnResult struct {
 	SyncWarnings []string
 }
 
-// Session owns a locked simulator/emulator target across one or more target
-// builds, recordings, and blind MCP turns. Call Close when finished so the
-// device is shut down (only if booted by the harness) and the lock is released.
+// Session owns an acquired verification target (simulator, emulator, web
+// browser, BFF server, or cloud endpoint) across one or more target builds,
+// recordings, and blind MCP turns. Call Close when finished so harness-started
+// runtimes are shut down cleanly and any device lock is released.
 type Session struct {
 	cfg           SessionConfig
+	provider      Provider
+	platform      Platform
 	device        DeviceInfo
 	emuProc       RunningProc
 	releaseLock   func()
 	mu            sync.Mutex
 	closed        bool
 	warmed        bool
-	recording     *activeRecording
+	recording     Recording
 	lastTarget    *TargetConfig
 	lastCheckout  string
 	lastVerifyDir string
 }
 
-// OpenSession acquires the per-device lock, discovers or boots the requested
-// simulator/emulator, and returns a reusable Session.
+// OpenSession resolves the Provider and Platform implementations, acquires a
+// per-device lock when required by the platform, acquires or boots the target,
+// and returns a reusable Session.
 func OpenSession(ctx context.Context, cfg SessionConfig) (*Session, error) {
-	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
-	if cfg.Provider == "" {
-		cfg.Provider = uiverify.ProviderMaestro
+	prov, err := resolveProvider(&cfg)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.Provider != uiverify.ProviderMaestro {
-		return nil, fmt.Errorf("unsupported UI verification provider %q", cfg.Provider)
+	plat, err := resolvePlatform(&cfg)
+	if err != nil {
+		return nil, err
 	}
-	cfg.Platform = strings.ToLower(strings.TrimSpace(cfg.Platform))
-	if cfg.Platform != uiverify.PlatformIOS && cfg.Platform != uiverify.PlatformAndroid {
-		return nil, fmt.Errorf("unsupported UI verification platform %q", cfg.Platform)
+	if !prov.SupportsPlatform(cfg.Platform) {
+		return nil, fmt.Errorf("provider %q does not support platform %q", cfg.Provider, cfg.Platform)
 	}
 	cfg.AgyBin = cmp.Or(strings.TrimSpace(cfg.AgyBin), "agy")
 	cfg.MaestroBin = cmp.Or(strings.TrimSpace(cfg.MaestroBin), "maestro")
@@ -156,39 +168,133 @@ func OpenSession(ctx context.Context, cfg SessionConfig) (*Session, error) {
 	}
 
 	var release func()
-	if strings.TrimSpace(cfg.LockDir) != "" {
-		var err error
+	if plat.NeedsDeviceLock() && strings.TrimSpace(cfg.LockDir) != "" {
 		release, err = lock.AcquireDevice(ctx, cfg.LockDir, cfg.Platform, cfg.Device)
 		if err != nil {
 			return nil, fmt.Errorf("acquire device lock: %w", err)
 		}
 	}
 
-	dev, emuProc, err := resolveAndBootDevice(ctx, cfg)
+	dev, emuProc, err := plat.Acquire(ctx, cfg)
 	if err != nil {
 		if release != nil {
 			release()
 		}
 		return nil, err
 	}
+	if strings.TrimSpace(dev.Platform) == "" {
+		dev.Platform = cfg.Platform
+	}
 
 	return &Session{
 		cfg:         cfg,
+		provider:    prov,
+		platform:    plat,
 		device:      dev,
 		emuProc:     emuProc,
 		releaseLock: release,
 	}, nil
 }
 
-// Device returns the resolved simulator or emulator info for this session.
+func resolveProvider(cfg *SessionConfig) (Provider, error) {
+	if cfg.ProviderImpl != nil {
+		name := strings.ToLower(strings.TrimSpace(cfg.ProviderImpl.Name()))
+		if name == "" {
+			return nil, errors.New("custom UI verification provider has empty name")
+		}
+		cfg.Provider = cmp.Or(strings.ToLower(strings.TrimSpace(cfg.Provider)), name)
+		return cfg.ProviderImpl, nil
+	}
+	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if cfg.Provider == "" {
+		cfg.Provider = uiverify.ProviderMaestro
+	}
+	prov, ok := LookupProvider(cfg.Provider)
+	if !ok {
+		return nil, fmt.Errorf("unsupported UI verification provider %q", cfg.Provider)
+	}
+	return prov, nil
+}
+
+func resolvePlatform(cfg *SessionConfig) (Platform, error) {
+	if cfg.PlatformImpl != nil {
+		name := strings.ToLower(strings.TrimSpace(cfg.PlatformImpl.Name()))
+		if name == "" {
+			return nil, errors.New("custom UI verification platform has empty name")
+		}
+		cfg.Platform = cmp.Or(strings.ToLower(strings.TrimSpace(cfg.Platform)), name)
+		return cfg.PlatformImpl, nil
+	}
+	cfg.Platform = strings.ToLower(strings.TrimSpace(cfg.Platform))
+	plat, ok := LookupPlatform(cfg.Platform)
+	if !ok {
+		return nil, fmt.Errorf("unsupported UI verification platform %q", cfg.Platform)
+	}
+	return plat, nil
+}
+
+func (s *Session) providerOrDefault() Provider {
+	if s != nil && s.provider != nil {
+		return s.provider
+	}
+	return maestroProvider{}
+}
+
+func (s *Session) platformOrNil() Platform {
+	if s == nil {
+		return nil
+	}
+	if s.platform != nil {
+		return s.platform
+	}
+	plat, _ := LookupPlatform(s.device.Platform)
+	return plat
+}
+
+// Device returns the resolved target/device info for this session.
 func (s *Session) Device() DeviceInfo { return s.device }
 
-// Platform returns the normalized target platform ("ios" or "android").
+// Platform returns the normalized target platform name (such as "ios",
+// "android", "web", or a custom platform).
 func (s *Session) Platform() string { return s.device.Platform }
 
+// Provider returns the normalized provider name (such as "maestro").
+func (s *Session) Provider() string { return s.providerOrDefault().Name() }
+
+// PromptHints returns the active provider's prompt instructions.
+func (s *Session) PromptHints() PromptHints { return s.providerOrDefault().PromptHints() }
+
+// IsActionTool reports whether toolName triggers lazy recording for the active
+// provider.
+func (s *Session) IsActionTool(toolName string) bool {
+	return s.providerOrDefault().IsActionTool(toolName)
+}
+
+// FlowExtensions returns the filename extensions recognized as replayable
+// verification flows by the active provider.
+func (s *Session) FlowExtensions() []string { return s.providerOrDefault().FlowExtensions() }
+
+// DefaultReproFlowFile returns the default filename used for deterministic
+// bug-reproduction flows by the active provider (empty if unsupported).
+func (s *Session) DefaultReproFlowFile() string {
+	return s.providerOrDefault().DefaultReproFlowFile()
+}
+
+// ValidateFlow validates a raw flow file using the active provider's safety
+// checks.
+func (s *Session) ValidateFlow(raw string, allowRunScript bool) error {
+	return s.providerOrDefault().ValidateFlow(raw, allowRunScript)
+}
+
+// CollectArtifacts collects and validates media and flow artifacts in
+// verifyDir using the active provider's flow validator and attribution.
+func (s *Session) CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript bool) (uiverify.ArtifactManifest, []string, error) {
+	return CollectArtifactsWithProvider(verifyDir, limits, allowRunScript, s.providerOrDefault())
+}
+
 // Close stops any active recording, runs teardown for the last prepared target
-// best-effort, shuts down the simulator/emulator only if OpenSession booted it,
-// and releases the per-device lock. Safe to call more than once.
+// best-effort, shuts down the target runtime only if OpenSession started it,
+// and releases any per-device lock. Safe to call more than once.
 func (s *Session) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -205,6 +311,7 @@ func (s *Session) Close(ctx context.Context) error {
 	s.emuProc = nil
 	release := s.releaseLock
 	s.releaseLock = nil
+	plat := s.platformOrNil()
 	s.mu.Unlock()
 
 	if release != nil {
@@ -218,7 +325,7 @@ func (s *Session) Close(ctx context.Context) error {
 
 	var errs []error
 	if rec != nil {
-		if err := s.finishRecording(ctx, rec); err != nil {
+		if err := rec.Stop(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -227,8 +334,8 @@ func (s *Session) Close(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	if s.device.BootedByHarness {
-		if err := shutdownDevice(ctx, s.cfg, s.device, emuProc); err != nil {
+	if s.device.BootedByHarness && plat != nil {
+		if err := plat.Shutdown(ctx, s.cfg, s.device, emuProc); err != nil {
 			errs = append(errs, err)
 		}
 	}

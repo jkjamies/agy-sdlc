@@ -27,21 +27,45 @@ const (
 	recordingStopGrace      = 5 * time.Second
 )
 
-type activeRecording struct {
-	startMu      sync.Mutex // serializes Android segment rollover against StopRecording
+type iosRecording struct {
+	proc RunningProc
+}
+
+func (r *iosRecording) Stop(ctx context.Context) error {
+	if r.proc == nil {
+		return nil
+	}
+	_ = r.proc.Signal(os.Interrupt)
+	done := make(chan error, 1)
+	go func() { done <- r.proc.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(recordingStopGrace):
+		_ = r.proc.Kill()
+		<-done
+	case <-ctx.Done():
+		_ = r.proc.Kill()
+		<-done
+	}
+	return nil
+}
+
+type androidRecording struct {
+	cfg          SessionConfig
+	dev          DeviceInfo
+	startMu      sync.Mutex // serializes Android segment rollover against Stop
 	mu           sync.Mutex
 	proc         RunningProc
 	localPath    string
 	remotePaths  []string
-	platform     string
 	stopping     bool
 	monitorDone  chan struct{}
 	cancelSegCtx context.CancelFunc
 }
 
 // StartRecording starts a harness-owned MP4 screen recording of the target
-// simulator/emulator writing to <verifyDir>/recording.mp4. On Android, segments
-// are chained transparently across screenrecord's 180-second limit.
+// platform writing to <verifyDir>/recording.mp4. Platforms without a visual
+// recorder return ErrUnsupported.
 func (s *Session) StartRecording(ctx context.Context, verifyDir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -51,44 +75,52 @@ func (s *Session) StartRecording(ctx context.Context, verifyDir string) error {
 	if s.recording != nil {
 		return errors.New("recording already active")
 	}
+	plat := s.platformOrNil()
+	if plat == nil {
+		return ErrUnsupported
+	}
 	if err := os.MkdirAll(verifyDir, layout.DirMode); err != nil {
 		return fmt.Errorf("prepare recording dir: %w", err)
 	}
 	localPath := filepath.Join(verifyDir, defaultRecordingFile)
 	_ = os.Remove(localPath)
 
-	if s.device.Platform == uiverify.PlatformIOS {
-		argv := []string{"xcrun", "simctl", "io", s.device.ID, "recordVideo", "--codec=h264", "--force", localPath}
-		proc, err := s.cfg.Start(ctx, verifyDir, nil, argv)
-		if err != nil {
-			return fmt.Errorf("start %s screen recording: %w", s.device.Platform, err)
-		}
-		s.recording = &activeRecording{
-			proc:      proc,
-			localPath: localPath,
-			platform:  s.device.Platform,
-		}
-		return nil
+	rec, err := plat.StartRecording(ctx, s.cfg, s.device, verifyDir, localPath)
+	if err != nil {
+		return err
 	}
+	s.recording = rec
+	return nil
+}
 
+func (iosPlatform) StartRecording(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, localPath string) (Recording, error) {
+	argv := []string{"xcrun", "simctl", "io", dev.ID, "recordVideo", "--codec=h264", "--force", localPath}
+	proc, err := cfg.Start(ctx, verifyDir, nil, argv)
+	if err != nil {
+		return nil, fmt.Errorf("start %s screen recording: %w", dev.Platform, err)
+	}
+	return &iosRecording{proc: proc}, nil
+}
+
+func (androidPlatform) StartRecording(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, localPath string) (Recording, error) {
 	segCtx, cancelSeg := context.WithCancel(ctx)
 	firstRemote := androidSegmentRemotePath(1)
-	proc, err := s.startAndroidSegment(segCtx, verifyDir, firstRemote)
+	proc, err := startAndroidSegment(segCtx, cfg, dev, verifyDir, firstRemote)
 	if err != nil {
 		cancelSeg()
-		return fmt.Errorf("start %s screen recording: %w", s.device.Platform, err)
+		return nil, fmt.Errorf("start %s screen recording: %w", dev.Platform, err)
 	}
-	rec := &activeRecording{
+	rec := &androidRecording{
+		cfg:          cfg,
+		dev:          dev,
 		proc:         proc,
 		localPath:    localPath,
 		remotePaths:  []string{firstRemote},
-		platform:     s.device.Platform,
 		monitorDone:  make(chan struct{}),
 		cancelSegCtx: cancelSeg,
 	}
-	s.recording = rec
-	go s.monitorAndroidRecording(segCtx, verifyDir, rec)
-	return nil
+	go rec.monitor(segCtx, verifyDir)
+	return rec, nil
 }
 
 func androidSegmentRemotePath(index int) string {
@@ -98,51 +130,51 @@ func androidSegmentRemotePath(index int) string {
 	return fmt.Sprintf("%s-%d.mp4", androidRemoteVideoBase, index)
 }
 
-func (s *Session) startAndroidSegment(ctx context.Context, verifyDir, remotePath string) (RunningProc, error) {
-	_, _, _, defTimeout := s.cfg.Limits.EffectiveLimits()
+func startAndroidSegment(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, remotePath string) (RunningProc, error) {
+	_, _, _, defTimeout := cfg.Limits.EffectiveLimits()
 	limitSec := max(int(defTimeout.Seconds()), 60)
 	if limitSec > androidMaxSegmentSec {
 		limitSec = androidMaxSegmentSec
 	}
-	argv := []string{"adb", "-s", s.device.ID, "shell", "screenrecord", "--time-limit", strconv.Itoa(limitSec), remotePath}
-	return s.cfg.Start(ctx, verifyDir, nil, argv)
+	argv := []string{"adb", "-s", dev.ID, "shell", "screenrecord", "--time-limit", strconv.Itoa(limitSec), remotePath}
+	return cfg.Start(ctx, verifyDir, nil, argv)
 }
 
-func (s *Session) monitorAndroidRecording(ctx context.Context, verifyDir string, rec *activeRecording) {
-	defer close(rec.monitorDone)
+func (r *androidRecording) monitor(ctx context.Context, verifyDir string) {
+	defer close(r.monitorDone)
 	for {
-		rec.mu.Lock()
-		proc := rec.proc
-		rec.mu.Unlock()
+		r.mu.Lock()
+		proc := r.proc
+		r.mu.Unlock()
 		if proc == nil {
 			return
 		}
 		err := proc.Wait()
 
-		rec.startMu.Lock()
-		rec.mu.Lock()
-		stopping := rec.stopping
-		nextIdx := len(rec.remotePaths) + 1
-		rec.mu.Unlock()
+		r.startMu.Lock()
+		r.mu.Lock()
+		stopping := r.stopping
+		nextIdx := len(r.remotePaths) + 1
+		r.mu.Unlock()
 		if stopping || err != nil || ctx.Err() != nil || nextIdx > maxAndroidVideoSegments {
-			rec.startMu.Unlock()
+			r.startMu.Unlock()
 			return
 		}
 		nextRemote := androidSegmentRemotePath(nextIdx)
-		nextProc, startErr := s.startAndroidSegment(ctx, verifyDir, nextRemote)
+		nextProc, startErr := startAndroidSegment(ctx, r.cfg, r.dev, verifyDir, nextRemote)
 		if startErr != nil {
-			rec.startMu.Unlock()
+			r.startMu.Unlock()
 			return
 		}
-		rec.mu.Lock()
-		rec.proc = nextProc
-		rec.remotePaths = append(rec.remotePaths, nextRemote)
-		rec.mu.Unlock()
-		rec.startMu.Unlock()
+		r.mu.Lock()
+		r.proc = nextProc
+		r.remotePaths = append(r.remotePaths, nextRemote)
+		r.mu.Unlock()
+		r.startMu.Unlock()
 	}
 }
 
-// StopRecording flushes and finalizes the active harness MP4 recording. Safe to
+// StopRecording flushes and finalizes the active harness recording. Safe to
 // call when no recording is active.
 func (s *Session) StopRecording(ctx context.Context) error {
 	s.mu.Lock()
@@ -152,82 +184,61 @@ func (s *Session) StopRecording(ctx context.Context) error {
 	if rec == nil {
 		return nil
 	}
-	return s.finishRecording(ctx, rec)
+	return rec.Stop(ctx)
 }
 
-func (s *Session) finishRecording(ctx context.Context, rec *activeRecording) error {
-	if rec.platform == uiverify.PlatformAndroid {
-		return s.finishAndroidRecording(ctx, rec)
-	}
-	if rec.proc != nil {
-		_ = rec.proc.Signal(os.Interrupt)
-		done := make(chan error, 1)
-		go func() { done <- rec.proc.Wait() }()
-		select {
-		case <-done:
-		case <-time.After(recordingStopGrace):
-			_ = rec.proc.Kill()
-			<-done
-		case <-ctx.Done():
-			_ = rec.proc.Kill()
-			<-done
-		}
-	}
-	return nil
-}
-
-func (s *Session) finishAndroidRecording(ctx context.Context, rec *activeRecording) error {
-	rec.startMu.Lock()
-	rec.mu.Lock()
-	rec.stopping = true
-	proc := rec.proc
-	rec.mu.Unlock()
-	rec.startMu.Unlock()
+func (r *androidRecording) Stop(ctx context.Context) error {
+	r.startMu.Lock()
+	r.mu.Lock()
+	r.stopping = true
+	proc := r.proc
+	r.mu.Unlock()
+	r.startMu.Unlock()
 
 	// Forward SIGINT inside the Android device so screenrecord flushes its
 	// MP4 moov atom cleanly before adb exits; killing only the local adb client
 	// leaves an unplayable truncated MP4 on runs shorter than 180s.
-	_, _, _ = s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "shell", "pkill", "-2", "screenrecord"})
+	_, _, _ = r.cfg.Exec(ctx, "", nil, []string{"adb", "-s", r.dev.ID, "shell", "pkill", "-2", "screenrecord"})
 
-	if rec.monitorDone != nil {
+	if r.monitorDone != nil {
 		select {
-		case <-rec.monitorDone:
+		case <-r.monitorDone:
 		case <-time.After(recordingStopGrace):
 			if proc != nil {
 				_ = proc.Signal(os.Interrupt)
 			}
 			select {
-			case <-rec.monitorDone:
+			case <-r.monitorDone:
 			case <-time.After(time.Second):
 				if proc != nil {
 					_ = proc.Kill()
 				}
-				<-rec.monitorDone
+				<-r.monitorDone
 			}
 		case <-ctx.Done():
 			if proc != nil {
 				_ = proc.Kill()
 			}
-			<-rec.monitorDone
+			<-r.monitorDone
 		}
 	}
-	if rec.cancelSegCtx != nil {
-		rec.cancelSegCtx()
+	if r.cancelSegCtx != nil {
+		r.cancelSegCtx()
 	}
 
-	rec.mu.Lock()
-	remotes := append([]string(nil), rec.remotePaths...)
-	rec.mu.Unlock()
+	r.mu.Lock()
+	remotes := append([]string(nil), r.remotePaths...)
+	r.mu.Unlock()
 	if len(remotes) == 0 {
 		return nil
 	}
 	defer func() {
-		rmArgv := append([]string{"adb", "-s", s.device.ID, "shell", "rm", "-f"}, remotes...)
-		_, _, _ = s.cfg.Exec(ctx, "", nil, rmArgv)
+		rmArgv := append([]string{"adb", "-s", r.dev.ID, "shell", "rm", "-f"}, remotes...)
+		_, _, _ = r.cfg.Exec(ctx, "", nil, rmArgv)
 	}()
 
 	if len(remotes) == 1 {
-		_, stderr, err := s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "pull", remotes[0], rec.localPath})
+		_, stderr, err := r.cfg.Exec(ctx, "", nil, []string{"adb", "-s", r.dev.ID, "pull", remotes[0], r.localPath})
 		if err != nil {
 			return fmt.Errorf("pull Android screen recording (%s): %w", strings.TrimSpace(string(stderr)), err)
 		}
@@ -243,7 +254,7 @@ func (s *Session) finishAndroidRecording(ctx context.Context, rec *activeRecordi
 	var localParts []string
 	for i, remote := range remotes {
 		part := filepath.Join(tmpDir, fmt.Sprintf("part-%d.mp4", i+1))
-		if _, _, pullErr := s.cfg.Exec(ctx, "", nil, []string{"adb", "-s", s.device.ID, "pull", remote, part}); pullErr == nil {
+		if _, _, pullErr := r.cfg.Exec(ctx, "", nil, []string{"adb", "-s", r.dev.ID, "pull", remote, part}); pullErr == nil {
 			if info, statErr := os.Stat(part); statErr == nil && info.Size() >= 12 {
 				localParts = append(localParts, part)
 			}
@@ -253,7 +264,7 @@ func (s *Session) finishAndroidRecording(ctx context.Context, rec *activeRecordi
 		return errors.New("pull Android screen recording: no valid video segments retrieved")
 	}
 	if len(localParts) == 1 {
-		return copyFile(localParts[0], rec.localPath)
+		return copyFile(localParts[0], r.localPath)
 	}
 	var listBuf bytes.Buffer
 	for _, p := range localParts {
@@ -261,13 +272,13 @@ func (s *Session) finishAndroidRecording(ctx context.Context, rec *activeRecordi
 	}
 	listPath := filepath.Join(tmpDir, "concat.txt")
 	if err := os.WriteFile(listPath, listBuf.Bytes(), layout.FileMode); err != nil {
-		if cpErr := copyFile(localParts[0], rec.localPath); cpErr != nil {
+		if cpErr := copyFile(localParts[0], r.localPath); cpErr != nil {
 			return fmt.Errorf("write video concat list (%v) and fallback copy first segment: %w", err, cpErr)
 		}
 		return fmt.Errorf("write video concat list (kept first of %d segments): %w", len(localParts), err)
 	}
-	if _, stderr, ffErr := s.cfg.Exec(ctx, tmpDir, nil, []string{"ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", rec.localPath}); ffErr != nil {
-		if cpErr := copyFile(localParts[0], rec.localPath); cpErr != nil {
+	if _, stderr, ffErr := r.cfg.Exec(ctx, tmpDir, nil, []string{"ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", r.localPath}); ffErr != nil {
+		if cpErr := copyFile(localParts[0], r.localPath); cpErr != nil {
 			return fmt.Errorf("ffmpeg concat %d segments (%s: %v) and fallback copy first segment: %w", len(localParts), strings.TrimSpace(string(stderr)), ffErr, cpErr)
 		}
 		return fmt.Errorf("ffmpeg concat %d segments failed (%s; kept first segment only): %w", len(localParts), strings.TrimSpace(string(stderr)), ffErr)
@@ -284,23 +295,33 @@ func copyFile(src, dst string) error {
 }
 
 // CaptureScreenshot takes a harness-owned PNG screenshot directly from the
-// target simulator/emulator and writes it to <verifyDir>/<relPath>.
+// target platform and writes it to <verifyDir>/<relPath>. Platforms without a
+// visual screen return ErrUnsupported.
 func (s *Session) CaptureScreenshot(ctx context.Context, verifyDir, relPath string) error {
 	if !uiverify.ValidArtifactRelPath(relPath) || !strings.HasSuffix(strings.ToLower(relPath), ".png") {
 		return fmt.Errorf("invalid screenshot path %q", relPath)
+	}
+	plat := s.platformOrNil()
+	if plat == nil {
+		return ErrUnsupported
 	}
 	dst := filepath.Join(verifyDir, filepath.FromSlash(relPath))
 	if err := os.MkdirAll(filepath.Dir(dst), layout.DirMode); err != nil {
 		return fmt.Errorf("prepare screenshot dir: %w", err)
 	}
-	if s.device.Platform == uiverify.PlatformIOS {
-		_, stderr, err := s.cfg.Exec(ctx, verifyDir, nil, []string{"xcrun", "simctl", "io", s.device.ID, "screenshot", dst})
-		if err != nil {
-			return fmt.Errorf("capture iOS screenshot (%s): %w", strings.TrimSpace(string(stderr)), err)
-		}
-		return nil
+	return plat.CaptureScreenshot(ctx, s.cfg, s.device, verifyDir, dst)
+}
+
+func (iosPlatform) CaptureScreenshot(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, dst string) error {
+	_, stderr, err := cfg.Exec(ctx, verifyDir, nil, []string{"xcrun", "simctl", "io", dev.ID, "screenshot", dst})
+	if err != nil {
+		return fmt.Errorf("capture iOS screenshot (%s): %w", strings.TrimSpace(string(stderr)), err)
 	}
-	stdout, stderr, err := s.cfg.Exec(ctx, verifyDir, nil, []string{"adb", "-s", s.device.ID, "exec-out", "screencap", "-p"})
+	return nil
+}
+
+func (androidPlatform) CaptureScreenshot(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, dst string) error {
+	stdout, stderr, err := cfg.Exec(ctx, verifyDir, nil, []string{"adb", "-s", dev.ID, "exec-out", "screencap", "-p"})
 	if err != nil {
 		return fmt.Errorf("capture Android screenshot (%s): %w", strings.TrimSpace(string(stderr)), err)
 	}
@@ -313,10 +334,20 @@ func (s *Session) CaptureScreenshot(ctx context.Context, verifyDir, relPath stri
 	return nil
 }
 
-// CollectArtifacts walks verifyDir inside a confined os.OpenRoot, validates
-// magic bytes, size caps, count caps, and Maestro YAML safety, and returns the
-// verified ArtifactManifest alongside any non-fatal warnings for skipped files.
+// CollectArtifacts walks verifyDir inside a confined os.OpenRoot using the
+// default Maestro provider's flow validation and attribution.
 func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript bool) (uiverify.ArtifactManifest, []string, error) {
+	return CollectArtifactsWithProvider(verifyDir, limits, allowRunScript, maestroProvider{})
+}
+
+// CollectArtifactsWithProvider walks verifyDir inside a confined os.OpenRoot,
+// validates magic bytes, size caps, count caps, and provider-specific flow
+// safety, and returns the verified ArtifactManifest alongside any non-fatal
+// warnings for skipped files.
+func CollectArtifactsWithProvider(verifyDir string, limits uiverify.Limits, allowRunScript bool, prov Provider) (uiverify.ArtifactManifest, []string, error) {
+	if prov == nil {
+		prov = maestroProvider{}
+	}
 	maxVideoBytes, maxShotBytes, maxShots, _ := limits.EffectiveLimits()
 	root, err := os.OpenRoot(verifyDir)
 	if err != nil {
@@ -346,6 +377,12 @@ func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript b
 	}
 	sort.Strings(relPaths)
 
+	flowExts := flowExtSet(prov.FlowExtensions())
+	capturedByProvider := prov.Name()
+	if capturedByProvider == "" {
+		capturedByProvider = uiverify.ProviderMaestro
+	}
+
 	var manifest uiverify.ArtifactManifest
 	var warnings []string
 	for _, rel := range relPaths {
@@ -354,14 +391,14 @@ func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript b
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
-		switch ext {
-		case ".png", ".jpg", ".jpeg":
+		switch {
+		case ext == ".png" || ext == ".jpg" || ext == ".jpeg":
 			if len(manifest.Screenshots) >= maxShots {
 				warnings = append(warnings, fmt.Sprintf("skipped %s: max screenshots (%d) reached", rel, maxShots))
 				continue
 			}
 			if size, ok, warn := validateImageFile(root, rel, ext, maxShotBytes); ok {
-				capturedBy := "maestro"
+				capturedBy := capturedByProvider
 				if rel == "before.png" || rel == "after.png" {
 					capturedBy = "harness"
 				}
@@ -373,7 +410,7 @@ func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript b
 			} else if warn != "" {
 				warnings = append(warnings, warn)
 			}
-		case ".mp4":
+		case ext == ".mp4":
 			if manifest.Video != "" {
 				continue
 			}
@@ -383,8 +420,8 @@ func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript b
 			} else if warn != "" {
 				warnings = append(warnings, warn)
 			}
-		case ".yaml", ".yml":
-			if ok, warn := validateFlowFile(root, rel, allowRunScript); ok {
+		case flowExts[ext]:
+			if ok, warn := validateFlowFile(root, rel, allowRunScript, prov); ok {
 				manifest.Flows = append(manifest.Flows, rel)
 			} else if warn != "" {
 				warnings = append(warnings, warn)
@@ -392,6 +429,19 @@ func CollectArtifacts(verifyDir string, limits uiverify.Limits, allowRunScript b
 		}
 	}
 	return manifest, warnings, nil
+}
+
+func flowExtSet(exts []string) map[string]bool {
+	set := make(map[string]bool, len(exts))
+	for _, ext := range exts {
+		if clean := strings.ToLower(strings.TrimSpace(ext)); clean != "" {
+			if !strings.HasPrefix(clean, ".") {
+				clean = "." + clean
+			}
+			set[clean] = true
+		}
+	}
+	return set
 }
 
 func validateImageFile(root *os.Root, rel, ext string, maxBytes int64) (int64, bool, string) {
@@ -430,7 +480,7 @@ func validateVideoFile(root *os.Root, rel string, maxBytes int64) (int64, bool, 
 	return info.Size(), true, ""
 }
 
-func validateFlowFile(root *os.Root, rel string, allowRunScript bool) (bool, string) {
+func validateFlowFile(root *os.Root, rel string, allowRunScript bool, prov Provider) (bool, string) {
 	info, err := root.Stat(rel)
 	if err != nil {
 		return false, fmt.Sprintf("skipped %s: %v", rel, err)
@@ -442,7 +492,7 @@ func validateFlowFile(root *os.Root, rel string, allowRunScript bool) (bool, str
 	if err != nil {
 		return false, fmt.Sprintf("skipped %s: %v", rel, err)
 	}
-	if err := uiverify.ValidateMaestroYAML(string(data), allowRunScript); err != nil {
+	if err := prov.ValidateFlow(string(data), allowRunScript); err != nil {
 		return false, fmt.Sprintf("skipped %s: %v", rel, err)
 	}
 	return true, ""

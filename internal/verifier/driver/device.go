@@ -28,12 +28,42 @@ type simctlDevice struct {
 	IsAvailable bool   `json:"isAvailable"`
 }
 
-func resolveAndBootDevice(ctx context.Context, cfg SessionConfig) (DeviceInfo, RunningProc, error) {
-	if cfg.Platform == uiverify.PlatformIOS {
-		dev, err := resolveAndBootIOS(ctx, cfg)
-		return dev, nil, err
+type iosPlatform struct{}
+
+func (iosPlatform) Name() string          { return uiverify.PlatformIOS }
+func (iosPlatform) NeedsDeviceLock() bool { return true }
+
+func (iosPlatform) Acquire(ctx context.Context, cfg SessionConfig) (DeviceInfo, RunningProc, error) {
+	dev, err := resolveAndBootIOS(ctx, cfg)
+	return dev, nil, err
+}
+
+func (iosPlatform) Shutdown(ctx context.Context, cfg SessionConfig, dev DeviceInfo, _ RunningProc) error {
+	_, stderr, err := cfg.Exec(ctx, "", nil, []string{"xcrun", "simctl", "shutdown", dev.ID})
+	if err != nil {
+		return fmt.Errorf("shutdown iOS simulator %s (%s): %w", dev.ID, strings.TrimSpace(string(stderr)), err)
 	}
+	return nil
+}
+
+type androidPlatform struct{}
+
+func (androidPlatform) Name() string          { return uiverify.PlatformAndroid }
+func (androidPlatform) NeedsDeviceLock() bool { return true }
+
+func (androidPlatform) Acquire(ctx context.Context, cfg SessionConfig) (DeviceInfo, RunningProc, error) {
 	return resolveAndBootAndroid(ctx, cfg)
+}
+
+func (androidPlatform) Shutdown(ctx context.Context, cfg SessionConfig, dev DeviceInfo, emuProc RunningProc) error {
+	_, stderr, err := cfg.Exec(ctx, "", nil, []string{"adb", "-s", dev.ID, "emu", "kill"})
+	if emuProc != nil {
+		_ = emuProc.Kill()
+	}
+	if err != nil {
+		return fmt.Errorf("shutdown Android emulator %s (%s): %w", dev.ID, strings.TrimSpace(string(stderr)), err)
+	}
+	return nil
 }
 
 func resolveAndBootIOS(ctx context.Context, cfg SessionConfig) (DeviceInfo, error) {
@@ -251,24 +281,6 @@ func listOnlineADBDevices(ctx context.Context, cfg SessionConfig) ([]string, err
 		}
 	}
 	return online, nil
-}
-
-func shutdownDevice(ctx context.Context, cfg SessionConfig, dev DeviceInfo, emuProc RunningProc) error {
-	if dev.Platform == uiverify.PlatformIOS {
-		_, stderr, err := cfg.Exec(ctx, "", nil, []string{"xcrun", "simctl", "shutdown", dev.ID})
-		if err != nil {
-			return fmt.Errorf("shutdown iOS simulator %s (%s): %w", dev.ID, strings.TrimSpace(string(stderr)), err)
-		}
-		return nil
-	}
-	_, stderr, err := cfg.Exec(ctx, "", nil, []string{"adb", "-s", dev.ID, "emu", "kill"})
-	if emuProc != nil {
-		_ = emuProc.Kill()
-	}
-	if err != nil {
-		return fmt.Errorf("shutdown Android emulator %s (%s): %w", dev.ID, strings.TrimSpace(string(stderr)), err)
-	}
-	return nil
 }
 
 func sleepWith(ctx context.Context, fn func(context.Context, time.Duration) error, d time.Duration) error {
