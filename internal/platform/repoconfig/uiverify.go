@@ -183,7 +183,7 @@ func (u *UIVerifyConfig) Validate() error {
 	}
 	if u.Viewport != "" {
 		if _, _, ok := uiverify.ValidViewport(u.Viewport); !ok {
-			errs = append(errs, fmt.Errorf("viewport %q must be WxH between %dx%d and %dx%d", u.Viewport, uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
+			errs = append(errs, fmt.Errorf("viewport must be WxH between %dx%d and %dx%d", uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
 		}
 	}
 	if len(u.AllowedOrigins) > uiverify.MaxAllowedOrigins {

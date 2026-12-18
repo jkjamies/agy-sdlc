@@ -1,6 +1,7 @@
 package repoconfig
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -112,10 +113,11 @@ func TestUIVerifyConfigValidationAndHelpers(t *testing.T) {
 		Device:    "bad\n" + secret,
 		Model:     "--" + secret,
 		AppID:     "bad " + secret,
+		Viewport:  secret,
 		URL:       "http://[::1/" + secret,
 	}
 	if err := secretCfg.Validate(); err == nil || strings.Contains(err.Error(), secret) {
-		t.Fatalf("UIVerifyConfig.Validate leaked secret or succeeded: %v", err)
+		t.Fatalf("UIVerifyConfig.Validate leaked secret or succeeded (errNil=%t)", err == nil)
 	}
 }
 
@@ -136,18 +138,39 @@ func TestUIVerifyConfigWebFields(t *testing.T) {
 		t.Error("Clone aliased AllowedOrigins")
 	}
 
+	braced := valid.Clone()
+	braced.URL = "http://127.0.0.1:${AGY_TARGET_PORT}/login"
+	if err := braced.Validate(); err != nil {
+		t.Fatalf("Validate(braced port template) = %v", err)
+	}
+	validEight := make([]string, uiverify.MaxAllowedOrigins)
+	for i := range validEight {
+		validEight[i] = fmt.Sprintf("http://127.0.0.1:%d", 4000+i)
+	}
+	eightCfg := valid.Clone()
+	eightCfg.AllowedOrigins = validEight
+	if err := eightCfg.Validate(); err != nil {
+		t.Fatalf("Validate(max allowed origins) = %v", err)
+	}
+	nineOrigins := append(validEight, "http://127.0.0.1:4900")
+	nineCfg := valid.Clone()
+	nineCfg.AllowedOrigins = nineOrigins
+	if err := nineCfg.Validate(); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("Validate(max+1 allowed origins) = %v; want count error", err)
+	}
+
 	for _, tc := range []struct {
 		name string
 		cfg  UIVerifyConfig
 	}{
 		{"maestro on web", UIVerifyConfig{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"}},
+		{"credentialed port template", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://user:pass@127.0.0.1:$AGY_TARGET_PORT/login"}},
 		{"metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254/latest"}},
 		{"hex metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://0xa9fea9fe/latest"}},
 		{"decimal metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://2852039166/latest"}},
 		{"bad viewport", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: "wide"}},
 		{"bad allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://169.254.169.254"}}},
 		{"duplicate allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://localhost:80/", "http://localhost"}}},
-		{"too many allowed origins", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: make([]string, uiverify.MaxAllowedOrigins+1)}},
 	} {
 		if err := tc.cfg.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", tc.name)
