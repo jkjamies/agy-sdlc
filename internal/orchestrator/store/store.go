@@ -24,6 +24,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // State is where a piece of work is.
@@ -65,22 +66,24 @@ type Record struct {
 	// identity that started them.
 	Account string         `json:"account,omitempty"`
 	Ticket  tickets.Ticket `json:"ticket"`
-	// Kind, Risk, Plan, PlanBaseSHA, PlanTargets, Questions and Discussion
-	// come from triage, planning and the ticket discussion loop.
-	Kind        string            `json:"kind,omitempty"`
-	Risk        string            `json:"risk,omitempty"`
-	Plan        string            `json:"plan,omitempty"`
-	PlanBaseSHA string            `json:"plan_base_sha,omitempty"`
-	PlanTargets []task.PlanTarget `json:"plan_targets,omitempty"`
-	Questions   []string          `json:"questions,omitempty"`
-	Discussion  []string          `json:"discussion,omitempty"`
-	// PriorPlan, PriorTicket, and PriorTargets hold the last completed plan,
-	// the bounded title+body snapshot it was built for, and its verified
-	// target hints, seeding incremental delta replans on Q&A replies or
-	// same-repo ticket edits until dispatch, repo change, or reset.
-	PriorPlan    string            `json:"prior_plan,omitempty"`
-	PriorTicket  string            `json:"prior_ticket,omitempty"`
-	PriorTargets []task.PlanTarget `json:"prior_targets,omitempty"`
+	// Kind, Risk, Plan, PlanBaseSHA, PlanTargets, VerificationPlan, Questions
+	// and Discussion come from triage, planning and the ticket discussion loop.
+	Kind             string            `json:"kind,omitempty"`
+	Risk             string            `json:"risk,omitempty"`
+	Plan             string            `json:"plan,omitempty"`
+	PlanBaseSHA      string            `json:"plan_base_sha,omitempty"`
+	PlanTargets      []task.PlanTarget `json:"plan_targets,omitempty"`
+	VerificationPlan *uiverify.Plan    `json:"verification_plan,omitempty"`
+	Questions        []string          `json:"questions,omitempty"`
+	Discussion       []string          `json:"discussion,omitempty"`
+	// PriorPlan, PriorTicket, PriorTargets, and PriorVerificationPlan hold the
+	// last completed plan, bounded title+body snapshot, verified target hints,
+	// and upfront UI verification plan, seeding incremental delta replans on
+	// Q&A replies or same-repo ticket edits until dispatch, repo change, or reset.
+	PriorPlan             string            `json:"prior_plan,omitempty"`
+	PriorTicket           string            `json:"prior_ticket,omitempty"`
+	PriorTargets          []task.PlanTarget `json:"prior_targets,omitempty"`
+	PriorVerificationPlan *uiverify.Plan    `json:"prior_verification_plan,omitempty"`
 	// AskedAt is when the ticket system recorded the request for the
 	// owner's approval, by its own clock; only a ticket-comment approval
 	// made after a non-zero AskedAt counts. AskedLocalAt is when this

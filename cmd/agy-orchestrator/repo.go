@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh]"
+	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo verify NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh]"
 	repoSyncUsage             = "usage: agy-orchestrator repo sync [--account ID] [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
 	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
@@ -35,6 +35,7 @@ const (
 func repoCommands() map[string]func([]string) (int, error) {
 	return map[string]func([]string) (int, error){
 		"set":               repoSetCmd,
+		"verify":            repoVerifyCmd,
 		"infer":             repoInferCmd,
 		"issues":            repoIssuesCmd,
 		"coderabbit":        repoCodeRabbitCmd,

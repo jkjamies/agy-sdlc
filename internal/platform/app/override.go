@@ -25,24 +25,25 @@ type RepoOverride struct {
 	Ambiguous bool `json:"ambiguous,omitempty"`
 	// Off takes no new issues of the repo's, while those already taken go
 	// on to the end.
-	Off                bool                 `json:"off,omitempty"`
-	CloneURL           string               `json:"clone_url,omitempty"`
-	BaseBranch         string               `json:"base_branch,omitempty"`
-	Env                map[string]string    `json:"env,omitempty"`
-	Setup              []repoconfig.Command `json:"setup,omitempty"`
-	Checks             []repoconfig.Check   `json:"checks,omitempty"`
-	InstructionFiles   []string             `json:"instruction_files,omitempty"`
-	ProtectedPaths     []string             `json:"protected_paths,omitempty"`
-	BlockingSeverities []string             `json:"blocking_severities,omitempty"`
-	CodeRabbitOff      bool                 `json:"coderabbit_off,omitempty"`
-	CodeRabbitDeepOff  bool                 `json:"coderabbit_deep_off,omitempty"`
-	CodeRabbitVerify   bool                 `json:"coderabbit_verify,omitempty"`
-	Model              string               `json:"model,omitempty"`
-	Budget             repoconfig.Budget    `json:"budget,omitzero"`
-	Spend              repoconfig.Spend     `json:"spend,omitzero"`
-	Reviewers          []string             `json:"reviewers,omitempty"`
-	IgnoreChecks       []string             `json:"ignore_checks,omitempty"`
-	SandboxChecks      bool                 `json:"sandbox_checks,omitempty"`
+	Off                bool                       `json:"off,omitempty"`
+	CloneURL           string                     `json:"clone_url,omitempty"`
+	BaseBranch         string                     `json:"base_branch,omitempty"`
+	Env                map[string]string          `json:"env,omitempty"`
+	Setup              []repoconfig.Command       `json:"setup,omitempty"`
+	Checks             []repoconfig.Check         `json:"checks,omitempty"`
+	InstructionFiles   []string                   `json:"instruction_files,omitempty"`
+	ProtectedPaths     []string                   `json:"protected_paths,omitempty"`
+	BlockingSeverities []string                   `json:"blocking_severities,omitempty"`
+	CodeRabbitOff      bool                       `json:"coderabbit_off,omitempty"`
+	CodeRabbitDeepOff  bool                       `json:"coderabbit_deep_off,omitempty"`
+	CodeRabbitVerify   bool                       `json:"coderabbit_verify,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	Budget             repoconfig.Budget          `json:"budget,omitzero"`
+	Spend              repoconfig.Spend           `json:"spend,omitzero"`
+	Reviewers          []string                   `json:"reviewers,omitempty"`
+	IgnoreChecks       []string                   `json:"ignore_checks,omitempty"`
+	SandboxChecks      bool                       `json:"sandbox_checks,omitempty"`
+	UIVerify           *repoconfig.UIVerifyConfig `json:"ui_verify,omitempty"`
 	// CustomBase records that base_branch was explicitly set by the owner
 	// rather than populated as a default shell by syncRepos.
 	CustomBase bool `json:"custom_base,omitempty"`
@@ -97,7 +98,7 @@ func (g RepoOverride) HasBaseSettings() bool {
 		len(g.Checks) > 0 || len(g.InstructionFiles) > 0 || len(g.ProtectedPaths) > 0 ||
 		len(g.BlockingSeverities) > 0 || g.Model != "" ||
 		g.Budget != (repoconfig.Budget{}) || g.Spend != (repoconfig.Spend{}) ||
-		len(g.Reviewers) > 0 || len(g.IgnoreChecks) > 0 || g.SandboxChecks
+		len(g.Reviewers) > 0 || len(g.IgnoreChecks) > 0 || g.SandboxChecks || g.UIVerify != nil
 }
 
 // IsSetUp reports whether g carries any setup, checks, or owner override beyond
@@ -207,6 +208,9 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 		cfg.IgnoreChecks = g.IgnoreChecks
 	}
 	cfg.SandboxChecks = g.SandboxChecks
+	if g.UIVerify != nil {
+		cfg.UIVerify = g.UIVerify.Clone()
+	}
 	return cfg.WithDefaults()
 }
 
@@ -248,6 +252,7 @@ func ReadRepoOverrides(orchPath string) ([]RepoOverride, error) {
 		PickedUp      json.RawMessage `json:"picked_up"`
 		Notify        json.RawMessage `json:"notify"`
 		Hydrator      json.RawMessage `json:"hydrator"`
+		Verifier      json.RawMessage `json:"verifier"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()

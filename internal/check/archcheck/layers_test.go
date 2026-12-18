@@ -51,7 +51,7 @@ var never = []struct {
 		why:   "the page acts only through the functions serve gives it: it reaches no GitHub, runs no git, agent or program, of itself",
 	},
 	{
-		pkgs:  []string{"internal/platform/buildinfo", "internal/platform/ctxbundle", "internal/platform/ghname", "internal/platform/githubapp", "internal/platform/layout", "internal/platform/queue", "internal/platform/repoconfig", "internal/platform/secretscan", "internal/platform/task", "internal/worker/seatbelt", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/usage"},
+		pkgs:  []string{"internal/platform/buildinfo", "internal/platform/ctxbundle", "internal/platform/ghname", "internal/platform/githubapp", "internal/platform/layout", "internal/platform/queue", "internal/platform/repoconfig", "internal/platform/secretscan", "internal/platform/task", "internal/platform/uiverify", "internal/worker/seatbelt", "internal/orchestrator/store", "internal/orchestrator/tickets", "internal/orchestrator/usage"},
 		links: []string{"internal/platform/proc", "os/exec"},
 		why:   "the data, scanner, sandbox-profile and HTTP client packages start no program",
 	},

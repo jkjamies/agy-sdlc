@@ -23,6 +23,7 @@ type AgentModel struct {
 	Default  string      `json:"default,omitempty"`
 	Plan     string      `json:"plan,omitempty"`
 	Hydrator string      `json:"hydrator,omitempty"`
+	Verify   string      `json:"verify,omitempty"`
 	Rules    []ModelRule `json:"rules,omitempty"`
 }
 
@@ -36,9 +37,9 @@ type ModelRule struct {
 	Model string `json:"model"`
 }
 
-// Validate refuses a default, plan model, hydrator model, or rule that names
-// no model agy could run, a kind or risk triage never answers with, or a rule
-// that matches by repo alone.
+// Validate refuses a default, plan model, hydrator model, verify model, or
+// rule that names no model agy could run, a kind or risk triage never answers
+// with, or a rule that matches by repo alone.
 func (m AgentModel) Validate() error {
 	var errs []error
 	if m.Default != "" && !task.ValidModel(m.Default) {
@@ -49,6 +50,9 @@ func (m AgentModel) Validate() error {
 	}
 	if m.Hydrator != "" && !task.ValidModel(m.Hydrator) {
 		errs = append(errs, fmt.Errorf("hydrator %q isn't a model's name, such as %s", m.Hydrator, task.DefaultHydratorModel))
+	}
+	if m.Verify != "" && !task.ValidModel(m.Verify) {
+		errs = append(errs, fmt.Errorf("verify %q isn't a model's name, such as %s", m.Verify, task.DefaultVerifyModel))
 	}
 	for i, r := range m.Rules {
 		if err := r.validate(); err != nil {
@@ -161,6 +165,20 @@ func (m AgentModel) ChooseHydrator() (model, why string) {
 		return m.Hydrator, "the hydrator model"
 	}
 	return task.DefaultHydratorModel, "the built-in default"
+}
+
+// ChooseVerify picks the model for blind UI verification passes in repo, and
+// says why.
+func (m AgentModel) ChooseVerify(repo repoconfig.Config) (model, why string) {
+	switch {
+	case repo.UIVerify != nil && repo.UIVerify.Model != "":
+		return repo.UIVerify.Model, repo.Name + "'s verify model"
+	case m.Verify != "":
+		return m.Verify, "the verify model"
+	case m.Default != "":
+		return m.Default, "the default"
+	}
+	return task.DefaultVerifyModel, "the built-in default"
 }
 
 // Pick sets the agent model for a ticket's runs, at the owner's word, on

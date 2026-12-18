@@ -178,8 +178,8 @@ func sameRepos(a, b tickets.Ticket) bool {
 func clearRepoScopedPlan(rec *store.Record) {
 	rec.Account = ""
 	rec.Discussion = nil
-	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
-	rec.PlanBaseSHA, rec.PlanTargets = "", nil
+	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 }
 
 func (o *Orchestrator) collectModels(ctx context.Context, sources []tickets.Source) error {
@@ -262,24 +262,25 @@ func plannerInput(rec store.Record) planner.Input {
 
 func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Input {
 	return planner.Input{
-		ID:           rec.ID,
-		Source:       rec.Ticket.Source,
-		SourceName:   rec.Source,
-		Key:          rec.Ticket.Key,
-		URL:          rec.Ticket.URL,
-		Title:        rec.Ticket.Title,
-		Body:         rec.Ticket.Body,
-		Repo:         rec.Ticket.Repo,
-		Components:   slices.Clone(rec.Ticket.Components),
-		Labels:       slices.Clone(rec.Ticket.Labels),
-		Kind:         rec.Kind,
-		Risk:         rec.Risk,
-		Model:        rec.Model,
-		PriorPlan:    rec.PriorPlan,
-		PriorTicket:  rec.PriorTicket,
-		PriorTargets: task.ClonePlanTargets(rec.PriorTargets),
-		Discussion:   slices.Clone(rec.Discussion),
-		Context:      cloneBundle(cb),
+		ID:                    rec.ID,
+		Source:                rec.Ticket.Source,
+		SourceName:            rec.Source,
+		Key:                   rec.Ticket.Key,
+		URL:                   rec.Ticket.URL,
+		Title:                 rec.Ticket.Title,
+		Body:                  rec.Ticket.Body,
+		Repo:                  rec.Ticket.Repo,
+		Components:            slices.Clone(rec.Ticket.Components),
+		Labels:                slices.Clone(rec.Ticket.Labels),
+		Kind:                  rec.Kind,
+		Risk:                  rec.Risk,
+		Model:                 rec.Model,
+		PriorPlan:             rec.PriorPlan,
+		PriorTicket:           rec.PriorTicket,
+		PriorTargets:          task.ClonePlanTargets(rec.PriorTargets),
+		PriorVerificationPlan: rec.PriorVerificationPlan.Clone(),
+		Discussion:            slices.Clone(rec.Discussion),
+		Context:               cloneBundle(cb),
 	}
 }
 
@@ -399,10 +400,11 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 	}
 	recordStageRun(rec, store.StagePlan, planOutcome(res.quest), res.planRun, now)
 	applyPlanOutcome(rec, PlanResult{
-		Plan:        res.plan,
-		Questions:   res.quest,
-		PlanBaseSHA: res.planBaseSHA,
-		Targets:     res.planTargets,
+		Plan:             res.plan,
+		Questions:        res.quest,
+		PlanBaseSHA:      res.planBaseSHA,
+		Targets:          res.planTargets,
+		VerificationPlan: res.verificationPlan,
 	}, now)
 	return nil
 }
@@ -452,11 +454,12 @@ func (o *Orchestrator) applyFoundResult(rec *store.Record, res modelResult, now 
 	}
 	if res.combined {
 		o.applyCombinedOutcome(rec, CombinedTriagePlan{
-			Triage:      res.triage,
-			Plan:        res.plan,
-			Questions:   res.quest,
-			PlanBaseSHA: res.planBaseSHA,
-			Targets:     res.planTargets,
+			Triage:           res.triage,
+			Plan:             res.plan,
+			Questions:        res.quest,
+			PlanBaseSHA:      res.planBaseSHA,
+			Targets:          res.planTargets,
+			VerificationPlan: res.verificationPlan,
 		}, res.triageRun, now)
 		return nil
 	}
@@ -769,23 +772,24 @@ func (o *Orchestrator) recordCombinedRun(rec *store.Record, comb CombinedTriageP
 func (o *Orchestrator) applyCombinedOutcome(rec *store.Record, comb CombinedTriagePlan, sr *StageRun, now time.Time) {
 	o.recordCombinedRun(rec, comb, sr, now)
 	if !comb.Triage.Workable {
-		rec.PlanBaseSHA, rec.PlanTargets = "", nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 		o.applyTriageOutcome(rec, comb.Triage, now)
 		return
 	}
 	rec.Kind, rec.Risk = comb.Triage.Kind, comb.Triage.Risk
 	applyPlanOutcome(rec, PlanResult{
-		Plan:        comb.Plan,
-		Questions:   comb.Questions,
-		PlanBaseSHA: comb.PlanBaseSHA,
-		Targets:     comb.Targets,
+		Plan:             comb.Plan,
+		Questions:        comb.Questions,
+		PlanBaseSHA:      comb.PlanBaseSHA,
+		Targets:          comb.Targets,
+		VerificationPlan: comb.VerificationPlan,
 	}, now)
 }
 
 func (o *Orchestrator) applyTriageOutcome(rec *store.Record, tr Triage, now time.Time) {
 	rec.Failures = 0
 	if !tr.Workable {
-		rec.PlanBaseSHA, rec.PlanTargets = "", nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 		queueNote(rec, "The agent won't take this ticket.", tr.Reason)
 		rec.Move(store.Declined, "triage: "+tr.Reason, now)
 		return
@@ -799,11 +803,13 @@ func applyPlanOutcome(rec *store.Record, pr PlanResult, now time.Time) {
 	if strings.TrimSpace(pr.Plan) != "" {
 		rec.PlanBaseSHA = pr.PlanBaseSHA
 		rec.PlanTargets = task.ClonePlanTargets(pr.Targets)
+		rec.VerificationPlan = pr.VerificationPlan.Clone()
 		rec.PriorPlan = store.ClipBytes(pr.Plan, store.MaxPriorPlan)
 		rec.PriorTicket = store.TicketSnapshot(rec.Ticket)
 		rec.PriorTargets = task.ClonePlanTargets(pr.Targets)
+		rec.PriorVerificationPlan = pr.VerificationPlan.Clone()
 	} else {
-		rec.PlanBaseSHA, rec.PlanTargets = "", nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	}
 	rec.Failures = 0
 	rec.Move(store.Planned, plannedReason(pr.Plan, pr.Questions), now)

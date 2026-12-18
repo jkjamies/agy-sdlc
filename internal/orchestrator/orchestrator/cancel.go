@@ -791,8 +791,8 @@ func (o *Orchestrator) closePrePRCancel(rec *store.Record, cancelPending, suppre
 	rec.UnlabelPending = ""
 	rec.RetryAfter = time.Time{}
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
-	rec.PlanBaseSHA, rec.PlanTargets = "", nil
-	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	rec.Questions, rec.Discussion = nil, nil
 	rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = time.Time{}, time.Time{}, false
 	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}

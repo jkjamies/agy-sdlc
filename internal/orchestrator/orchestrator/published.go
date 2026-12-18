@@ -415,6 +415,9 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 			rec.FixFailures = 0
 		}
 		rec.Task, rec.Attempts = *plan.Task, 0
+		if rec.Task.VerificationPlan == nil && rec.VerificationPlan != nil {
+			rec.Task.VerificationPlan = rec.VerificationPlan.Clone()
+		}
 		kind := "fix round"
 		if plan.Task.PR != nil && plan.Task.PR.IsPureSync() {
 			kind = "base sync"
@@ -648,17 +651,18 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		Risk: taskRisk(rec.Risk),
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
-		Plan:           rec.Plan,
-		PlanBaseSHA:    rec.PlanBaseSHA,
-		PlanTargets:    task.ClonePlanTargets(rec.PlanTargets),
-		Questions:      cleanTaskQuestions(rec.Questions),
-		Discussion:     slices.Clone(rec.Discussion),
-		Context:        o.loadContext(rec.ID),
-		Resume:         resumed,
-		Budget:         cfg.Budget,
-		NoPR:           rec.NoPR,
-		ScheduleBranch: schedBranch,
-		Issued:         o.Now(),
+		Plan:             rec.Plan,
+		PlanBaseSHA:      rec.PlanBaseSHA,
+		PlanTargets:      task.ClonePlanTargets(rec.PlanTargets),
+		VerificationPlan: rec.VerificationPlan.Clone(),
+		Questions:        cleanTaskQuestions(rec.Questions),
+		Discussion:       slices.Clone(rec.Discussion),
+		Context:          o.loadContext(rec.ID),
+		Resume:           resumed,
+		Budget:           cfg.Budget,
+		NoPR:             rec.NoPR,
+		ScheduleBranch:   schedBranch,
+		Issued:           o.Now(),
 	}
 	full := cfg.WithDefaults()
 	full.Account = cmp.Or(rec.Account, full.Account)
@@ -676,7 +680,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		return err
 	}
 	if rec.State == store.Queued {
-		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	}
 	// A note already waiting, such as why a run stopped before, is kept,
 	// and this one isn't posted: the earlier note matters more than a

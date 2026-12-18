@@ -30,7 +30,7 @@ type ticketEditPolicy struct {
 func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEditPolicy, now time.Time) {
 	if tk.Repo != rec.Ticket.Repo {
 		rec.Discussion = nil
-		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	}
 	if pol.updateTicketAlways {
 		rec.Ticket = tk
@@ -39,7 +39,7 @@ func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEdit
 		rec.Kind, rec.Risk = "", ""
 	}
 	rec.Plan, rec.Questions = "", nil
-	rec.PlanBaseSHA, rec.PlanTargets = "", nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	rec.Failures = 0
 	if pol.clearApproval {
 		rec.AskedAt, rec.AskedLocalAt = time.Time{}, time.Time{}
@@ -175,7 +175,7 @@ func applyApprovalReply(rec *store.Record, reply string, now time.Time) {
 	hadQuestions := len(rec.Questions) > 0
 	rec.Discussion = appendDiscussion(rec.Discussion, rec.Questions, reply)
 	rec.Plan, rec.Questions, rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = "", nil, time.Time{}, time.Time{}, false
-	rec.PlanBaseSHA, rec.PlanTargets = "", nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	rec.Replans++
 	if rec.Replans > maxReplans {
 		queueNote(rec, fmt.Sprintf("The agent stopped: this ticket was replanned %d times while waiting for approval. The owner can start it again with retry.", maxReplans), "")
@@ -212,7 +212,7 @@ func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tic
 	case strings.TrimSpace(rec.Plan) == "":
 		lead = askNoPlan
 	}
-	note, ok := publish.QuestionsPlanNote(lead, cleanQuestions, rec.Plan)
+	note, ok := publish.QuestionsPlanNoteWithVerification(lead, cleanQuestions, rec.Plan, rec.VerificationPlan)
 	if !ok || len(cleanQuestions) > task.MaxQuestions {
 		dropped = true
 		note, _ = publish.PlanNote(askDropped, "")
@@ -240,8 +240,8 @@ func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tic
 	}
 	if dropped {
 		rec.Plan, rec.Questions = "", nil
-		rec.PlanBaseSHA, rec.PlanTargets = "", nil
-		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets = "", "", nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 		why = "asked the owner to approve; the plan couldn't be shown, so it was dropped"
 	}
 	rec.Move(store.Approval, why, now)

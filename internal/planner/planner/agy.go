@@ -308,7 +308,7 @@ func (a *Agy) Triage(ctx context.Context, in Input) (Triage, error) {
 
 // TriageStage runs Triage and returns stage telemetry for the turn.
 func (a *Agy) TriageStage(ctx context.Context, in Input) (Triage, *StageRun, error) {
-	raw, sr, err := a.exec(ctx, in, "triage", triageJSONSchema, agyTriagePrompt, nil)
+	raw, sr, err := a.exec(ctx, in, "triage", func(repoconfig.Config) string { return triageJSONSchema }, agyTriagePrompt, nil)
 	if err != nil {
 		return Triage{}, sr, err
 	}
@@ -339,7 +339,7 @@ func (a *Agy) TriageAndPlan(ctx context.Context, in Input) (CombinedTriagePlan, 
 // TriageAndPlanStage runs TriageAndPlan and returns stage telemetry for the turn.
 func (a *Agy) TriageAndPlanStage(ctx context.Context, in Input) (CombinedTriagePlan, *StageRun, error) {
 	var comb CombinedTriagePlan
-	_, sr, err := a.exec(ctx, in, "plan", triagePlanJSONSchema, agyTriagePlanPrompt, func(ctx context.Context, repo gitx.Repo, baseSHA, raw string) error {
+	_, sr, err := a.exec(ctx, in, "plan", triagePlanSchemaForConfig, agyTriagePlanPrompt, func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo, baseSHA, raw string) error {
 		parsed, rawTargets, perr := parseCombinedTriagePlanWithTargets(raw)
 		if perr != nil {
 			return perr
@@ -348,9 +348,14 @@ func (a *Agy) TriageAndPlanStage(ctx context.Context, in Input) (CombinedTriageP
 			comb = parsed
 			return nil
 		}
+		vp, verr := parseVerificationPlan(raw, cfg.UIVerify.Enabled())
+		if verr != nil {
+			return verr
+		}
 		targets := resolvePlanTargets(ctx, repo, baseSHA, rawTargets)
 		parsed.PlanBaseSHA = baseSHA
 		parsed.Targets = targets
+		parsed.VerificationPlan = vp
 		comb = parsed
 		return nil
 	})
@@ -382,17 +387,22 @@ func (a *Agy) GrillPlanStage(ctx context.Context, in Input) (string, []string, *
 // stage telemetry for the turn.
 func (a *Agy) TargetPlanStage(ctx context.Context, in Input) (PlanResult, *StageRun, error) {
 	var out PlanResult
-	_, sr, err := a.exec(ctx, in, "plan", planJSONSchema, agyPlanPrompt, func(ctx context.Context, repo gitx.Repo, baseSHA, raw string) error {
+	_, sr, err := a.exec(ctx, in, "plan", planSchemaForConfig, agyPlanPrompt, func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo, baseSHA, raw string) error {
 		plan, questions, rawTargets, perr := parseGrillPlanWithTargets(raw)
 		if perr != nil {
 			return perr
 		}
+		vp, verr := parseVerificationPlan(raw, cfg.UIVerify.Enabled())
+		if verr != nil {
+			return verr
+		}
 		targets := resolvePlanTargets(ctx, repo, baseSHA, rawTargets)
 		out = PlanResult{
-			Plan:        plan,
-			Questions:   questions,
-			PlanBaseSHA: baseSHA,
-			Targets:     targets,
+			Plan:             plan,
+			Questions:        questions,
+			PlanBaseSHA:      baseSHA,
+			Targets:          targets,
+			VerificationPlan: vp,
 		}
 		return nil
 	})
@@ -415,9 +425,9 @@ func (a *Agy) PlanStage(ctx context.Context, in Input) (string, *StageRun, error
 	return plan, sr, err
 }
 
-type execAfterFn func(ctx context.Context, repo gitx.Repo, baseSHA, raw string) error
+type execAfterFn func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo, baseSHA, raw string) error
 
-func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn func(Input, repoconfig.Config, []string) (string, error), afterFn execAfterFn) (string, *StageRun, error) {
+func (a *Agy) exec(ctx context.Context, in Input, stage string, schemaFn func(repoconfig.Config) string, promptFn func(Input, repoconfig.Config, []string) (string, error), afterFn execAfterFn) (string, *StageRun, error) {
 	if a.Repos == nil {
 		return "", nil, errors.New("triage: no repo config loader")
 	}
@@ -464,7 +474,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		return "", nil, fmt.Errorf("read base commit: %w", err)
 	}
 	schemaPath := filepath.Join(stateDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(schema), layout.FileMode); err != nil {
+	if err := os.WriteFile(schemaPath, []byte(schemaFn(cfg)), layout.FileMode); err != nil {
 		return "", nil, fmt.Errorf("write schema: %w", err)
 	}
 	if files, terr := repo.TrackedFiles(ctx); terr == nil && len(files) > 0 {
@@ -539,7 +549,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage, schema string, promptFn
 		return "", attachHydrate(sr), err
 	}
 	if afterFn != nil {
-		if err := afterFn(ctx, repo, baseSHA, raw); err != nil {
+		if err := afterFn(ctx, cfg, repo, baseSHA, raw); err != nil {
 			return "", attachHydrate(sr), err
 		}
 	}
@@ -769,11 +779,18 @@ func agyPlanPrompt(in Input, cfg repoconfig.Config, instructions []string) (stri
 	if err != nil {
 		return "", err
 	}
+	if sec := verificationInstructionSection(cfg); sec != "" {
+		instruction += "\n\n" + sec
+	}
 	inspect := formatInspectPrompt(strings.TrimSpace(in.PriorPlan) != "", instructions, agyPlanInspect, agyPlanInspectInstructionsTemplate)
 	return fmt.Sprintf(strings.TrimSpace(agyPlanTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, instruction, strings.TrimSpace(fencedMessage(in, "plan", ""))), nil
 }
 
 func agyTriagePlanPrompt(in Input, cfg repoconfig.Config, instructions []string) (string, error) {
 	inspect := formatInspectPrompt(strings.TrimSpace(in.PriorPlan) != "", instructions, agyTriagePlanInspect, agyTriagePlanInspectInstructionsTemplate)
-	return fmt.Sprintf(strings.TrimSpace(agyTriagePlanTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, cfg.Name, strings.Join(Kinds, ", "), strings.TrimSpace(fencedMessage(in, "triage and plan", ""))), nil
+	msg := strings.TrimSpace(fencedMessage(in, "triage and plan", ""))
+	if sec := verificationInstructionSection(cfg); sec != "" {
+		msg = sec + "\n\n" + msg
+	}
+	return fmt.Sprintf(strings.TrimSpace(agyTriagePlanTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, cfg.Name, strings.Join(Kinds, ", "), msg), nil
 }

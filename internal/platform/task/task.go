@@ -15,6 +15,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Kind says whether a task starts new work or resolves review threads on an
@@ -68,6 +69,10 @@ type Task struct {
 	// PlanBaseSHA so the worker can detect upstream drift before Round 1.
 	// Paths, symbols, and notes are untrusted model text.
 	PlanTargets []PlanTarget `json:"plan_targets,omitempty"`
+	// VerificationPlan holds the upfront behavioral UI verification scenarios
+	// agreed upon during planning and frozen on approval. Like the ticket and
+	// plan, it is untrusted text.
+	VerificationPlan *uiverify.Plan `json:"verification_plan,omitempty"`
 	// Questions holds open questions and recommended defaults from planning
 	// that the ticket owner approved with /approve. Like the ticket and plan,
 	// it is untrusted text.
@@ -213,6 +218,10 @@ const DefaultPlanModel = repoconfig.DefaultPlanModel
 // DefaultHydratorModel is the model agy runs context hydration on when nothing
 // else names one.
 const DefaultHydratorModel = repoconfig.DefaultHydratorModel
+
+// DefaultVerifyModel is the model agy runs UI verification on when nothing
+// else names one.
+const DefaultVerifyModel = repoconfig.DefaultVerifyModel
 
 // ValidID reports whether id can name a task.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
@@ -496,6 +505,11 @@ func (t Task) Validate() error {
 		errs = append(errs, fmt.Errorf("plan_targets has %d items; at most %d", len(t.PlanTargets), MaxPlanTargets))
 	} else {
 		errs = append(errs, validatePlanTargets(t.PlanTargets)...)
+	}
+	if t.VerificationPlan != nil {
+		if err := t.VerificationPlan.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("verification_plan: %w", err))
+		}
 	}
 	if len(t.Questions) > MaxQuestions {
 		errs = append(errs, fmt.Errorf("questions has %d items; at most %d", len(t.Questions), MaxQuestions))

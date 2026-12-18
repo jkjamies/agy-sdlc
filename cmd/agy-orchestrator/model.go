@@ -20,7 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--plan MODEL] [--hydrator MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
+const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--plan MODEL] [--hydrator MODEL] [--verify MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
 
 // modelCmd shows and sets how the model agy runs each ticket on is chosen,
 // and picks one for a ticket.
@@ -70,12 +70,13 @@ func modelListCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// modelSetCmd changes the default, the plan model, the hydrator model, the rules, or any of them.
+// modelSetCmd changes the default, the plan model, the hydrator model, the verify model, the rules, or any of them.
 func modelSetCmd(args []string) (int, error) {
 	fs, e := newFlags("model set")
 	def := fs.String("default", "", "the model for a ticket nothing else chooses one for; empty for the built-in "+task.DefaultModel)
 	plan := fs.String("plan", "", "the model planning and triage run with; empty falls back to the repo's model, default, or "+task.DefaultPlanModel)
 	hydratorModel := fs.String("hydrator", "", "the model context hydration runs with; empty for the built-in "+task.DefaultHydratorModel)
+	verifyModel := fs.String("verify", "", "the model UI verification runs with; empty falls back to default or "+task.DefaultVerifyModel)
 	var rules wordList
 	fs.Var(&rules, "rule", `a rule, as "KIND RISK repo:NAME = MODEL" with any of the three; once per rule, in their order, in place of those there`)
 	none := fs.Bool("no-rules", false, "remove every rule")
@@ -94,6 +95,8 @@ func modelSetCmd(args []string) (int, error) {
 			ch.Plan = plan
 		case "hydrator":
 			ch.Hydrator = hydratorModel
+		case "verify":
+			ch.Verify = verifyModel
 		case "rule":
 			ch.Rules = (*[]string)(&rules)
 		}
@@ -104,7 +107,7 @@ func modelSetCmd(args []string) (int, error) {
 		}
 		ch.Rules = &[]string{}
 	}
-	if ch.Default == nil && ch.Plan == nil && ch.Hydrator == nil && ch.Rules == nil {
+	if ch.Default == nil && ch.Plan == nil && ch.Hydrator == nil && ch.Verify == nil && ch.Rules == nil {
 		return 1, errors.New("give a setting to change; " + modelUsage)
 	}
 	said, err := e.setAgentModel(ch)
@@ -211,18 +214,23 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 		hydratorDef = m.Hydrator
 	}
 	hyd := fmt.Sprintf(" Context hydration uses %s.", hydratorDef)
-	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s", rules, def, plan, hyd)
+	ver := ""
+	if m.Verify != "" {
+		ver = fmt.Sprintf(" UI verification uses %s.", m.Verify)
+	}
+	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s%s", rules, def, plan, hyd, ver)
 }
 
 // agentModelChange is a change to the orchestrator config's agent_model:
 // the default, when Default is set, the plan model, when Plan is set, the
-// hydrator model, when Hydrator is set, and the rules, as lines ParseModelRule
-// reads, when Rules is, in place of those there. The CLI's model set and the
-// page's form both make one.
+// hydrator model, when Hydrator is set, the verify model, when Verify is set,
+// and the rules, as lines ParseModelRule reads, when Rules is, in place of
+// those there. The CLI's model set and the page's form both make one.
 type agentModelChange struct {
 	Default  *string
 	Plan     *string
 	Hydrator *string
+	Verify   *string
 	Rules    *[]string
 }
 
@@ -259,10 +267,13 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Hydrator != nil {
 			now.Hydrator = strings.TrimSpace(*ch.Hydrator)
 		}
+		if ch.Verify != nil {
+			now.Verify = strings.TrimSpace(*ch.Verify)
+		}
 		if ch.Rules != nil {
 			now.Rules = rules
 		}
-		if now.Default == "" && now.Plan == "" && now.Hydrator == "" && len(now.Rules) == 0 {
+		if now.Default == "" && now.Plan == "" && now.Hydrator == "" && now.Verify == "" && len(now.Rules) == 0 {
 			delete(m, "agent_model")
 			return nil
 		}

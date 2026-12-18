@@ -42,6 +42,8 @@ var (
 	briefFooter string
 	//go:embed prompts/approved_defaults.md
 	approvedDefaultsTemplate string
+	//go:embed prompts/verification_goals.md
+	verificationGoalsTemplate string
 	//go:embed prompts/thread_rules.md
 	threadRules string
 	//go:embed prompts/denial_recovery.md
@@ -204,6 +206,12 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 		b.WriteString(untrusted)
 		b.WriteString(plan)
 		b.WriteString("\n")
+	}
+	if t.VerificationPlan != nil {
+		if vpText := t.VerificationPlan.FormatText(); vpText != "" {
+			vf, vp := p.Fenced("VERIFICATION-GOALS", vpText)
+			fmt.Fprintf(&b, strings.TrimSpace(verificationGoalsTemplate)+"\n", vf, vf, untrusted, vp)
+		}
 	}
 	if len(p.PlanTargets) > 0 {
 		b.WriteString(p.formatPlanTargetsSection(t))
