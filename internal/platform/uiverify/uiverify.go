@@ -72,23 +72,24 @@ var DefaultMaestroTools = []string{
 
 // Bounds for upfront Verification Plans carried on records and queued tasks.
 const (
-	MaxPlanBytes        = 16 * 1024
-	MaxSummaryBytes     = 1000
-	MaxScenarios        = 10
-	MaxNotes            = 8
-	MaxNoteBytes        = 400
-	MaxTitleBytes       = 200
-	MaxPreconditions    = 6
-	MaxPreconditionSize = 300
-	MaxSteps            = 12
-	MaxStepBytes        = 400
-	MaxExpected         = 8
-	MaxExpectedBytes    = 400
-	MaxObservedBytes    = 1000
-	MaxDeviationBytes   = 1000
-	MaxEvidenceFiles    = 16
-	MaxWarnings         = 16
-	MaxWarningBytes     = 400
+	MaxPlanBytes          = 16 * 1024
+	MaxFormattedPlanBytes = 8000
+	MaxSummaryBytes       = 1000
+	MaxScenarios          = 10
+	MaxNotes              = 8
+	MaxNoteBytes          = 400
+	MaxTitleBytes         = 200
+	MaxPreconditions      = 6
+	MaxPreconditionSize   = 300
+	MaxSteps              = 12
+	MaxStepBytes          = 400
+	MaxExpected           = 8
+	MaxExpectedBytes      = 400
+	MaxObservedBytes      = 1000
+	MaxDeviationBytes     = 1000
+	MaxEvidenceFiles      = 16
+	MaxWarnings           = 16
+	MaxWarningBytes       = 400
 )
 
 var (
@@ -204,21 +205,21 @@ func (g GlobalConfig) EffectiveDefaultMode() string {
 func (g GlobalConfig) Validate() error {
 	var errs []error
 	if g.MCPServer != "" && !mcpIdentPattern.MatchString(g.MCPServer) {
-		errs = append(errs, fmt.Errorf("mcp_server %q must match %s", g.MCPServer, mcpIdentPattern))
+		errs = append(errs, fmt.Errorf("mcp_server must match %s", mcpIdentPattern))
 	}
 	seen := make(map[string]bool, len(g.AllowedTools))
 	for i, raw := range g.AllowedTools {
 		if !ValidToolName(raw) {
-			errs = append(errs, fmt.Errorf("allowed_tools[%d] %q is not a valid MCP tool name", i, raw))
+			errs = append(errs, fmt.Errorf("allowed_tools[%d] is not a valid MCP tool name", i))
 			continue
 		}
 		if seen[raw] {
-			errs = append(errs, fmt.Errorf("allowed_tools[%d] duplicates %q", i, raw))
+			errs = append(errs, fmt.Errorf("allowed_tools[%d] duplicates an earlier entry", i))
 		}
 		seen[raw] = true
 	}
 	if g.DefaultMode != "" && !slices.Contains(ValidModes, g.DefaultMode) {
-		errs = append(errs, fmt.Errorf("default_mode %q must be one of %v", g.DefaultMode, ValidModes))
+		errs = append(errs, fmt.Errorf("default_mode must be one of %v", ValidModes))
 	}
 	if g.Limits.MaxVideoBytes < 0 || g.Limits.MaxVideoBytes > 256<<20 {
 		errs = append(errs, fmt.Errorf("limits.max_video_bytes %d must be between 0 and %d", g.Limits.MaxVideoBytes, 256<<20))
@@ -232,7 +233,7 @@ func (g GlobalConfig) Validate() error {
 	if strings.TrimSpace(g.Limits.DefaultTimeout) != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(g.Limits.DefaultTimeout))
 		if err != nil {
-			errs = append(errs, fmt.Errorf("limits.default_timeout %q: %w", g.Limits.DefaultTimeout, err))
+			errs = append(errs, errors.New("limits.default_timeout must be a valid duration"))
 		} else if d < MinTimeout || d > MaxTimeout {
 			errs = append(errs, fmt.Errorf("limits.default_timeout %s must be between %s and %s", d, MinTimeout, MaxTimeout))
 		}
@@ -366,25 +367,24 @@ func (p Plan) Validate() error {
 	if len(p.Scenarios) == 0 || len(p.Scenarios) > MaxScenarios {
 		errs = append(errs, fmt.Errorf("verification plan must have 1..%d scenarios, got %d", MaxScenarios, len(p.Scenarios)))
 	} else {
-		seen := make(map[string]bool, len(p.Scenarios))
 		for i, sc := range p.Scenarios {
-			errs = append(errs, validateScenario(i, sc, seen)...)
+			errs = append(errs, validateScenario(i, sc)...)
 		}
 	}
 	if raw, err := json.Marshal(p); err == nil && len(raw) > MaxPlanBytes {
 		errs = append(errs, fmt.Errorf("verification plan is %d bytes; at most %d", len(raw), MaxPlanBytes))
 	}
+	if formatted := p.FormatText(); len(formatted) > MaxFormattedPlanBytes {
+		errs = append(errs, fmt.Errorf("formatted verification plan is %d bytes; at most %d", len(formatted), MaxFormattedPlanBytes))
+	}
 	return errors.Join(errs...)
 }
 
-func validateScenario(i int, sc Scenario, seen map[string]bool) []error {
+func validateScenario(i int, sc Scenario) []error {
 	var errs []error
-	if !scenarioIDPattern.MatchString(sc.ID) {
-		errs = append(errs, fmt.Errorf("scenarios[%d].id %q must match %s", i, sc.ID, scenarioIDPattern))
-	} else if seen[sc.ID] {
-		errs = append(errs, fmt.Errorf("scenarios[%d].id duplicates %q", i, sc.ID))
-	} else {
-		seen[sc.ID] = true
+	wantID := fmt.Sprintf("V%d", i+1)
+	if !scenarioIDPattern.MatchString(sc.ID) || sc.ID != wantID {
+		errs = append(errs, fmt.Errorf("scenarios[%d].id must be sequential %q", i, wantID))
 	}
 	if strings.TrimSpace(sc.Title) == "" || len(sc.Title) > MaxTitleBytes || hasControlRune(sc.Title) {
 		errs = append(errs, fmt.Errorf("scenarios[%d].title is empty, oversized, or contains control characters", i))
@@ -392,7 +392,7 @@ func validateScenario(i int, sc Scenario, seen map[string]bool) []error {
 		errs = append(errs, fmt.Errorf("scenarios[%d].title matched credential rule %s", i, rules[0]))
 	}
 	if !slices.Contains(ValidScenarioKinds, sc.Kind) {
-		errs = append(errs, fmt.Errorf("scenarios[%d].kind %q must be one of %v", i, sc.Kind, ValidScenarioKinds))
+		errs = append(errs, fmt.Errorf("scenarios[%d].kind must be one of %v", i, ValidScenarioKinds))
 	}
 	if len(sc.Preconditions) > MaxPreconditions {
 		errs = append(errs, fmt.Errorf("scenarios[%d] has %d preconditions; at most %d", i, len(sc.Preconditions), MaxPreconditions))
@@ -511,53 +511,53 @@ type Result struct {
 func (r Result) Validate() error {
 	var errs []error
 	if !slices.Contains(ValidStatuses, r.Status) {
-		errs = append(errs, fmt.Errorf("result status %q must be one of %v", r.Status, ValidStatuses))
+		errs = append(errs, fmt.Errorf("result status must be one of %v", ValidStatuses))
 	}
 	seen := make(map[string]bool, len(r.Criteria))
 	for i, c := range r.Criteria {
 		if !scenarioIDPattern.MatchString(c.ID) {
-			errs = append(errs, fmt.Errorf("criteria[%d].id %q must match %s", i, c.ID, scenarioIDPattern))
+			errs = append(errs, fmt.Errorf("criteria[%d].id must match %s", i, scenarioIDPattern))
 		} else if seen[c.ID] {
-			errs = append(errs, fmt.Errorf("criteria[%d].id duplicates %q", i, c.ID))
+			errs = append(errs, fmt.Errorf("criteria[%d].id duplicates an earlier entry", i))
 		} else {
 			seen[c.ID] = true
 		}
 		if !slices.Contains(ValidStatuses, c.Status) {
-			errs = append(errs, fmt.Errorf("criteria[%d].status %q must be one of %v", i, c.Status, ValidStatuses))
+			errs = append(errs, fmt.Errorf("criteria[%d].status must be one of %v", i, ValidStatuses))
 		}
 		if c.Status == StatusPassedWithDeviation && strings.TrimSpace(c.Deviation) == "" {
-			errs = append(errs, fmt.Errorf("criteria[%d] (%s) passed_with_deviation requires deviation explanation", i, c.ID))
+			errs = append(errs, fmt.Errorf("criteria[%d] passed_with_deviation requires deviation explanation", i))
 		}
 		if len(c.EvidenceFiles) > MaxEvidenceFiles {
 			errs = append(errs, fmt.Errorf("criteria[%d] has %d evidence files; at most %d", i, len(c.EvidenceFiles), MaxEvidenceFiles))
 		}
-		for _, ef := range c.EvidenceFiles {
+		for j, ef := range c.EvidenceFiles {
 			if !ValidArtifactRelPath(ef) {
-				errs = append(errs, fmt.Errorf("criteria[%d] evidence file %q is not a clean relative path", i, ef))
+				errs = append(errs, fmt.Errorf("criteria[%d].evidence_files[%d] is not a clean relative path", i, j))
 			}
 		}
 		if c.ExecutedFlow != "" && !ValidArtifactRelPath(c.ExecutedFlow) {
-			errs = append(errs, fmt.Errorf("criteria[%d] executed_flow %q is not a clean relative path", i, c.ExecutedFlow))
+			errs = append(errs, fmt.Errorf("criteria[%d].executed_flow is not a clean relative path", i))
 		}
 	}
 	if r.Artifacts.Video != "" && !ValidArtifactRelPath(r.Artifacts.Video) {
-		errs = append(errs, fmt.Errorf("artifacts.video %q is not a clean relative path", r.Artifacts.Video))
+		errs = append(errs, errors.New("artifacts.video is not a clean relative path"))
 	}
 	for i, sh := range r.Artifacts.Screenshots {
 		if !ValidArtifactRelPath(sh.Path) {
-			errs = append(errs, fmt.Errorf("artifacts.screenshots[%d].path %q is not a clean relative path", i, sh.Path))
+			errs = append(errs, fmt.Errorf("artifacts.screenshots[%d].path is not a clean relative path", i))
 		}
 	}
 	for i, f := range r.Artifacts.Flows {
 		if !ValidArtifactRelPath(f) {
-			errs = append(errs, fmt.Errorf("artifacts.flows[%d] %q is not a clean relative path", i, f))
+			errs = append(errs, fmt.Errorf("artifacts.flows[%d] is not a clean relative path", i))
 		}
 	}
 	if r.Artifacts.HarnessLog != "" && !ValidArtifactRelPath(r.Artifacts.HarnessLog) {
-		errs = append(errs, fmt.Errorf("artifacts.harness_log %q is not a clean relative path", r.Artifacts.HarnessLog))
+		errs = append(errs, errors.New("artifacts.harness_log is not a clean relative path"))
 	}
 	if r.Artifacts.StepsLog != "" && !ValidArtifactRelPath(r.Artifacts.StepsLog) {
-		errs = append(errs, fmt.Errorf("artifacts.steps_log %q is not a clean relative path", r.Artifacts.StepsLog))
+		errs = append(errs, errors.New("artifacts.steps_log is not a clean relative path"))
 	}
 	return errors.Join(errs...)
 }

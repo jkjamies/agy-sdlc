@@ -32,10 +32,12 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   (`happy_path`, `bug_repro`, `edge_case`, `regression`), optional
   `Preconditions`, `Steps`, and `Expected` outcomes.
 - `Normalize` trims whitespace and strips control characters; `Validate` checks
-  bounds (`<= 16 KiB` serialized), ID uniqueness, valid kinds, and
-  [secretscan](/modules/secretscan.md) cleanliness; `Clone` and `Equal`
-  prevent aliasing across records and tasks; `FormatText` renders readable
-  plain text for approval notes and fenced prompts.
+  bounds (`<= 16 KiB` serialized and `<= 8,000` bytes formatted via `FormatText`,
+  matching `publish.MaxPlan`), sequential 1-based IDs (`V1`..`V<n>`), valid
+  kinds, and [secretscan](/modules/secretscan.md) cleanliness without echoing
+  rejected raw values in errors; `Clone` and `Equal` prevent aliasing across
+  records and tasks; `FormatText` renders readable plain text for approval
+  notes and fenced prompts.
 
 ## Global verifier driver config and verdicts
 
@@ -51,6 +53,10 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   contract (`passed`, `passed_with_deviation`, `failed`, `unverifiable`)
   requiring explicit `Deviation` explanations for `passed_with_deviation` and
   clean relative `ValidArtifactRelPath` references.
-- **`ValidateMaestroYAML`:** pure-stdlib safety scanner rejecting `runScript:`
-  unless `allow_run_script` is explicitly enabled and blocking absolute, tilde,
-  backslash, or `..` traversal paths on flow/screenshot commands.
+- **`ValidateMaestroYAML`:** pure-stdlib fail-closed structural safety scanner
+  covering ordinary block-style flows and single-line flow mappings/sequences
+  while rejecting anchors, aliases, tags, complex keys, multi-line/unbalanced
+  flow collections, and invalid quoted escapes; rejects `runScript` (quoted,
+  escaped, or inside flow collections) unless `allow_run_script` is explicitly
+  enabled and blocks absolute, tilde, backslash, colon, block-scalar, or `..`
+  traversal paths on flow/screenshot commands.
