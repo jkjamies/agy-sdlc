@@ -79,7 +79,7 @@ func (playwrightProvider) validateFlowForSession(raw string, cfg SessionConfig, 
 
 func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, flowRelPath string, _ bool) ([]byte, error) {
 	if !uiverify.ValidArtifactRelPath(flowRelPath) {
-		return nil, fmt.Errorf("%w: invalid Playwright flow path %q", ErrReplayInfra, flowRelPath)
+		return nil, fmt.Errorf("%w: invalid Playwright flow path", ErrReplayInfra)
 	}
 	root, err := os.OpenRoot(verifyDir)
 	if err != nil {
@@ -194,16 +194,21 @@ type browserRequestDiagnostic struct {
 // strings/userinfo and redacting any credential matches before the file can be
 // served or inspected.
 func scrubBrowserDiagnostics(path string) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil || info.IsDir() {
+		return
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(path)
+		return
+	}
+	if info.Size() > maxBrowserDiagnosticsBytes*4 {
+		_ = os.Remove(path)
 		return
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return
-	}
-	if len(raw) > maxBrowserDiagnosticsBytes {
-		raw = raw[:maxBrowserDiagnosticsBytes]
 	}
 	var diag browserDiagnostics
 	if err := json.Unmarshal(raw, &diag); err != nil {
@@ -225,16 +230,68 @@ func scrubBrowserDiagnostics(path string) {
 		diag.BlockedRequests[i].URL = scrubDiagURL(diag.BlockedRequests[i].URL)
 		diag.BlockedRequests[i].Failure = scrubLogText(diag.BlockedRequests[i].Failure)
 	}
-	out, err := json.MarshalIndent(diag, "", "  ")
+	out, ok := marshalBoundedDiagnostics(diag, maxBrowserDiagnosticsBytes)
+	if !ok {
+		_ = os.Remove(path)
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".browser-diagnostics-*.tmp")
 	if err != nil {
 		_ = os.Remove(path)
 		return
 	}
-	out = append(out, '\n')
-	if len(out) > maxBrowserDiagnosticsBytes {
-		out = out[:maxBrowserDiagnosticsBytes]
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(layout.FileMode); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
 	}
-	_ = os.WriteFile(path, out, layout.FileMode)
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+}
+
+func marshalBoundedDiagnostics(diag browserDiagnostics, limit int) ([]byte, bool) {
+	encode := func(d browserDiagnostics) ([]byte, bool) {
+		b, err := json.MarshalIndent(d, "", "  ")
+		if err != nil {
+			return nil, false
+		}
+		b = append(b, '\n')
+		return b, true
+	}
+	out, ok := encode(diag)
+	if !ok {
+		return nil, false
+	}
+	for len(out) > limit {
+		switch {
+		case len(diag.ConsoleErrors) > 0:
+			diag.ConsoleErrors = diag.ConsoleErrors[:len(diag.ConsoleErrors)/2]
+		case len(diag.PageErrors) > 0:
+			diag.PageErrors = diag.PageErrors[:len(diag.PageErrors)/2]
+		case len(diag.FailedRequests) > 0:
+			diag.FailedRequests = diag.FailedRequests[:len(diag.FailedRequests)/2]
+		case len(diag.BlockedRequests) > 0:
+			diag.BlockedRequests = diag.BlockedRequests[:len(diag.BlockedRequests)/2]
+		default:
+			return nil, false
+		}
+		out, ok = encode(diag)
+		if !ok {
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 func scrubDiagURL(raw string) string {

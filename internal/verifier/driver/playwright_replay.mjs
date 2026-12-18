@@ -6,7 +6,9 @@
 //   2 = harness/infrastructure error (missing playwright/chromium, bad env)
 
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const EXIT_OK = 0;
 const EXIT_RED = 1;
@@ -26,13 +28,13 @@ function stripURLSecrets(raw) {
 }
 
 function parseViewport(raw) {
-  const m = /^(\d+)x(\d+)$/.exec((raw || "").trim());
+  const m = /^(\d+)[xX](\d+)$/.exec((raw || "").trim());
   if (!m) {
     return { width: 1280, height: 720 };
   }
   const width = Number(m[1]);
   const height = Number(m[2]);
-  if (width < 320 || width > 3840 || height < 240 || height > 2160) {
+  if (width < 320 || width > 3840 || height < 320 || height > 2160) {
     return { width: 1280, height: 720 };
   }
   return { width, height };
@@ -100,17 +102,27 @@ function resolveLocator(page, loc) {
 }
 
 function safeScreenshotPath(verifyDir, rawName) {
-  let name = String(rawName || "").trim();
-  if (!name) {
-    throw new Error("screenshot step requires name");
+  let rel = String(rawName || "").trim();
+  if (!rel || rel.startsWith("/") || rel.includes("\\")) {
+    throw new Error("unsafe screenshot path");
   }
-  if (!name.toLowerCase().endsWith(".png")) {
-    name += ".png";
+  if (!rel.toLowerCase().endsWith(".png")) {
+    rel += ".png";
   }
-  if (!/^[a-zA-Z0-9._-]+$/.test(name) || name === "." || name === "..") {
-    throw new Error(`unsafe screenshot name: ${rawName}`);
+  const parts = rel.split("/");
+  for (const seg of parts) {
+    if (!seg || seg === "." || seg === ".." || !/^[a-zA-Z0-9._-]+$/.test(seg)) {
+      throw new Error("unsafe screenshot path");
+    }
   }
-  return path.join(verifyDir, name);
+  const base = path.resolve(verifyDir);
+  const dst = path.resolve(base, ...parts);
+  const check = path.relative(base, dst);
+  if (!check || check.startsWith("..") || path.isAbsolute(check)) {
+    throw new Error("screenshot path escapes verify directory");
+  }
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  return dst;
 }
 
 async function pollUntil(fn, timeoutMs, intervalMs = 100) {
@@ -141,6 +153,10 @@ function writeDiagnostics(diagFile, diagnostics) {
 }
 
 async function loadPlaywright() {
+  const roots = [
+    process.cwd(),
+    path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules"),
+  ];
   for (const modName of ["playwright", "playwright-core"]) {
     try {
       const mod = await import(modName);
@@ -148,7 +164,22 @@ async function loadPlaywright() {
         return mod;
       }
     } catch {
-      // try next package name
+      // try explicit search roots below (needed when script runs from temp dir)
+    }
+    for (const root of roots) {
+      try {
+        const req = createRequire(path.join(root, "__agy_resolve__.cjs"));
+        const resolved = req.resolve(modName);
+        const mod = await import(pathToFileURL(resolved).href);
+        if (mod?.chromium) {
+          return mod;
+        }
+        if (mod?.default?.chromium) {
+          return mod.default;
+        }
+      } catch {
+        // try next search root
+      }
     }
   }
   return null;
@@ -203,7 +234,7 @@ async function main() {
       viewport: parseViewport(flow.viewport || `${viewport.width}x${viewport.height}`),
     });
 
-    await context.route("**/*", (route) => {
+    await context.route("**/*", async (route) => {
       const reqURL = route.request().url();
       if (!isOriginAllowed(reqURL, allowedOrigins)) {
         diagnostics.blocked_requests.push({
@@ -212,7 +243,34 @@ async function main() {
         });
         return route.abort("blockedbyclient");
       }
-      return route.continue();
+      if (!reqURL.startsWith("http://") && !reqURL.startsWith("https://")) {
+        return route.continue();
+      }
+      try {
+        const response = await route.fetch({ maxRedirects: 0 });
+        const status = response.status();
+        if (status >= 300 && status < 400) {
+          const loc = response.headers()["location"];
+          if (loc) {
+            let dest = "";
+            try {
+              dest = new URL(loc, reqURL).toString();
+            } catch {
+              dest = "";
+            }
+            if (!dest || !isOriginAllowed(dest, allowedOrigins)) {
+              diagnostics.blocked_requests.push({
+                url: stripURLSecrets(dest || loc),
+                method: route.request().method(),
+              });
+              return route.abort("blockedbyclient");
+            }
+          }
+        }
+        return route.fulfill({ response });
+      } catch {
+        return route.abort("failed");
+      }
     });
 
     const page = await context.newPage();
@@ -300,9 +358,21 @@ async function main() {
           case "wait_for":
             if (step.locator) {
               await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
-            } else if (step.text) {
+            }
+            if (step.text) {
               await page.getByText(String(step.text)).first().waitFor({ state: "visible", timeout });
-            } else {
+            }
+            if (step.url) {
+              const wantRaw = String(step.url);
+              const wantFull = wantRaw.startsWith("/") ? resolveStepURL(wantRaw, targetURL) : wantRaw;
+              await pollUntil(async () => {
+                const cur = page.url();
+                if (cur !== wantFull && !cur.includes(wantRaw)) {
+                  throw new Error(`timed out waiting for URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+                }
+              }, timeout);
+            }
+            if (!step.locator && !step.text && !step.url) {
               await page.waitForTimeout(Math.min(timeout, 5000));
             }
             break;
@@ -314,6 +384,10 @@ async function main() {
             break;
           case "expect_text": {
             const want = String(step.text ?? "");
+            if (!step.locator) {
+              await page.getByText(want).first().waitFor({ state: "visible", timeout });
+              break;
+            }
             const exact = Boolean(step.locator?.exact);
             const loc = resolveLocator(page, step.locator).first();
             await pollUntil(async () => {

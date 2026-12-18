@@ -41,7 +41,7 @@ func (webPlatform) Acquire(_ context.Context, cfg SessionConfig) (DeviceInfo, Ru
 	}
 	if strings.TrimSpace(cfg.Viewport) != "" {
 		if _, _, ok := uiverify.ValidViewport(cfg.Viewport); !ok {
-			return DeviceInfo{}, nil, fmt.Errorf("invalid web viewport %q", cfg.Viewport)
+			return DeviceInfo{}, nil, errors.New("invalid web viewport")
 		}
 	}
 	u, err := url.Parse(resolved)
@@ -77,25 +77,28 @@ func resolveWebTargetURL(rawURL string) (string, error) {
 	}
 
 	resolved := rawURL
-	if strings.Contains(resolved, "${AGY_TARGET_PORT}") || strings.Contains(resolved, "$AGY_TARGET_PORT") {
-		port, err := allocateLoopbackPort()
+	wantsEphemeral := false
+	if hasPortPlaceholderToken(resolved) {
+		var err error
+		resolved, err = replaceWholePortPlaceholder(resolved, "0")
 		if err != nil {
-			return "", fmt.Errorf("allocate ephemeral web port: %w", err)
+			return "", err
 		}
-		portStr := strconv.Itoa(port)
-		resolved = strings.NewReplacer(
-			"${AGY_TARGET_PORT}", portStr,
-			"$AGY_TARGET_PORT", portStr,
-		).Replace(resolved)
+		wantsEphemeral = true
 	}
 
 	u, err := url.Parse(resolved)
 	if err != nil {
-		return "", fmt.Errorf("invalid web target URL %q: %w", rawURL, err)
+		return "", errors.New("invalid web target URL")
 	}
-	if u.Port() == "0" {
+	if port := u.Port(); port != "" {
+		if p, perr := strconv.ParseUint(port, 10, 16); perr == nil && p == 0 {
+			wantsEphemeral = true
+		}
+	}
+	if wantsEphemeral {
 		if !uiverify.IsLoopbackHost(u.Hostname()) {
-			return "", fmt.Errorf("ephemeral port :0 is only allowed on loopback hosts, got %q", u.Hostname())
+			return "", errors.New("ephemeral port is only allowed on loopback hosts")
 		}
 		port, err := allocateLoopbackPort()
 		if err != nil {
@@ -109,6 +112,46 @@ func resolveWebTargetURL(rawURL string) (string, error) {
 		return "", fmt.Errorf("invalid web target URL: %w", err)
 	}
 	return resolved, nil
+}
+
+func hasPortPlaceholderToken(s string) bool {
+	return strings.Contains(s, "$AGY_TARGET_PORT") || strings.Contains(s, "${AGY_TARGET_PORT}")
+}
+
+func replaceWholePortPlaceholder(raw, replacement string) (string, error) {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "", errors.New("invalid web target URL")
+	}
+	authority := rest
+	suffix := ""
+	if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+		authority = rest[:idx]
+		suffix = rest[idx:]
+	}
+	var host, port string
+	if strings.HasPrefix(authority, "[") {
+		end := strings.Index(authority, "]")
+		if end < 0 || end+1 >= len(authority) || authority[end+1] != ':' {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:end+1]
+		port = authority[end+2:]
+	} else {
+		colon := strings.LastIndex(authority, ":")
+		if colon <= 0 {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:colon]
+		port = authority[colon+1:]
+	}
+	if port != "$AGY_TARGET_PORT" && port != "${AGY_TARGET_PORT}" {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	if hasPortPlaceholderToken(host) || hasPortPlaceholderToken(suffix) {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	return scheme + "://" + host + ":" + replacement + suffix, nil
 }
 
 func allocateLoopbackPort() (int, error) {
@@ -135,11 +178,15 @@ func resolvedTargetURL(dev DeviceInfo, targetURL string) string {
 }
 
 func hasEphemeralPortPlaceholder(rawURL string) bool {
-	if strings.Contains(rawURL, "$AGY_TARGET_PORT") || strings.Contains(rawURL, "${AGY_TARGET_PORT}") {
+	if hasPortPlaceholderToken(rawURL) {
 		return true
 	}
 	u, err := url.Parse(rawURL)
-	return err == nil && u.Port() == "0"
+	if err != nil || u.Port() == "" {
+		return false
+	}
+	p, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && p == 0
 }
 
 func extractURLPort(rawURL string) string {

@@ -275,6 +275,42 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatalf("expected corrupt diagnostics file removed, stat err = %v", err)
 	}
 
+	// scrubBrowserDiagnostics removes symlinks instead of following them.
+	targetOutside := filepath.Join(t.TempDir(), "outside.json")
+	if err := os.WriteFile(targetOutside, []byte(`{"target_url":"http://127.0.0.1:3000"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "link-diag.json")
+	if err := os.Symlink(targetOutside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	scrubBrowserDiagnostics(linkPath)
+	if _, err := os.Lstat(linkPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected symlink diagnostics file removed, lstat err = %v", err)
+	}
+
+	// Oversized diagnostics shrink cleanly while staying valid JSON within limit.
+	bigDiag := browserDiagnostics{TargetURL: "http://127.0.0.1:3000"}
+	for i := 0; i < 600; i++ {
+		bigDiag.ConsoleErrors = append(bigDiag.ConsoleErrors, strings.Repeat("e", 600))
+	}
+	bigBytes, err := json.Marshal(bigDiag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigPath := filepath.Join(dir, "big-diag.json")
+	if err := os.WriteFile(bigPath, bigBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scrubBrowserDiagnostics(bigPath)
+	bounded, err := os.ReadFile(bigPath)
+	if err != nil {
+		t.Fatalf("read bounded diagnostics: %v", err)
+	}
+	if len(bounded) > maxBrowserDiagnosticsBytes || !json.Valid(bounded) {
+		t.Fatalf("bounded diagnostics len=%d valid=%t", len(bounded), json.Valid(bounded))
+	}
+
 	// scrubDiagURL strips queries on relative paths and handles empty strings.
 	if scrubDiagURL("") != "" || scrubDiagURL("/api/orders?secret=123#frag") != "/api/orders" {
 		t.Fatalf("unexpected scrubDiagURL results: %q", scrubDiagURL("/api/orders?secret=123#frag"))

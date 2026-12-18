@@ -40,6 +40,10 @@ func newBGProcess(argv []string, proc RunningProc, cancel context.CancelFunc) *b
 		cancel: cancel,
 		done:   make(chan struct{}),
 	}
+	if proc == nil {
+		close(p.done)
+		return p
+	}
 	go func() {
 		err := proc.Wait()
 		p.exitMu.Lock()

@@ -117,6 +117,9 @@ func TestWebPlatformAcquireRejectsUnsafeConfig(t *testing.T) {
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254/latest/meta-data"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://metadata.google.internal"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "https://example.com:0"},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "https://example.com:$AGY_TARGET_PORT"},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:${AGY_TARGET_PORT}1/login"},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000/$AGY_TARGET_PORT"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://169.254.169.254"}},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: "100x100"},
 		{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"},
@@ -124,6 +127,19 @@ func TestWebPlatformAcquireRejectsUnsafeConfig(t *testing.T) {
 	for _, cfg := range cases {
 		if _, err := OpenSession(t.Context(), cfg); err == nil {
 			t.Errorf("OpenSession(%+v) = nil, want error", cfg)
+		}
+	}
+	const secretVal = "custom-web-secret-value"
+	for _, cfg := range []SessionConfig{
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: secretVal},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://[::1/" + secretVal},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "https://" + secretVal + ".example:0"},
+	} {
+		_, err := OpenSession(t.Context(), cfg)
+		if err == nil {
+			t.Error("expected OpenSession error for redacted secret fixture")
+		} else if strings.Contains(err.Error(), secretVal) {
+			t.Error("OpenSession error leaked rejected input value")
 		}
 	}
 }
