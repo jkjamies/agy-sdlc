@@ -109,8 +109,8 @@ func NormalizeOrigin(raw string) (string, error) {
 		return "", errors.New("origin must be a valid http(s) origin without control characters")
 	}
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, " \t*") {
-		return "", errors.New("origin must be a valid http(s) origin without wildcards or whitespace")
+	if s == "" || strings.ContainsAny(s, " \t*\\") {
+		return "", errors.New("origin must be a valid http(s) origin without wildcards, backslashes, or whitespace")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -148,8 +148,8 @@ func OriginFromURL(raw string) (string, error) {
 		return "", errors.New("URL contains control characters")
 	}
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", errors.New("URL is empty")
+	if s == "" || strings.Contains(s, "\\") {
+		return "", errors.New("URL is empty or contains disallowed characters")
 	}
 	u, err := url.Parse(s)
 	if err != nil {
@@ -212,8 +212,8 @@ func EffectiveAllowedOrigins(targetURL string, allowedOrigins []string) ([]strin
 // whose canonical origin is in allowedOrigins.
 func URLAllowed(rawURL string, allowedOrigins []string) error {
 	s := strings.TrimSpace(rawURL)
-	if s == "" || hasControlRune(s) {
-		return errors.New("url is empty or contains control characters")
+	if s == "" || hasControlRune(s) || strings.Contains(s, "\\") {
+		return errors.New("url is empty or contains disallowed characters")
 	}
 	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
 		return nil
@@ -246,7 +246,7 @@ func ParsePlaywrightFlow(raw string) (PlaywrightFlow, error) {
 	dec.DisallowUnknownFields()
 	var flow PlaywrightFlow
 	if err := dec.Decode(&flow); err != nil {
-		return PlaywrightFlow{}, fmt.Errorf("parse playwright flow JSON: %w", err)
+		return PlaywrightFlow{}, errors.New("parse playwright flow JSON: invalid JSON or unknown field")
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
@@ -276,6 +276,9 @@ func ValidatePlaywrightFlowWithOrigins(raw, targetURL string, allowedOrigins []s
 	}
 	if rules := secretscan.Found(raw); len(rules) > 0 {
 		return fmt.Errorf("playwright flow matched credential rule %s", rules[0])
+	}
+	if err := scanPlaywrightFlowSecrets(flow); err != nil {
+		return err
 	}
 	if flow.URL != "" {
 		if err := URLAllowed(flow.URL, origins); err != nil {
@@ -409,7 +412,10 @@ func canonicalOrigin(scheme, host, port string) string {
 var awsIMDSv6Addr = netip.MustParseAddr("fd00:ec2::254")
 
 func rejectMetadataHost(host string) error {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	h := strings.ToLower(strings.TrimRight(strings.TrimSpace(host), "."))
+	if h == "" {
+		return errors.New("host is required")
+	}
 	switch h {
 	case "metadata.google.internal", "metadata", "instance-data", "instance-data.ec2.internal":
 		return fmt.Errorf("host %q is a disallowed cloud metadata host", host)
@@ -421,6 +427,69 @@ func rejectMetadataHost(host string) error {
 		}
 		if addr == awsIMDSv6Addr {
 			return fmt.Errorf("host %q is a disallowed cloud metadata address", host)
+		}
+		return nil
+	}
+	if looksLikeNumericIPv4Host(h) {
+		return errors.New("host uses a disallowed non-canonical numeric IP form")
+	}
+	return nil
+}
+
+// looksLikeNumericIPv4Host matches WHATWG URL "ends in a number" host forms
+// (decimal integers, octal dotted quads, hex 0x..., and shorthand IPv4 forms
+// like 169.254.43518 or 0xa9fea9fe) that browsers interpret as IPv4 addresses
+// even though netip.ParseAddr rejects them.
+func looksLikeNumericIPv4Host(host string) bool {
+	parts := strings.Split(host, ".")
+	last := parts[len(parts)-1]
+	if last == "" {
+		return false
+	}
+	if strings.HasPrefix(last, "0x") {
+		for _, r := range last[2:] {
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, r := range last {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func scanPlaywrightFlowSecrets(flow PlaywrightFlow) error {
+	check := func(s string) error {
+		if s == "" {
+			return nil
+		}
+		if rules := secretscan.Found(s); len(rules) > 0 {
+			return fmt.Errorf("playwright flow matched credential rule %s", rules[0])
+		}
+		return nil
+	}
+	for _, s := range []string{flow.URL, flow.Viewport} {
+		if err := check(s); err != nil {
+			return err
+		}
+	}
+	for _, st := range flow.Steps {
+		for _, s := range []string{st.Action, st.URL, st.Value, st.Key, st.Text, st.Path} {
+			if err := check(s); err != nil {
+				return err
+			}
+		}
+		if st.Locator != nil {
+			loc := st.Locator
+			for _, s := range []string{loc.Role, loc.Name, loc.Label, loc.Placeholder, loc.Text, loc.TestID, loc.CSS} {
+				if err := check(s); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

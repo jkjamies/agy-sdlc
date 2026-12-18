@@ -142,6 +142,8 @@ func TestUIVerifyConfigWebFields(t *testing.T) {
 	}{
 		{"maestro on web", UIVerifyConfig{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"}},
 		{"metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254/latest"}},
+		{"hex metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://0xa9fea9fe/latest"}},
+		{"decimal metadata url", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://2852039166/latest"}},
 		{"bad viewport", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: "wide"}},
 		{"bad allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://169.254.169.254"}}},
 		{"duplicate allowed origin", UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://localhost:80/", "http://localhost"}}},
