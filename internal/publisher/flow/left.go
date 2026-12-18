@@ -295,7 +295,7 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 	l := Left{TaskID: id, Mode: leftText(res.Mode, maxLeftModeRunes), StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, Outcome: leftText(string(res.Outcome), maxLeftModeRunes), Reason: leftText(res.Reason, maxLeftText),
 		ReviewSkippedReason: leftText(res.ReviewSkippedReason, maxLeftModeRunes),
 		Summary:             leftText(res.AgentSummary, maxLeftText), Usage: res.Usage(),
-		UIVerification: res.UIVerification, VerifySeconds: res.VerifySeconds}
+		UIVerification: leftUIVerification(res.UIVerification), VerifySeconds: res.VerifySeconds}
 	if len(res.Rounds) > 0 {
 		l.Rounds = summarizeRounds(task.SummarizeRounds(res.Rounds))
 		for i, rd := range res.Rounds {
@@ -515,4 +515,71 @@ func cutRunes(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n])
+}
+
+func leftArtifactPath(p string) string {
+	if !uiverify.ValidArtifactRelPath(p) || len(secretscan.Found(p)) > 0 {
+		return ""
+	}
+	return p
+}
+
+// leftUIVerification copies a verification result into a scrubbed, bounded
+// copy matching Left's text-withholding contract.
+func leftUIVerification(in *uiverify.Result) *uiverify.Result {
+	if in == nil {
+		return nil
+	}
+	out := &uiverify.Result{
+		Provider:       leftText(in.Provider, maxLeftModeRunes),
+		Platform:       leftText(in.Platform, maxLeftModeRunes),
+		Phase:          leftText(in.Phase, maxLeftModeRunes),
+		Status:         leftText(in.Status, maxLeftModeRunes),
+		Summary:        leftText(in.Summary, maxLeftText),
+		ModelID:        leftText(in.ModelID, maxLeftModeRunes),
+		ElapsedSeconds: in.ElapsedSeconds,
+		Artifacts: uiverify.ArtifactManifest{
+			Video:      leftArtifactPath(in.Artifacts.Video),
+			VideoBytes: in.Artifacts.VideoBytes,
+			HarnessLog: leftArtifactPath(in.Artifacts.HarnessLog),
+			StepsLog:   leftArtifactPath(in.Artifacts.StepsLog),
+		},
+	}
+	for _, w := range in.Warnings {
+		out.Warnings = append(out.Warnings, leftText(w, maxLeftText))
+	}
+	for _, c := range in.Criteria {
+		var ev []string
+		for _, f := range c.EvidenceFiles {
+			if clean := leftArtifactPath(f); clean != "" {
+				ev = append(ev, clean)
+			}
+		}
+		out.Criteria = append(out.Criteria, uiverify.CriterionVerdict{
+			ID:            leftText(c.ID, maxLeftModeRunes),
+			Status:        leftText(c.Status, maxLeftModeRunes),
+			Observed:      leftText(c.Observed, maxLeftText),
+			Deviation:     leftText(c.Deviation, maxLeftText),
+			EvidenceFiles: ev,
+			ExecutedFlow:  leftArtifactPath(c.ExecutedFlow),
+		})
+	}
+	for _, s := range in.Artifacts.Screenshots {
+		clean := leftArtifactPath(s.Path)
+		if clean == "" {
+			continue
+		}
+		out.Artifacts.Screenshots = append(out.Artifacts.Screenshots, uiverify.ScreenshotMeta{
+			Path:       clean,
+			Label:      leftText(s.Label, maxLeftText),
+			CapturedBy: leftText(s.CapturedBy, maxLeftModeRunes),
+			SizeBytes:  s.SizeBytes,
+		})
+	}
+	for _, f := range in.Artifacts.Flows {
+		if clean := leftArtifactPath(f); clean != "" {
+			out.Artifacts.Flows = append(out.Artifacts.Flows, clean)
+		}
+	}
+	return out
 }

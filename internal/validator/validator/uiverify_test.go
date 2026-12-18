@@ -266,12 +266,53 @@ func (m mutateUIVerifier) VerifyUI(_ context.Context, _ UIVerifyRequest) (UIVeri
 }
 
 func TestUIVerifyPostGuardsAndSecretScrubbing(t *testing.T) {
-	fakeToken := "ghp_" + strings.Repeat("123456", 6)
-	if got := scrubVerifyLine("token " + fakeToken + " leaked"); !strings.HasPrefix(got, "[REDACTED:") || strings.Contains(got, fakeToken) {
-		t.Fatal("scrubVerifyLine did not redact synthetic GitHub token fixture")
+	tok := "ghp_" + strings.Repeat("1", 36)
+	got := scrubVerifyLine("token " + tok + " leaked")
+	if !strings.HasPrefix(got, "[REDACTED:") || strings.Contains(got, tok) {
+		t.Fatalf("scrubVerifyLine(ghp_ fixture): redacted=%v leaked=%v", strings.HasPrefix(got, "[REDACTED:"), strings.Contains(got, tok))
 	}
 	if got := scrubVerifyLine("   "); got != "" {
 		t.Fatalf("scrubVerifyLine blank = %q, want empty", got)
+	}
+
+	// Summary credentials are scrubbed before reaching Outcome.Reason across hold branches.
+	for _, tc := range []struct {
+		name   string
+		status string
+		strict bool
+		maxFix *int
+	}{
+		{name: "strict-deviation", status: uiverify.StatusPassedWithDeviation, strict: true},
+		{name: "failed-exhausted", status: uiverify.StatusFailed, maxFix: new(0)},
+		{name: "unverifiable", status: uiverify.StatusUnverifiable},
+	} {
+		uv := &repoconfig.UIVerifyConfig{
+			Provider:         uiverify.ProviderMaestro,
+			Platform:         uiverify.PlatformIOS,
+			AppID:            "com.example.app",
+			Mode:             uiverify.ModeGate,
+			StrictDeviations: tc.strict,
+			MaxVerifyFixes:   tc.maxFix,
+		}
+		vScrub, _ := setupUIVerifyValidator(t, uv, &fakeUIVerifier{
+			resps: []UIVerifyResponse{{Result: uiverify.Result{Status: tc.status, Summary: "leaked " + tok + " summary"}}},
+		}, false)
+		out := vScrub.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+		if out.Kind != KindNeedsHuman || strings.Contains(out.Reason, tok) || !strings.Contains(out.Reason, "[REDACTED:") {
+			t.Fatalf("%s summary redaction: kind=%v leaked=%v redacted=%v", tc.name, out.Kind, strings.Contains(out.Reason, tok), strings.Contains(out.Reason, "[REDACTED:"))
+		}
+	}
+
+	// Ordinary regular file mutated during UI verification target build -> KindNeedsHuman.
+	var checkout3 string
+	vMut, co3 := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app",
+	}, mutateUIVerifier{fn: func() {
+		_ = os.WriteFile(filepath.Join(checkout3, "app.txt"), []byte("mutated-during-build\n"), 0o600)
+	}}, false)
+	checkout3 = co3
+	if out := vMut.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman || !strings.Contains(out.Reason, "working tree changed during UI verification") {
+		t.Fatalf("post-verify ordinary file edit out = %+v, want KindNeedsHuman working tree changed", out)
 	}
 
 	// Protected path modified during UI verification target build -> KindNeedsHuman.
@@ -371,5 +412,55 @@ func TestUIVerifyRunsAfterCodeRabbitReviewAndPreservesUnreviewed(t *testing.T) {
 	}
 	if len(ui2.calls) != 2 {
 		t.Fatalf("expected 2 UI verify calls across fix round, got %d", len(ui2.calls))
+	}
+
+	// Case 3: Round 1 review is transiently rate-limited (reviewsUsed stays 0) and
+	// UI verify triggers a fix round; Round 2 review completes with a finding;
+	// Round 3 fixes it and passes -> must be ReadyForPR (not stale Unreviewed).
+	ui3 := &fakeUIVerifier{
+		resps: []UIVerifyResponse{
+			{Result: uiverify.Result{Status: uiverify.StatusFailed, Summary: "Broken button", Criteria: []uiverify.CriterionVerdict{{ID: "V1", Status: uiverify.StatusFailed, Observed: "Disabled"}}}},
+			{Result: uiverify.Result{Status: uiverify.StatusPassed, Summary: "Button works"}},
+		},
+	}
+	v3, co3 := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
+	}, ui3, false)
+	v3.Config.CodeRabbitOff = false
+	v3.Task.Risk = task.RiskMedium
+	v3.Sleep = func(context.Context, time.Duration) error { return nil }
+	v3.Reviewer = &fakeReviewer{results: []coderabbit.Result{
+		{Errors: []string{`{"errorType":"rate_limit","recoverable":true,"waitTime":"1 second"}`}},
+		{Errors: []string{`{"errorType":"rate_limit","recoverable":true,"waitTime":"1 second"}`}},
+		{Errors: []string{`{"errorType":"rate_limit","recoverable":true,"waitTime":"1 second"}`}},
+		{Errors: []string{`{"errorType":"rate_limit","recoverable":true,"waitTime":"1 second"}`}},
+		{
+			Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+			Findings: []coderabbit.Finding{{Severity: "major", FileName: "app.txt", StartLine: 1, Title: "Handle nil"}},
+		},
+	}}
+
+	rl1 := v3.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if rl1.Kind != KindRetry || !strings.Contains(rl1.Feedback, "UI-VERIFY-FAILURES") {
+		t.Fatalf("rate-limited round 1 out = %+v, want UI verify retry", rl1)
+	}
+	if err := os.WriteFile(filepath.Join(co3, "app.txt"), []byte("updated-after-ui-fix\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rl2 := v3.VerifyRound(t.Context(), &task.Round{N: 2}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if rl2.Kind != KindRetry || !strings.Contains(rl2.Feedback, "Handle nil") {
+		t.Fatalf("round 2 completed review out = %+v, want review retry", rl2)
+	}
+	if err := os.WriteFile(filepath.Join(co3, "app.txt"), []byte("updated-after-review-fix\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rl3 := v3.VerifyRound(t.Context(), &task.Round{N: 3}, RoundInput{
+		Report: agy.Report{
+			Outcome: "done",
+			Threads: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictFixed, Note: "Handled nil"}},
+		},
+	})
+	if rl3.Kind != KindPass || rl3.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("round 3 after completed review out = %+v, want ReadyForPR", rl3)
 	}
 }

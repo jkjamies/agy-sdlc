@@ -343,9 +343,21 @@ func (s *Server) check(id string, req finishRequest) error {
 	if len(req.Files) > maxReportFiles {
 		return fmt.Errorf("a report brings at most %d files", maxReportFiles)
 	}
+	var coreCount, verifyCount int
 	for _, f := range req.Files {
 		if !fileName.MatchString(f.Name) {
 			return fmt.Errorf("%.40q is not a name a report may use", f.Name)
+		}
+		if strings.HasPrefix(f.Name, "verify/") {
+			verifyCount++
+			if verifyCount > maxVerifyFiles {
+				return fmt.Errorf("a report brings at most %d verification files", maxVerifyFiles)
+			}
+		} else {
+			coreCount++
+			if coreCount > maxFiles {
+				return fmt.Errorf("a report brings at most %d core files", maxFiles)
+			}
 		}
 		if limit := fileLimit(f.Name); len(f.Data) > limit {
 			return fmt.Errorf("%s is over %d bytes", f.Name, limit)
