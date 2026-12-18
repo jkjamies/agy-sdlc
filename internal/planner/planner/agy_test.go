@@ -457,10 +457,9 @@ func TestAgySchemasDeclareEveryNodeType(t *testing.T) {
 		}
 	}
 	for name, raw := range map[string]string{
-		"triageJSONSchema":     triageJSONSchema,
-		"planJSONSchema":       planJSONSchema,
-		"triagePlanJSONSchema": triagePlanJSONSchema,
-		"routeJSONSchema":      routeJSONSchema,
+		"triageJSONSchema": triageJSONSchema,
+		"planJSONSchema":   planJSONSchema,
+		"routeJSONSchema":  routeJSONSchema,
 	} {
 		var root node
 		if err := json.Unmarshal([]byte(raw), &root); err != nil {
@@ -930,15 +929,7 @@ func TestAgyStageStartupRetryAndScrubbedErrorDetail(t *testing.T) {
 	}
 }
 
-type nonComparablePlanner struct {
-	tags []string
-}
-
-func (p nonComparablePlanner) Plan(context.Context, Input) (string, error) {
-	return strings.Join(p.tags, ","), nil
-}
-
-func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
+func TestAgyModularTriageAndPlanDeltaPrompts(t *testing.T) {
 	t.Parallel()
 	remote, _ := makeRemoteRepo(t)
 	root := t.TempDir()
@@ -953,25 +944,7 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		InstructionFiles: []string{"AGENTS.md"},
 	}
 
-	var nilAgy *Agy
 	a := &Agy{Layout: ly, Repos: func(string) (repoconfig.Config, error) { return cfg, nil }}
-	other := &Agy{Layout: ly}
-	if nilAgy.CanCombine(a) {
-		t.Fatal("nil Agy.CanCombine returned true")
-	}
-	if !a.CanCombine(a) {
-		t.Fatal("same Agy.CanCombine returned false")
-	}
-	if a.CanCombine(other) {
-		t.Fatal("different Agy.CanCombine returned true")
-	}
-	if a.CanCombine(nil) {
-		t.Fatal("Agy.CanCombine(nil) returned true")
-	}
-	if a.CanCombine(nonComparablePlanner{tags: []string{"a"}}) {
-		t.Fatal("Agy.CanCombine(nonComparablePlanner) returned true")
-	}
-
 	progPath := filepath.Join(ly.State, "plans", "kw-50.progress.json")
 	var seenStage, seenStepLog, seenPrompt, seenModel string
 	var nextJSON string
@@ -982,7 +955,7 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		}
 		return "gemini-4-argon", "plan default", nil
 	}
-	a.Run = func(_ context.Context, _, prompt, model, schemaPath string, _ time.Duration, _ bool) (agy.Run, error) {
+	a.Run = func(_ context.Context, _, prompt, model, _ string, _ time.Duration, _ bool) (agy.Run, error) {
 		if b, rerr := os.ReadFile(progPath); rerr == nil {
 			var cur task.PlanProgress
 			if uerr := json.Unmarshal(b, &cur); uerr == nil {
@@ -995,13 +968,6 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		if runErr != nil {
 			return agy.Run{}, runErr
 		}
-		schema, serr := os.ReadFile(schemaPath)
-		if serr != nil {
-			return agy.Run{}, serr
-		}
-		if !strings.Contains(string(schema), `"workable"`) || !strings.Contains(string(schema), `"questions"`) {
-			return agy.Run{}, fmt.Errorf("unexpected schema: %s", schema)
-		}
 		return agy.Parse(agy.Run{Stdout: []byte(nextJSON)}), nil
 	}
 
@@ -1012,44 +978,47 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 		Title: "Add flag",
 		Body:  "Line 1: keep existing CLI flags intact\nLine 2\nLine 3: preserve exit codes on errors\nLine 4: document the new flag in README\nLine 5: keep JSON output schema stable\nLine 6: add unit tests for default behavior\nLine 7: avoid breaking existing callers",
 	}
-	nextJSON = `{"status":"SUCCESS","duration_seconds":2.0,"num_turns":2,"usage":{"input_tokens":400,"output_tokens":90},"structured_output":{"workable":true,"kind":"feature","risk":"low","reason":"well scoped","plan":"1. Edit main.go\n2. Add test","questions":["Use stderr? (Recommended: yes)"]}}`
-	comb, sr, err := a.TriageAndPlanStage(context.Background(), rec)
+	nextJSON = `{"status":"SUCCESS","duration_seconds":1.0,"num_turns":1,"usage":{"input_tokens":200,"output_tokens":40},"structured_output":{"workable":true,"kind":"feature","risk":"low","reason":"well scoped"}}`
+	tr, srT, err := a.TriageStage(context.Background(), rec)
 	if err != nil {
-		t.Fatalf("TriageAndPlanStage() = %v", err)
+		t.Fatalf("TriageStage() = %v", err)
 	}
-	if !comb.Triage.Workable || comb.Triage.Kind != "feature" || comb.Triage.Risk != "low" || comb.Plan != "1. Edit main.go\n2. Add test" || len(comb.Questions) != 1 {
-		t.Fatalf("TriageAndPlanStage() = %+v", comb)
+	if !tr.Workable || tr.Kind != "feature" || tr.Risk != "low" || srT == nil || srT.Usage.Input != 200 || seenModel != "gemini-4-argon" {
+		t.Fatalf("TriageStage() = (%+v, %+v) model=%q", tr, srT, seenModel)
 	}
-	if sr == nil || sr.Usage.Input != 400 || sr.Why != "plan default" || seenModel != "gemini-4-argon" {
+	if seenStage != "triaging" || seenStepLog != "kw-50-triage.steps.log" {
+		t.Fatalf("triage progress = stage:%q stepLog:%q", seenStage, seenStepLog)
+	}
+
+	rec.Kind, rec.Risk = tr.Kind, tr.Risk
+	nextJSON = `{"status":"SUCCESS","duration_seconds":2.0,"num_turns":2,"usage":{"input_tokens":400,"output_tokens":90},"structured_output":{"plan":"1. Edit main.go\n2. Add test","questions":["Use stderr? (Recommended: yes)"]}}`
+	pr, sr, err := a.TargetPlanStage(context.Background(), rec)
+	if err != nil {
+		t.Fatalf("TargetPlanStage() = %v", err)
+	}
+	if pr.Plan != "1. Edit main.go\n2. Add test" || len(pr.Questions) != 1 {
+		t.Fatalf("TargetPlanStage() = %+v", pr)
+	}
+	if sr == nil || sr.Usage.Input != 400 || sr.Why != "kind rule" || seenModel != "rule-model" {
 		t.Fatalf("stage telemetry = %+v model=%q", sr, seenModel)
 	}
 	if seenStage != "planning" || seenStepLog != "kw-50-plan.steps.log" {
-		t.Fatalf("progress = stage:%q stepLog:%q, want planning / kw-50-plan.steps.log", seenStage, seenStepLog)
+		t.Fatalf("plan progress = stage:%q stepLog:%q, want planning / kw-50-plan.steps.log", seenStage, seenStepLog)
 	}
 	if !strings.Contains(seenPrompt, "AGENTS.md") || strings.Contains(seenPrompt, "<<<PRIOR-PLAN-") {
-		t.Fatalf("initial combined prompt = %q", seenPrompt)
+		t.Fatalf("initial plan prompt = %q", seenPrompt)
 	}
 
-	// Unworkable ticket via TriageAndPlan forces empty Plan and Questions even if model emits stray text.
-	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":150,"output_tokens":20},"structured_output":{"workable":false,"kind":"other","risk":"high","reason":"needs prod access","plan":"should be ignored","questions":["ignored?"]}}`
-	declined, err := a.TriageAndPlan(context.Background(), rec)
-	if err != nil {
-		t.Fatalf("TriageAndPlan(unworkable) = %v", err)
-	}
-	if declined.Triage.Workable || declined.Plan != "" || len(declined.Questions) != 0 {
-		t.Fatalf("declined = %+v, want workable=false and empty plan/questions", declined)
-	}
-
-	// Workable ticket with empty plan fails validation while preserving telemetry.
-	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":250,"output_tokens":30},"structured_output":{"workable":true,"kind":"feature","risk":"low","reason":"ok","plan":"   ","questions":[]}}`
-	if _, srBad, err := a.TriageAndPlanStage(context.Background(), rec); err == nil || srBad == nil || srBad.Usage.Input != 250 {
-		t.Fatalf("empty plan combined = %+v, %v", srBad, err)
+	// Empty plan fails validation while preserving telemetry.
+	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":250,"output_tokens":30},"structured_output":{"plan":"   ","questions":[]}}`
+	if _, srBad, err := a.TargetPlanStage(context.Background(), rec); err == nil || srBad == nil || srBad.Usage.Input != 250 {
+		t.Fatalf("empty plan = %+v, %v", srBad, err)
 	}
 
 	// Exec failure propagates error.
 	runErr = errors.New("runner failed")
-	if _, _, err := a.TriageAndPlanStage(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "runner failed") {
-		t.Fatalf("TriageAndPlanStage(runErr) = %v", err)
+	if _, _, err := a.TargetPlanStage(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "runner failed") {
+		t.Fatalf("TargetPlanStage(runErr) = %v", err)
 	}
 	runErr = nil
 
@@ -1058,24 +1027,15 @@ func TestAgyCombinedTriageAndPlanSinglePassAndDeltaPrompts(t *testing.T) {
 	recDelta.PriorPlan = "1. Edit main.go"
 	recDelta.PriorTicket = TicketSnapshot(rec.Title, rec.Body)
 	recDelta.Body = strings.Replace(rec.Body, "\nLine 2\n", "\nLine 2 updated\n", 1)
-	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":180,"output_tokens":50},"structured_output":{"workable":true,"kind":"feature","risk":"medium","reason":"updated scope","plan":"1. Edit main.go with update","questions":[]}}`
-	if _, _, err := a.TriageAndPlanStage(context.Background(), recDelta); err != nil {
-		t.Fatalf("delta TriageAndPlanStage() = %v", err)
+	nextJSON = `{"status":"SUCCESS","usage":{"input_tokens":180,"output_tokens":50},"structured_output":{"plan":"1. Edit main.go with update","questions":[]}}`
+	if _, _, err := a.TargetPlanStage(context.Background(), recDelta); err != nil {
+		t.Fatalf("delta TargetPlanStage() = %v", err)
 	}
 	if !strings.Contains(seenPrompt, "<<<PRIOR-PLAN-") || !strings.Contains(seenPrompt, "<<<TICKET-DIFF-") || !strings.Contains(seenPrompt, "-Line 2\n+Line 2 updated") || strings.Contains(seenPrompt, "<<<PRIOR-TICKET-") {
 		t.Fatalf("delta prompt = %q", seenPrompt)
 	}
 
 	// Prompt helper coverage with/without instructions and with/without PriorPlan.
-	noPriorPrompt, err := agyTriagePlanPrompt(rec, cfg, nil)
-	if err != nil || !strings.Contains(noPriorPrompt, "Inspect the codebase") {
-		t.Fatalf("agyTriagePlanPrompt(no inst, no prior) = %q, %v", noPriorPrompt, err)
-	}
-	priorNoInst, err := agyTriagePlanPrompt(recDelta, cfg, nil)
-	if err != nil || !strings.Contains(priorNoInst, "A prior draft plan is included below") {
-		t.Fatalf("agyTriagePlanPrompt(no inst, prior) = %q, %v", priorNoInst, err)
-	}
-	recDelta.Kind, recDelta.Risk = "feature", "medium"
 	planPriorInst, err := agyPlanPrompt(recDelta, cfg, []string{"AGENTS.md"})
 	if err != nil || !strings.Contains(planPriorInst, "AGENTS.md") || !strings.Contains(planPriorInst, "<<<PRIOR-PLAN-") {
 		t.Fatalf("agyPlanPrompt(inst, prior) = %q, %v", planPriorInst, err)
@@ -1113,9 +1073,6 @@ func TestAgyPromptsIncludeReadDisciplineWithoutShellCommands(t *testing.T) {
 		{name: "plan_no_instructions", promptFn: agyPlanPrompt, in: base, wantScope: true},
 		{name: "plan_with_instructions", promptFn: agyPlanPrompt, in: base, instructions: []string{"AGENTS.md"}, wantScope: true},
 		{name: "plan_prior_no_instructions", promptFn: agyPlanPrompt, in: withPrior, wantScope: true},
-		{name: "triage_plan_no_instructions", promptFn: agyTriagePlanPrompt, in: base, wantScope: true},
-		{name: "triage_plan_with_instructions", promptFn: agyTriagePlanPrompt, in: base, instructions: []string{"AGENTS.md"}, wantScope: true},
-		{name: "triage_plan_prior_with_instructions", promptFn: agyTriagePlanPrompt, in: withPrior, instructions: []string{"AGENTS.md"}, wantScope: true},
 	}
 
 	wantSubstrings := []string{
@@ -1189,10 +1146,6 @@ func TestTriagePromptsAlignWithReviewHeldPaths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agyTriagePrompt() error = %v", err)
 	}
-	agyTriagePlan, err := agyTriagePlanPrompt(in, cfg, nil)
-	if err != nil {
-		t.Fatalf("agyTriagePlanPrompt() error = %v", err)
-	}
 
 	cases := []struct {
 		name   string
@@ -1200,7 +1153,6 @@ func TestTriagePromptsAlignWithReviewHeldPaths(t *testing.T) {
 	}{
 		{name: "triage_template", prompt: triageInstruction(cfg.Name)},
 		{name: "agy_triage", prompt: agyTriage},
-		{name: "agy_triage_plan", prompt: agyTriagePlan},
 	}
 
 	wantSubstrings := []string{
@@ -1334,43 +1286,24 @@ func TestAgyPlanTargetsCaptureResolutionBoundsAndFiltering(t *testing.T) {
 		t.Fatalf("planJSONSchema missing targets property: %s", seenSchemas[0])
 	}
 
-	// 2. TriageAndPlanStage captures PlanBaseSHA + bounded Targets (capped at MaxPlanTargets) when workable,
-	// and forces empty PlanBaseSHA/Targets when !Workable.
+	// 2. TargetPlanStage caps Targets at MaxPlanTargets.
 	overflow := make([]map[string]any, 0, task.MaxPlanTargets+3)
 	for i := range task.MaxPlanTargets + 3 {
 		overflow = append(overflow, map[string]any{"path": fmt.Sprintf("sub/file%02d.go", i), "symbols": []string{"F"}})
 	}
-	combObj, err := json.Marshal(map[string]any{
-		"workable": true, "kind": "feature", "risk": "low", "reason": "ok",
+	overObj, err := json.Marshal(map[string]any{
 		"plan": "1. Update sub files", "questions": []string{}, "targets": overflow,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	respJSON = string(combObj)
-	comb, _, err := a.TriageAndPlanStage(context.Background(), in)
+	respJSON = string(overObj)
+	over, _, err := a.TargetPlanStage(context.Background(), in)
 	if err != nil {
-		t.Fatalf("TriageAndPlanStage() = %v", err)
+		t.Fatalf("TargetPlanStage(overflow) = %v", err)
 	}
-	if comb.PlanBaseSHA != wantHead || len(comb.Targets) != task.MaxPlanTargets {
-		t.Fatalf("combined PlanBaseSHA=%q len(Targets)=%d, want %q and %d", comb.PlanBaseSHA, len(comb.Targets), wantHead, task.MaxPlanTargets)
-	}
-	if !strings.Contains(seenSchemas[1], `"targets"`) {
-		t.Fatalf("triagePlanJSONSchema missing targets property: %s", seenSchemas[1])
-	}
-
-	// Unworkable combined pass clears PlanBaseSHA and Targets even if stray targets are emitted.
-	declObj, err := json.Marshal(map[string]any{
-		"workable": false, "kind": "other", "risk": "high", "reason": "out of scope",
-		"plan": "stray", "questions": []string{"q"}, "targets": []map[string]any{{"path": "main.go"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	respJSON = string(declObj)
-	decl, _, err := a.TriageAndPlanStage(context.Background(), in)
-	if err != nil || decl.Triage.Workable || decl.Plan != "" || decl.PlanBaseSHA != "" || len(decl.Targets) != 0 {
-		t.Fatalf("unworkable TriageAndPlanStage() = %+v, %v", decl, err)
+	if over.PlanBaseSHA != wantHead || len(over.Targets) != task.MaxPlanTargets {
+		t.Fatalf("overflow PlanBaseSHA=%q len(Targets)=%d, want %q and %d", over.PlanBaseSHA, len(over.Targets), wantHead, task.MaxPlanTargets)
 	}
 
 	// Omitting targets altogether remains backward-compatible and still records PlanBaseSHA.
@@ -1502,7 +1435,7 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 		},
 		Run: func(_ context.Context, _, prompt, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
 			seenPrompt = prompt
-			return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c-1","status":"SUCCESS","usage":{"input_tokens":100,"output_tokens":20},"structured_output":{"workable":true,"kind":"feature","risk":"low","reason":"ok","plan":"1. Edit main.go","questions":[]}}`)}), nil
+			return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c-1","status":"SUCCESS","usage":{"input_tokens":100,"output_tokens":20},"structured_output":{"plan":"1. Edit main.go","questions":[]}}`)}), nil
 		},
 	}
 	if !a.HandlesHydration() {
@@ -1539,18 +1472,20 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 		ID:           "KW-119",
 		Key:          "KW-119",
 		Repo:         "demo",
+		Kind:         "feature",
+		Risk:         "low",
 		Title:        "Shared checkout hydration",
 		Body:         "Test",
-		HydrateScope: HydrateScopeTriagePlan,
+		HydrateScope: HydrateScopePlan,
 	}
-	comb, sr, err := a.TriageAndPlanStage(context.Background(), in)
+	pr, sr, err := a.TargetPlanStage(context.Background(), in)
 	if err != nil {
-		t.Fatalf("TriageAndPlanStage = %v", err)
+		t.Fatalf("TargetPlanStage = %v", err)
 	}
-	if !comb.Triage.Workable || sr == nil || sr.HydrateRun == nil || sr.HydrateOutcome != "hydrated" {
-		t.Fatalf("TriageAndPlanStage result = (%+v, %+v)", comb, sr)
+	if pr.Plan == "" || sr == nil || sr.HydrateRun == nil || sr.HydrateOutcome != "hydrated" {
+		t.Fatalf("TargetPlanStage result = (%+v, %+v)", pr, sr)
 	}
-	if seenReq.Scope != HydrateScopeTriagePlan || seenReq.Checkout == "" || len(seenReq.BaseSHA) != 40 || seenReq.CloneURL != cfg.CloneURL || len(seenReq.RepoFiles) == 0 {
+	if seenReq.Scope != HydrateScopePlan || seenReq.Checkout == "" || len(seenReq.BaseSHA) != 40 || seenReq.CloneURL != cfg.CloneURL || len(seenReq.RepoFiles) == 0 {
 		t.Fatalf("HydrateRequest = %+v, want 40-char baseSHA and cloneURL=%q", seenReq, cfg.CloneURL)
 	}
 	if hydrateCalls != 1 || stageCalls != 1 {
@@ -1562,7 +1497,7 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 
 	// Mutating the shared checkout during Hydrate is caught by checkReadOnly before planning starts.
 	mutateCheckout = true
-	_, srDirty, err := a.TriageAndPlanStage(context.Background(), in)
+	_, srDirty, err := a.TargetPlanStage(context.Background(), in)
 	if err == nil || !strings.Contains(err.Error(), "modified files") {
 		t.Fatalf("dirty Hydrate = %v, want read-only violation error", err)
 	}
@@ -1576,13 +1511,13 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 	aDefault.Hydrate = func(_ context.Context, _ HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
 		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", nil
 	}
-	if _, srDef, err := aDefault.TriageAndPlanStage(context.Background(), in); err != nil || srDef == nil || srDef.HydrateOutcome != "hydrated" {
+	if _, srDef, err := aDefault.TargetPlanStage(context.Background(), in); err != nil || srDef == nil || srDef.HydrateOutcome != "hydrated" {
 		t.Fatalf("default hydrated outcome = (%+v, %v)", srDef, err)
 	}
 	aDefault.Hydrate = func(_ context.Context, _ HydrateRequest) (*ctxbundle.Bundle, *StageRun, string, error) {
 		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", errors.New("soft mcp failure")
 	}
-	if _, srSoft, err := aDefault.TriageAndPlanStage(context.Background(), in); err != nil || srSoft == nil || srSoft.HydrateOutcome != "failed" {
+	if _, srSoft, err := aDefault.TargetPlanStage(context.Background(), in); err != nil || srSoft == nil || srSoft.HydrateOutcome != "failed" {
 		t.Fatalf("soft error outcome = (%+v, %v)", srSoft, err)
 	}
 
@@ -1593,7 +1528,7 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 		cancel()
 		return nil, &StageRun{Model: task.Model{ID: task.DefaultHydratorModel}, Rounds: 1, FinishedAt: time.Now().UTC()}, "", context.Canceled
 	}
-	if _, srCancel, err := aCancel.TriageAndPlanStage(cancelCtx, in); !errors.Is(err, context.Canceled) || srCancel == nil || srCancel.HydrateRun == nil {
+	if _, srCancel, err := aCancel.TargetPlanStage(cancelCtx, in); !errors.Is(err, context.Canceled) || srCancel == nil || srCancel.HydrateRun == nil {
 		t.Fatalf("cancelled Hydrate = (%+v, %v), want context.Canceled with HydrateRun", srCancel, err)
 	}
 
@@ -1602,7 +1537,7 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 	aStageFail.StageContext = func(_ string, _ ctxbundle.Bundle) (string, error) {
 		return "", errors.New("attachment 02-mcp.md sha256 mismatch")
 	}
-	if _, srFail, err := aStageFail.TriageAndPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") || srFail == nil || srFail.HydrateRun == nil {
+	if _, srFail, err := aStageFail.TargetPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") || srFail == nil || srFail.HydrateRun == nil {
 		t.Fatalf("StageContext error = (%+v, %v), want sha256 mismatch with HydrateRun", srFail, err)
 	}
 
@@ -1611,7 +1546,7 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 	aStageErr.StageContext = func(_ string, _ ctxbundle.Bundle) (string, error) {
 		return filepath.Join(root, "bad(dir)"), nil
 	}
-	if _, srStage, err := aStageErr.TriageAndPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "invalid read-only dir") || srStage == nil || srStage.HydrateRun == nil {
+	if _, srStage, err := aStageErr.TargetPlanStage(context.Background(), in); err == nil || !strings.Contains(err.Error(), "invalid read-only dir") || srStage == nil || srStage.HydrateRun == nil {
 		t.Fatalf("stage settings error = (%+v, %v)", srStage, err)
 	}
 

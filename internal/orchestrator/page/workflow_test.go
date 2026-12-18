@@ -726,24 +726,24 @@ func TestWorkflowAriaLabelsAndHTMLModules(t *testing.T) {
 	}
 }
 
-func TestWorkflowCombinedFoundPlanningPassAndEditRestartStop(t *testing.T) {
+func TestWorkflowFoundTriageTriagedPlanAndEditRestartStop(t *testing.T) {
 	t.Parallel()
-	// State == Found with LivePlan.Stage == "planning" highlights both Triage and Plan as active.
-	rec := record("KW-COMB", store.Found, "Combined pass", "found")
+	// State == Found highlights Triage as active and leaves Plan pending.
+	rec := record("KW-TRI", store.Found, "Triage pass", "found")
 	wf := BuildWorkflow(Row{
 		Record: rec,
 		LivePlan: &PlanProgress{
-			Stage:          "planning",
+			Stage:          "triaging",
 			StepIndex:      intPtr(3),
 			StepTool:       "read_file",
 			StepBreadcrumb: "step 3 · read_file",
 		},
 	}, nil)
 	if got := stageByID(t, wf, "triage"); got.State != StageActive || got.Caption != "step 3 · read_file" {
-		t.Errorf("combined found triage = %+v, want active", got)
+		t.Errorf("found triage = %+v, want active", got)
 	}
-	if got := stageByID(t, wf, "plan"); got.State != StageActive || got.Caption != "step 3 · read_file" {
-		t.Errorf("combined found plan = %+v, want active", got)
+	if got := stageByID(t, wf, "plan"); got.State != StageTodo || got.Caption != "pending" {
+		t.Errorf("found plan = %+v, want todo (pending)", got)
 	}
 	modActive := false
 	for _, m := range wf.Modules {
@@ -755,12 +755,31 @@ func TestWorkflowCombinedFoundPlanningPassAndEditRestartStop(t *testing.T) {
 		t.Errorf("planner module not active: %+v", wf.Modules)
 	}
 
+	// State == Triaged with LivePlan.Stage == "planning" marks Triage done and Plan active.
+	triaged := record("KW-PLN", store.Triaged, "Plan pass", "triage: workable")
+	wfPlan := BuildWorkflow(Row{
+		Record: triaged,
+		LivePlan: &PlanProgress{
+			Stage:          "planning",
+			StepIndex:      intPtr(4),
+			StepTool:       "read_file",
+			StepBreadcrumb: "step 4 · read_file",
+		},
+	}, nil)
+	if got := stageByID(t, wfPlan, "triage"); got.State != StageDone {
+		t.Errorf("triaged triage = %+v, want done", got)
+	}
+	if got := stageByID(t, wfPlan, "plan"); got.State != StageActive || got.Caption != "step 4 · read_file" {
+		t.Errorf("triaged plan = %+v, want active", got)
+	}
+
 	// Stopping in Found after Approval -> Found edit restart stops at triage even when an earlier plan run exists.
-	restarted := record("KW-COMB2", store.Waiting, "Cancelled after edit", "cancelled by the owner")
+	restarted := record("KW-RST", store.Waiting, "Cancelled after edit", "cancelled by the owner")
 	restarted.Runs = []store.Run{{Stage: "plan", Outcome: "planned"}}
 	restarted.History = []store.Event{
 		{To: store.Found, Why: "found"},
-		{From: store.Found, To: store.Planned, Why: "planned with 0 open questions"},
+		{From: store.Found, To: store.Triaged, Why: "triage: workable"},
+		{From: store.Triaged, To: store.Planned, Why: "planned with 0 open questions"},
 		{From: store.Planned, To: store.Approval, Why: "asked"},
 		{From: store.Approval, To: store.Found, Why: "the ticket changed while it waited for approval; triage and planning again"},
 		{From: store.Found, To: store.Waiting, Why: "cancelled by the owner"},

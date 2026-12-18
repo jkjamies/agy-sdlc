@@ -73,9 +73,8 @@ type HydrateScope string
 
 // Supported post-route hydration scopes.
 const (
-	HydrateScopeTriage     HydrateScope = "triage"
-	HydrateScopePlan       HydrateScope = "plan"
-	HydrateScopeTriagePlan HydrateScope = "triage_plan"
+	HydrateScopeTriage HydrateScope = "triage"
+	HydrateScopePlan   HydrateScope = "plan"
 )
 
 // Triage is the triage step's judgement.
@@ -90,17 +89,6 @@ type Triage struct {
 // plan and open questions with the inspected checkout commit, verified
 // symbol-anchored target hints, and optional upfront UI verification plan.
 type PlanResult struct {
-	Plan             string
-	Questions        []string
-	PlanBaseSHA      string
-	Targets          []task.PlanTarget
-	VerificationPlan *uiverify.Plan
-}
-
-// CombinedTriagePlan is the single-pass output of combined triage and planning
-// in one repository checkout.
-type CombinedTriagePlan struct {
-	Triage           Triage
 	Plan             string
 	Questions        []string
 	PlanBaseSHA      string
@@ -414,26 +402,6 @@ func parseGrillPlan(answer string) (string, []string, error) {
 func parsePlan(answer string) (string, error) {
 	plan, _, err := parseGrillPlan(answer)
 	return plan, err
-}
-
-func parseCombinedTriagePlanWithTargets(answer string) (CombinedTriagePlan, []rawPlanTarget, error) {
-	tr, err := parseTriage(answer)
-	if err != nil {
-		return CombinedTriagePlan{}, nil, err
-	}
-	if !tr.Workable {
-		return CombinedTriagePlan{Triage: tr}, nil, nil
-	}
-	plan, questions, targets, err := parseGrillPlanWithTargets(answer)
-	if err != nil {
-		return CombinedTriagePlan{}, nil, err
-	}
-	return CombinedTriagePlan{Triage: tr, Plan: plan, Questions: questions}, targets, nil
-}
-
-func parseCombinedTriagePlan(answer string) (CombinedTriagePlan, error) {
-	comb, _, err := parseCombinedTriagePlanWithTargets(answer)
-	return comb, err
 }
 
 // ask runs one agent once, in a session of its own, and returns its answer and telemetry.

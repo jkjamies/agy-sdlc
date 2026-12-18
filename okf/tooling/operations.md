@@ -373,8 +373,7 @@ or a task running when you pause finishes. To pause a single active record into
 - `agy-orchestrator list` prints active records by default (hiding `merged`,
   `closed`, and `declined` with an omitted-count footer; pass `--all` to show
   finished records too): each record's ID, live display state (`running`,
-  `fixing`, `triaging`, or `planning`—including `found` records running a
-  combined `planner.Agy` `planning` pass—falling back to the persisted state when
+  `fixing`, `triaging`, or `planning`, falling back to the persisted state when
   paused or idle), pull request,
   when it last changed, and its live round/phase/step/check/review/planning
   progress with elapsed and ceiling gauges while in flight (or why it is where

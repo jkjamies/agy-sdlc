@@ -99,7 +99,7 @@ stateDiagram-v2
     found --> queued: Scheduled prompt or no planner
     found --> waiting: Unrouted / ambiguous repo / infra error
 
-    triaged --> planned: Plan ready (or TriageAndPlan)
+    triaged --> planned: Plan ready
     triaged --> waiting: Plan failed / max replans
 
     planned --> approval: Needs owner approval (immediate ask)

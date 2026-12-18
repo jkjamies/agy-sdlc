@@ -57,9 +57,7 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   omits redundant muted `running` text on Work rows; `fixing` displays `fixing`;
   unpaused `found` and `triaged` while `(ModelActive || LiveActive) && Spinning
   && !ModelWaiting` (requiring `PlanProgress` or `ModelInFlight`) display
-  `triaging` and `planning` with class `running`—reporting `planning` on `found`
-  when `Row.LivePlan` is in `plan`/`planning` for a combined single-pass
-  `TriageAndPlan` turn; `planned`, `verified`,
+  `triaging` and `planning` with class `running`; `planned`, `verified`,
   free-capacity `found`/`triaged` handoffs without active model work, and
   paused or waiting rows display their underlying state with `in progress`,
   `waiting, N in line`, or `waiting for model`). Records waiting in automatic
@@ -86,7 +84,7 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   offer **Pause** and **Cancel**, `fixing` rows offer **Pause** and **Drop**,
   and `waiting`/`declined` pre-PR rows style **Start over** as a warning action
   beside red **Cancel** so no row shows adjacent destructive red buttons.
-- **Workflow diagram:** `/<key>/record/<id>/left` resets its current-attempt history and run slices across both owner `reset`/`retry` events and `closed -> found` re-pickup transitions (`isResetEvent`), highlights both `Triage` and `Plan` (and the `planner` module) as `active` when `row.State == store.Found` with live `LivePlan` in `plan`/`planning` during a combined pass, and detects `Approval -> Found` edit restarts in `stoppedAtPreStage` so stopping in `found` after an edit attributes the stop to `triage` rather than an earlier `plan` run.
+- **Workflow diagram:** `/<key>/record/<id>/left` resets its current-attempt history and run slices across both owner `reset`/`retry` events and `closed -> found` re-pickup transitions (`isResetEvent`), highlights `Triage` while `row.State == store.Found` and `Plan` while `row.State == store.Triaged` (both under the `planner` module), and detects `Approval -> Found` edit restarts in `stoppedAtPreStage` so stopping in `found` after an edit attributes the stop to `triage` rather than an earlier `plan` run.
 - **Adopt a pull request:** a form for handing an open pull request on
   GitHub to the orchestrator by its URL or `OWNER/REPO#N`, or reconnecting
   a dropped one.

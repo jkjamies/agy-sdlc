@@ -649,7 +649,7 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 		Ticket:     Ticket{RecordID: "KW-123", Source: "jira", Key: "KW-123", Repo: "svc", Title: "Unify hydrator"},
 		Jira:       js,
 		GitHubRefs: refs,
-		Scope:      MCPScopeTriagePlan,
+		Scope:      MCPScopeTriage,
 		Checkout:   t.TempDir(),
 		RepoFiles:  []string{"main.go"},
 		Discussion: []string{"Owner's reply:\nCheck " + ghRefURL},
@@ -670,7 +670,7 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 	if _, statErr := os.Stat(stagedDirs[0]); !os.IsNotExist(statErr) {
 		t.Fatalf("temp MCP ContextDir %q was not cleaned up after HydrateAll: %v", stagedDirs[0], statErr)
 	}
-	if stub.in[0].Scope != MCPScopeTriagePlan || stub.in[0].Checkout != allIn.Checkout || len(stub.in[0].RepoFiles) != 1 {
+	if stub.in[0].Scope != MCPScopeTriage || stub.in[0].Checkout != allIn.Checkout || len(stub.in[0].RepoFiles) != 1 {
 		t.Fatalf("MCPPassInput = %+v", stub.in[0])
 	}
 	if !b1.HasNonOverflowAttachments() || b1.MCPFingerprint == "" {

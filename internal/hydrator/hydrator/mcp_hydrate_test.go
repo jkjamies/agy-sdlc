@@ -803,7 +803,7 @@ func TestHydrateMCPTicketModeNativeContextReposCatalogAndRefPreservation(t *test
 	}
 
 	got, tel, err := h.HydrateMCPWithOptions(context.Background(), tk, seed, MCPHydrateOptions{
-		Scope:     MCPScopeTriagePlan,
+		Scope:     MCPScopeTriage,
 		RepoFiles: []string{"cmd/agy-orchestrator/main.go", "internal/hydrator/hydrator/mcp.go"},
 	})
 	if err != nil {

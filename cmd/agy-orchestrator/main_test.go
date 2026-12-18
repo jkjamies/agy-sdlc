@@ -1143,9 +1143,6 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(plansDir, "kw-triage.progress.json"), []byte(`{"record_id":"KW-TRIAGE","stage":"triaging"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(plansDir, "kw-combined.progress.json"), []byte(`{"record_id":"KW-COMBINED","stage":"planning"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(plansDir, "kw-plan.progress.json"), []byte(`{"record_id":"KW-PLAN","stage":"planning"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -1168,7 +1165,6 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		{ID: "KW-HYDRATE", State: store.Found, Updated: nowAt, Reason: "found"},
 		{ID: "KW-REHYDRATE", State: store.Triaged, Updated: nowAt, Reason: "triaged"},
 		{ID: "KW-TRIAGE", State: store.Found, Updated: nowAt, Reason: "found"},
-		{ID: "KW-COMBINED", State: store.Found, Updated: nowAt, Reason: "found"},
 		{ID: "KW-IDLE", State: store.Found, Updated: nowAt, Reason: "found"},
 		{ID: "KW-PLAN", State: store.Triaged, Updated: nowAt, Reason: "triaged"},
 	}
@@ -1197,7 +1193,6 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		"KW-HYDRATE":   "hydrating",
 		"KW-REHYDRATE": "hydrating",
 		"KW-TRIAGE":    "triaging",
-		"KW-COMBINED":  "planning",
 		"KW-IDLE":      "found",
 		"KW-PLAN":      "planning",
 	} {
@@ -1227,7 +1222,6 @@ func TestListUsesHonestLiveDisplayStates(t *testing.T) {
 		"KW-HYDRATE":   "found",
 		"KW-REHYDRATE": "triaged",
 		"KW-TRIAGE":    "found",
-		"KW-COMBINED":  "found",
 		"KW-PLAN":      "triaged",
 	} {
 		if got := pausedLines[id]; got != want {

@@ -14,58 +14,37 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-type nonComparableFake struct {
-	tags []string
+type stageModularBot struct {
+	mu         sync.Mutex
+	triageSeen []planner.Input
+	planSeen   []planner.Input
+	triageFn   func(in planner.Input) (Triage, *StageRun, error)
+	planFn     func(in planner.Input) (string, []string, *StageRun, error)
 }
 
-func (f nonComparableFake) Triage(context.Context, planner.Input) (Triage, error) {
-	return Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: strings.Join(f.tags, ",")}, nil
+func (b *stageModularBot) Triage(ctx context.Context, in planner.Input) (Triage, error) {
+	tr, _, err := b.TriageStage(ctx, in)
+	return tr, err
 }
 
-func (f nonComparableFake) Plan(context.Context, planner.Input) (string, error) {
-	return "1. Edit", nil
+func (b *stageModularBot) TriageStage(_ context.Context, in planner.Input) (Triage, *StageRun, error) {
+	b.mu.Lock()
+	b.triageSeen = append(b.triageSeen, in)
+	fn := b.triageFn
+	b.mu.Unlock()
+	if fn != nil {
+		return fn(in)
+	}
+	return Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "well scoped"},
+		&StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 100, Output: 20}, Why: "triage"}, nil
 }
 
-type plainCombinedBot struct {
-	tags []string
-	res  CombinedTriagePlan
-	err  error
+func (b *stageModularBot) Plan(ctx context.Context, in planner.Input) (string, error) {
+	p, _, _, err := b.GrillPlanStage(ctx, in)
+	return p, err
 }
 
-func (b plainCombinedBot) Triage(context.Context, planner.Input) (Triage, error) {
-	return Triage{}, errors.New("separate Triage should not be called")
-}
-
-func (b plainCombinedBot) Plan(context.Context, planner.Input) (string, error) {
-	return "", errors.New("separate Plan should not be called")
-}
-
-func (b plainCombinedBot) CanCombine(p any) bool {
-	_, ok := p.(plainCombinedBot)
-	return ok
-}
-
-func (b plainCombinedBot) TriageAndPlan(context.Context, planner.Input) (CombinedTriagePlan, error) {
-	return b.res, b.err
-}
-
-type stageCombinedBot struct {
-	mu       sync.Mutex
-	seen     []planner.Input
-	planSeen []planner.Input
-	combFn   func(in planner.Input) (CombinedTriagePlan, *StageRun, error)
-	planFn   func(in planner.Input) (string, []string, *StageRun, error)
-}
-
-func (b *stageCombinedBot) Triage(context.Context, planner.Input) (Triage, error) {
-	return Triage{}, errors.New("separate Triage should not be called")
-}
-
-func (b *stageCombinedBot) Plan(context.Context, planner.Input) (string, error) {
-	return "", errors.New("separate Plan should not be called")
-}
-
-func (b *stageCombinedBot) GrillPlanStage(_ context.Context, in planner.Input) (string, []string, *StageRun, error) {
+func (b *stageModularBot) GrillPlanStage(_ context.Context, in planner.Input) (string, []string, *StageRun, error) {
 	b.mu.Lock()
 	b.planSeen = append(b.planSeen, in)
 	fn := b.planFn
@@ -73,123 +52,112 @@ func (b *stageCombinedBot) GrillPlanStage(_ context.Context, in planner.Input) (
 	if fn != nil {
 		return fn(in)
 	}
-	return "1. Replanned", nil, &StageRun{Model: task.Model{ID: "m-plan"}, Rounds: 1, Usage: task.Usage{Input: 100, Output: 20}, Why: "plan"}, nil
+	return "1. Edit main.go", nil, &StageRun{Model: task.Model{ID: "m-plan"}, Rounds: 1, Usage: task.Usage{Input: 200, Output: 40}, Why: "plan"}, nil
 }
 
-func (b *stageCombinedBot) CanCombine(p any) bool {
-	other, ok := p.(*stageCombinedBot)
-	return ok && other == b
-}
-
-func (b *stageCombinedBot) TriageAndPlanStage(_ context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-	b.mu.Lock()
-	b.seen = append(b.seen, in)
-	fn := b.combFn
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(in)
-	}
-	return CombinedTriagePlan{
-		Triage: Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "well scoped"},
-		Plan:   "1. Edit main.go",
-	}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 300, Output: 50}, Why: "combined"}, nil
-}
-
-func TestCombinedTriagerSyncFlowAndNonComparableSafety(t *testing.T) {
+func TestModularTriageAndPlanSyncFlow(t *testing.T) {
 	t.Parallel()
-	// Non-comparable struct fakes never panic in canCombine and fall back cleanly.
-	nc := nonComparableFake{tags: []string{"ok"}}
-	if canCombine(nc, nc) {
-		t.Fatal("canCombine(nonComparableFake, nonComparableFake) = true, want false")
-	}
-	if canCombine(nil, nc) || canCombine(nc, nil) {
-		t.Fatal("canCombine with nil returned true")
-	}
-	if _, _, err := callCombinedTriagePlan(ctx, nc, store.Record{}); err == nil {
-		t.Fatal("callCombinedTriagePlan on unsupported Triager succeeded")
-	}
-
-	// Plain CombinedTriager (non-comparable struct) transitions Found -> Planned -> Queued, clearing PriorPlan on start.
-	ePlain := newEnv(t)
-	ePlain.o.NeedsApproval = nil
-	pb := plainCombinedBot{
-		tags: []string{"x"},
-		res: CombinedTriagePlan{
-			Triage: Triage{Workable: true, Kind: "docs", Risk: "low", Reason: "small docs"},
-			Plan:   "1. Update README.md",
+	// Workable ticket transitions Found -> Triaged -> Planned -> Queued, clearing PriorPlan on start.
+	e := newEnv(t)
+	e.o.NeedsApproval = nil
+	bot := &stageModularBot{
+		triageFn: func(planner.Input) (Triage, *StageRun, error) {
+			return Triage{Workable: true, Kind: "docs", Risk: "low", Reason: "small docs"},
+				&StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
+		},
+		planFn: func(planner.Input) (string, []string, *StageRun, error) {
+			return "1. Update README.md", nil,
+				&StageRun{Model: task.Model{ID: "m-plan"}, Rounds: 1, Usage: task.Usage{Input: 200}}, nil
 		},
 	}
-	ePlain.o.Triager, ePlain.o.Planner = pb, pb
-	ePlain.tick(t) // Found -> Planned (skipping Triaged)
-	rPlain := ePlain.want(t, store.Planned)
-	if rPlain.Kind != "docs" || rPlain.Risk != "low" || rPlain.Plan != "1. Update README.md" || rPlain.PriorPlan != "1. Update README.md" || rPlain.PriorTicket != store.TicketSnapshot(rPlain.Ticket) {
-		t.Fatalf("plain combined Planned = %+v", rPlain)
-	}
-	for _, ev := range rPlain.History {
-		if ev.To == store.Triaged {
-			t.Fatalf("combined pass visited Triaged: %+v", rPlain.History)
-		}
-	}
-	ePlain.tick(t) // Planned -> Queued
-	rPlainQ := ePlain.want(t, store.Queued)
-	if rPlainQ.PriorPlan != "" || rPlainQ.PriorTicket != "" || rPlainQ.Task.Plan != "1. Update README.md" {
-		t.Fatalf("after start() = %+v, want cleared PriorPlan/PriorTicket and task plan", rPlainQ)
-	}
-
-	// StageCombinedTriager: workable with plan records one "plan" run; unworkable records one "triage" run.
-	e := newEnv(t)
-	e.o.NeedsApproval = func(store.Record) bool { return true }
-	e.src.postedAt = e.o.Now()
-	bot := &stageCombinedBot{}
 	e.o.Triager, e.o.Planner = bot, bot
-	e.tick(t) // Found -> Planned
-	r := e.want(t, store.Planned)
-	if len(r.Runs) != 1 || r.Runs[0].Stage != "plan" || r.Runs[0].Outcome != "planned" || r.Runs[0].Usage.Input != 300 {
-		t.Fatalf("combined workable runs = %+v", r.Runs)
+	e.tick(t) // Found -> Triaged
+	rTri := e.want(t, store.Triaged)
+	if rTri.Kind != "docs" || rTri.Risk != "low" || len(rTri.Runs) != 1 || rTri.Runs[0].Stage != "triage" || rTri.Runs[0].Outcome != "workable" {
+		t.Fatalf("after triage = %+v", rTri)
+	}
+	e.tick(t) // Triaged -> Planned
+	rPlan := e.want(t, store.Planned)
+	if rPlan.Plan != "1. Update README.md" || rPlan.PriorPlan != "1. Update README.md" || rPlan.PriorTicket != store.TicketSnapshot(rPlan.Ticket) {
+		t.Fatalf("after plan = %+v", rPlan)
+	}
+	if len(rPlan.Runs) != 2 || rPlan.Runs[1].Stage != "plan" || rPlan.Runs[1].Outcome != "planned" {
+		t.Fatalf("plan runs = %+v", rPlan.Runs)
+	}
+	e.tick(t) // Planned -> Queued
+	rQ := e.want(t, store.Queued)
+	if rQ.PriorPlan != "" || rQ.PriorTicket != "" || rQ.Task.Plan != "1. Update README.md" {
+		t.Fatalf("after start() = %+v, want cleared PriorPlan/PriorTicket and task plan", rQ)
 	}
 
+	// Unworkable ticket stops at Declined without invoking planner.
 	eDec := newEnv(t)
-	decBot := &stageCombinedBot{
-		combFn: func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{
-				Triage: Triage{Workable: false, Kind: "other", Risk: "high", Reason: "ops work"},
-			}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 120, Output: 20}, Why: "combined"}, nil
+	decBot := &stageModularBot{
+		triageFn: func(planner.Input) (Triage, *StageRun, error) {
+			return Triage{Workable: false, Kind: "other", Risk: "high", Reason: "ops work"},
+				&StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 120, Output: 20}, Why: "triage"}, nil
 		},
 	}
 	eDec.o.Triager, eDec.o.Planner = decBot, decBot
 	eDec.tick(t)
 	rDec := eDec.want(t, store.Declined)
-	if len(rDec.Runs) != 1 || rDec.Runs[0].Stage != "triage" || rDec.Runs[0].Outcome != "declined" || len(eDec.src.comments) != 1 {
-		t.Fatalf("combined declined = runs:%+v comments:%v", rDec.Runs, eDec.src.comments)
+	if len(rDec.Runs) != 1 || rDec.Runs[0].Stage != "triage" || rDec.Runs[0].Outcome != "declined" || len(eDec.src.comments) != 1 || len(decBot.planSeen) != 0 {
+		t.Fatalf("declined = runs:%+v comments:%v planSeen:%d", rDec.Runs, eDec.src.comments, len(decBot.planSeen))
 	}
 
-	// Workable with empty plan records "triage" stage run; error records failed "triage" run and sets modelDown.
-	eEmpty := newEnv(t)
-	emptyBot := &stageCombinedBot{
-		combFn: func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{
-				Triage: Triage{Workable: true, Kind: "bugfix", Risk: "low", Reason: "ok"},
-			}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 80}}, nil
-		},
-	}
-	eEmpty.o.Triager, eEmpty.o.Planner = emptyBot, emptyBot
-	eEmpty.tick(t)
-	if rE := eEmpty.want(t, store.Planned); len(rE.Runs) != 1 || rE.Runs[0].Stage != "triage" || rE.Runs[0].Outcome != "workable" {
-		t.Fatalf("empty plan combined runs = %+v", rE.Runs)
-	}
-
+	// Triage error records failed "triage" run and sets modelDown.
 	eErr := newEnv(t)
-	errBot := &stageCombinedBot{
-		combFn: func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{}, &StageRun{Model: task.Model{ID: "m-comb"}, Rounds: 1, Usage: task.Usage{Input: 90}}, errors.New("combined boom")
+	errBot := &stageModularBot{
+		triageFn: func(planner.Input) (Triage, *StageRun, error) {
+			return Triage{}, &StageRun{Model: task.Model{ID: "m-triage"}, Rounds: 1, Usage: task.Usage{Input: 90}}, errors.New("triage boom")
 		},
 	}
 	eErr.o.Triager, eErr.o.Planner = errBot, errBot
 	if err := eErr.o.Tick(ctx); err == nil {
-		t.Fatal("expected combined error")
+		t.Fatal("expected triage error")
 	}
 	if rErr := eErr.want(t, store.Found); rErr.Failures != 1 || !eErr.o.modelDown || len(rErr.Runs) != 1 || rErr.Runs[0].Stage != "triage" || rErr.Runs[0].Outcome != "failed" {
-		t.Fatalf("combined error state = %+v modelDown=%v", rErr, eErr.o.modelDown)
+		t.Fatalf("triage error state = %+v modelDown=%v", rErr, eErr.o.modelDown)
+	}
+
+	// Plan error in Triaged records failed "plan" run, sets modelDown, and skips while modelDown.
+	ePlanErr := newEnv(t)
+	planErrBot := &stageModularBot{
+		planFn: func(planner.Input) (string, []string, *StageRun, error) {
+			return "", nil, &StageRun{Model: task.Model{ID: "m-plan"}, Rounds: 1, Usage: task.Usage{Input: 70}}, errors.New("plan boom")
+		},
+	}
+	ePlanErr.o.Triager, ePlanErr.o.Planner = planErrBot, planErrBot
+	ePlanErr.tick(t) // Found -> Triaged
+	if err := ePlanErr.o.Tick(ctx); err == nil {
+		t.Fatal("expected plan error")
+	}
+	if rPE := ePlanErr.want(t, store.Triaged); rPE.Failures != 1 || !ePlanErr.o.modelDown || len(rPE.Runs) != 2 || rPE.Runs[1].Stage != "plan" || rPE.Runs[1].Outcome != "failed" {
+		t.Fatalf("plan error state = %+v modelDown=%v", rPE, ePlanErr.o.modelDown)
+	}
+	recTri := ePlanErr.record(t)
+	if err := ePlanErr.o.stepTriagedSync(ctx, &recTri, nil, ePlanErr.o.Now()); err != nil || recTri.State != store.Triaged {
+		t.Fatalf("stepTriagedSync while modelDown = (%+v, %v)", recTri, err)
+	}
+
+	// ModelPool.canSubmit refuses in-flight, queued-result, and closed states.
+	p := NewModelPool(2)
+	p.inFlight["KW-BUSY"] = modelJob{gen: 1}
+	if p.canSubmit("KW-BUSY") {
+		t.Fatal("canSubmit(inFlight) = true, want false")
+	}
+	p.Close()
+	if p.canSubmit("KW-FREE") {
+		t.Fatal("canSubmit(closed) = true, want false")
+	}
+	if _, msg, _ := changesRequestedAlert(1); !strings.Contains(msg, "1 unbacked thread") {
+		t.Fatalf("changesRequestedAlert(1) = %q", msg)
+	}
+	if _, msg, _ := changesRequestedAlert(2); !strings.Contains(msg, "2 unbacked threads") {
+		t.Fatalf("changesRequestedAlert(2) = %q", msg)
+	}
+	if _, msg, _ := feedbackAlert(1); !strings.Contains(msg, "1 unbacked review thread") {
+		t.Fatalf("feedbackAlert(1) = %q", msg)
 	}
 }
 
@@ -200,22 +168,19 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 	e.src.postedAt = time.Date(2026, 10, 13, 18, 0, 0, 0, time.UTC)
 
 	v1Snap := store.TicketSnapshot(e.src.tickets["KW-12"])
-	bot := &stageCombinedBot{
-		combFn: func(in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{
-				Triage:    Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
-				Plan:      "Plan for " + in.Body,
-				Questions: []string{"Use JSON? (Recommended: yes)"},
-			}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 200}}, nil
-		},
+	bot := &stageModularBot{
 		planFn: func(in planner.Input) (string, []string, *StageRun, error) {
-			return "Updated plan after Q&A", nil, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 150}}, nil
+			if len(in.Discussion) > 0 {
+				return "Updated plan after Q&A", nil, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 150}}, nil
+			}
+			return "Plan for " + in.Body, []string{"Use JSON? (Recommended: yes)"}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 200}}, nil
 		},
 	}
 	e.o.Triager, e.o.Planner = bot, bot
 
-	// 1. Initial combined pass captures (PriorPlan, PriorTicket) at v1.
-	e.tick(t) // Found -> Planned
+	// 1. Initial modular pass captures (PriorPlan, PriorTicket) at v1.
+	e.tick(t) // Found -> Triaged
+	e.tick(t) // Triaged -> Planned
 	e.tick(t) // Planned -> Approval
 	r := e.want(t, store.Approval)
 	wantV1Plan := "Plan for " + e.src.tickets["KW-12"].Body
@@ -233,7 +198,7 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 	e.src.postedAt = e.src.postedAt.Add(5 * time.Minute)
 	e.tick(t) // Triaged -> Planned (GrillPlanStage)
 	r = e.want(t, store.Planned)
-	if len(bot.planSeen) != 1 || bot.planSeen[0].PriorPlan != wantV1Plan || bot.planSeen[0].PriorTicket != v1Snap {
+	if len(bot.planSeen) != 2 || bot.planSeen[1].PriorPlan != wantV1Plan || bot.planSeen[1].PriorTicket != v1Snap {
 		t.Fatalf("Q&A planner saw %+v", bot.planSeen)
 	}
 	if r.PriorPlan != "Updated plan after Q&A" || r.PriorTicket != v1Snap {
@@ -252,25 +217,27 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 	if r.Plan != "" || r.PriorPlan != "Updated plan after Q&A" || r.PriorTicket != v1Snap {
 		t.Fatalf("after v2 edit = %+v", r)
 	}
-	// Simulate v2 failing before plan finishes, then owner edits to v3.
-	bot.combFn = func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-		return CombinedTriagePlan{}, nil, errors.New("transient v2 failure")
+	// Simulate v2 failing before triage finishes, then owner edits to v3.
+	bot.triageFn = func(planner.Input) (Triage, *StageRun, error) {
+		return Triage{}, nil, errors.New("transient v2 failure")
 	}
 	_ = e.o.Tick(ctx) // v2 attempt fails
 	tk.Body = "v3 body"
 	e.src.tickets["KW-12"] = tk
-	bot.combFn = func(in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-		return CombinedTriagePlan{
-			Triage: Triage{Workable: true, Kind: "feature", Risk: "medium", Reason: "v3"},
-			Plan:   "Plan for v3",
-		}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 160}}, nil
+	bot.triageFn = func(planner.Input) (Triage, *StageRun, error) {
+		return Triage{Workable: true, Kind: "feature", Risk: "medium", Reason: "v3"},
+			&StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 80}}, nil
+	}
+	bot.planFn = func(planner.Input) (string, []string, *StageRun, error) {
+		return "Plan for v3", nil, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 160}}, nil
 	}
 	e.src.postedAt = e.src.postedAt.Add(5 * time.Minute)
-	e.tick(t) // v3 succeeds
+	e.tick(t) // v3 triage succeeds -> Triaged
+	e.tick(t) // v3 plan succeeds -> Planned
 	r = e.want(t, store.Planned)
-	lastComb := bot.seen[len(bot.seen)-1]
-	if lastComb.PriorPlan != "Updated plan after Q&A" || lastComb.PriorTicket != v1Snap || lastComb.Body != "v3 body" {
-		t.Fatalf("v3 combined saw PriorPlan=%q PriorTicket=%q Body=%q", lastComb.PriorPlan, lastComb.PriorTicket, lastComb.Body)
+	lastPlan := bot.planSeen[len(bot.planSeen)-1]
+	if lastPlan.PriorPlan != "Updated plan after Q&A" || lastPlan.PriorTicket != v1Snap || lastPlan.Body != "v3 body" {
+		t.Fatalf("v3 plan saw PriorPlan=%q PriorTicket=%q Body=%q", lastPlan.PriorPlan, lastPlan.PriorTicket, lastPlan.Body)
 	}
 	if r.PriorPlan != "Plan for v3" || r.PriorTicket != store.TicketSnapshot(tk) {
 		t.Fatalf("after v3 completion = PriorPlan:%q PriorTicket:%q", r.PriorPlan, r.PriorTicket)
@@ -287,7 +254,7 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 		t.Fatalf("repo change in Approval kept prior fields: %+v", r)
 	}
 
-	// 5. Repo change in Found and Reset() and Drop() clear PriorPlan and PriorTicket.
+	// 5. Repo change in Found and Reset() and Cancel() clear PriorPlan and PriorTicket.
 	r.Ticket.Repo = "kodalitywasm"
 	r.Ticket.Repos = []string{"kodalitywasm"}
 	r.PriorPlan = "stale plan"
@@ -295,7 +262,6 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 	if err := e.table.Put(r); err != nil {
 		t.Fatal(err)
 	}
-	// Reset from Waiting clears PriorPlan and PriorTicket.
 	r.Move(store.Waiting, "paused", e.o.Now())
 	if err := e.table.Put(r); err != nil {
 		t.Fatal(err)
@@ -307,7 +273,6 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 		t.Fatalf("Reset() kept prior fields: %+v", r)
 	}
 
-	// Cancel clears PriorPlan and PriorTicket via closePrePRCancel.
 	r.PriorPlan = "drop plan"
 	r.PriorTicket = "drop ticket"
 	if err := e.table.Put(r); err != nil {
@@ -369,28 +334,29 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 
 type targetPlanBot struct {
 	mu       sync.Mutex
-	combFn   func(in planner.Input) (CombinedTriagePlan, *StageRun, error)
+	triageFn func(in planner.Input) (Triage, *StageRun, error)
 	targetFn func(in planner.Input) (PlanResult, *StageRun, error)
 }
 
-func (b *targetPlanBot) Triage(context.Context, planner.Input) (Triage, error) {
-	return Triage{}, errors.New("separate Triage not expected")
+func (b *targetPlanBot) Triage(ctx context.Context, in planner.Input) (Triage, error) {
+	tr, _, err := b.TriageStage(ctx, in)
+	return tr, err
 }
 
-func (b *targetPlanBot) Plan(context.Context, planner.Input) (string, error) {
-	return "", errors.New("separate Plan not expected")
-}
-
-func (b *targetPlanBot) CanCombine(other any) bool {
-	p, ok := other.(*targetPlanBot)
-	return ok && p == b
-}
-
-func (b *targetPlanBot) TriageAndPlanStage(_ context.Context, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
+func (b *targetPlanBot) TriageStage(_ context.Context, in planner.Input) (Triage, *StageRun, error) {
 	b.mu.Lock()
-	fn := b.combFn
+	fn := b.triageFn
 	b.mu.Unlock()
-	return fn(in)
+	if fn != nil {
+		return fn(in)
+	}
+	return Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
+		&StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 50}}, nil
+}
+
+func (b *targetPlanBot) Plan(ctx context.Context, in planner.Input) (string, error) {
+	pr, _, err := b.TargetPlanStage(ctx, in)
+	return pr.Plan, err
 }
 
 func (b *targetPlanBot) TargetPlanStage(_ context.Context, in planner.Input) (PlanResult, *StageRun, error) {
@@ -421,22 +387,23 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 		t.Fatal("changed() did not track PlanBaseSHA / PlanTargets / PriorTargets accurately")
 	}
 
-	// 1. Combined pass -> Approval -> Q&A clears active targets while keeping PriorTargets -> TargetPlanStage replan replaces -> /approve copies into Task.
+	// 1. Modular triage -> TargetPlanStage -> Approval -> Q&A clears active targets while keeping PriorTargets -> TargetPlanStage replan replaces -> /approve copies into Task.
 	e := newEnv(t)
 	e.o.NeedsApproval = func(store.Record) bool { return true }
 	e.src.postedAt = time.Date(2026, 10, 13, 18, 0, 0, 0, time.UTC)
 	var seenReplanPriorTargets []task.PlanTarget
+	planCalls := 0
 	bot := &targetPlanBot{
-		combFn: func(planner.Input) (CombinedTriagePlan, *StageRun, error) {
-			return CombinedTriagePlan{
-				Triage:      Triage{Workable: true, Kind: "feature", Risk: "low", Reason: "ok"},
-				Plan:        "1. Edit a.go",
-				Questions:   []string{"Use v2? (Recommended: yes)"},
-				PlanBaseSHA: sha1,
-				Targets:     task.ClonePlanTargets(targets1),
-			}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
-		},
 		targetFn: func(in planner.Input) (PlanResult, *StageRun, error) {
+			planCalls++
+			if planCalls == 1 {
+				return PlanResult{
+					Plan:        "1. Edit a.go",
+					Questions:   []string{"Use v2? (Recommended: yes)"},
+					PlanBaseSHA: sha1,
+					Targets:     task.ClonePlanTargets(targets1),
+				}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
+			}
 			seenReplanPriorTargets = task.ClonePlanTargets(in.PriorTargets)
 			return PlanResult{
 				Plan:        "1. Edit b.go",
@@ -447,11 +414,12 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 	}
 	e.o.Triager, e.o.Planner = bot, bot
 
-	e.tick(t) // Found -> Planned
+	e.tick(t) // Found -> Triaged
+	e.tick(t) // Triaged -> Planned
 	e.tick(t) // Planned -> Approval
 	r := e.want(t, store.Approval)
 	if r.PlanBaseSHA != sha1 || !task.EqualPlanTargets(r.PlanTargets, targets1) || !task.EqualPlanTargets(r.PriorTargets, targets1) {
-		t.Fatalf("after combined approval = sha:%q targets:%+v prior:%+v", r.PlanBaseSHA, r.PlanTargets, r.PriorTargets)
+		t.Fatalf("after initial approval = sha:%q targets:%+v prior:%+v", r.PlanBaseSHA, r.PlanTargets, r.PriorTargets)
 	}
 
 	// Q&A reply clears PlanBaseSHA and PlanTargets while keeping PriorTargets for replanning.
@@ -517,7 +485,6 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 	if rKeep := e.want(t, store.Planned); !rKeep.KeepPlan || rKeep.PlanBaseSHA != sha2 || !task.EqualPlanTargets(rKeep.PlanTargets, targets2) {
 		t.Fatalf("KeepPlan Retry lost PlanBaseSHA/PlanTargets: %+v", rKeep)
 	}
-	// Non-KeepPlan Retry (e.g., from Waiting with no Task) clears PlanBaseSHA/PlanTargets.
 	rNoTask := e.record(t)
 	rNoTask.Task = task.Task{}
 	rNoTask.Move(store.Waiting, "pre-run pause", e.o.Now())
@@ -531,7 +498,7 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 		t.Fatalf("non-KeepPlan Retry kept PlanBaseSHA/PlanTargets: %+v", rFresh)
 	}
 
-	// 3. Reset() and Drop() (closePrePRDrop) clear PlanBaseSHA/PlanTargets/PriorTargets.
+	// 3. Reset() and Cancel() (closePrePRCancel) clear PlanBaseSHA/PlanTargets/PriorTargets.
 	rReset := e.record(t)
 	rReset.PlanBaseSHA, rReset.PlanTargets, rReset.PriorTargets = sha1, task.ClonePlanTargets(targets1), task.ClonePlanTargets(targets1)
 	rReset.Move(store.Waiting, "paused", e.o.Now())
@@ -575,8 +542,18 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 	// 5. Same-repo edit in Approval clears active PlanBaseSHA/PlanTargets while preserving PriorTargets.
 	eEdit := newEnv(t)
 	eEdit.o.NeedsApproval = func(store.Record) bool { return true }
-	eEdit.o.Triager, eEdit.o.Planner = bot, bot
-	eEdit.tick(t) // Found -> Planned
+	eEdit.o.Triager = bot
+	eEdit.o.Planner = &targetPlanBot{
+		targetFn: func(planner.Input) (PlanResult, *StageRun, error) {
+			return PlanResult{
+				Plan:        "1. Edit a.go",
+				PlanBaseSHA: sha1,
+				Targets:     task.ClonePlanTargets(targets1),
+			}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 100}}, nil
+		},
+	}
+	eEdit.tick(t) // Found -> Triaged
+	eEdit.tick(t) // Triaged -> Planned
 	eEdit.tick(t) // Planned -> Approval
 	tkEdit := eEdit.src.tickets["KW-12"]
 	tkEdit.Body = "edited body"
@@ -625,10 +602,10 @@ func TestPlanTargetsLifecyclePropagationReplacementAndClearing(t *testing.T) {
 		t.Fatalf("requeueEditedTriaged kept PlanBaseSHA/PlanTargets: %+v", rTri)
 	}
 
-	// 7. Unworkable triage / combined clears PlanBaseSHA/PlanTargets.
+	// 7. Unworkable triage clears PlanBaseSHA/PlanTargets.
 	rDecl := store.Record{ID: "KW-12", State: store.Found, PlanBaseSHA: sha1, PlanTargets: task.ClonePlanTargets(targets1)}
-	eSync.o.applyCombinedOutcome(&rDecl, CombinedTriagePlan{Triage: Triage{Workable: false, Kind: "other", Risk: "high", Reason: "nope"}}, nil, eSync.o.Now())
+	eSync.o.applyTriageOutcome(&rDecl, Triage{Workable: false, Kind: "other", Risk: "high", Reason: "nope"}, eSync.o.Now())
 	if rDecl.State != store.Declined || rDecl.PlanBaseSHA != "" || len(rDecl.PlanTargets) != 0 {
-		t.Fatalf("unworkable applyCombinedOutcome kept PlanBaseSHA/PlanTargets: %+v", rDecl)
+		t.Fatalf("unworkable applyTriageOutcome kept PlanBaseSHA/PlanTargets: %+v", rDecl)
 	}
 }

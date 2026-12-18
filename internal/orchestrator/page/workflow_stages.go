@@ -228,10 +228,6 @@ func fillTriageStage(st *WorkflowStage, ctx workflowCtx) {
 				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "triaging")
 				return
 			}
-			if isLiveStage(row.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
-				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
-				return
-			}
 			st.State, st.Caption = StageTodo, "pending"
 			return
 		}
@@ -265,15 +261,9 @@ func fillPlanStage(st *WorkflowStage, ctx workflowCtx) {
 	case ctx.isAdoptedPR:
 		st.State, st.Caption = StageSkipped, "adopted PR"
 	case row.State == store.Found:
-		if row.LivePlan != nil {
-			if isLiveStage(row.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
-				st.State, st.Caption = StageTodo, "waiting hydrate"
-				return
-			}
-			if isLiveStage(row.LivePlan.Stage, store.StagePlan, task.StagePlanning) {
-				st.State, st.Caption = StageActive, livePlanCaption(row.LivePlan, "planning")
-				return
-			}
+		if row.LivePlan != nil && isLiveStage(row.LivePlan.Stage, store.StageHydrate, task.StageHydrating) {
+			st.State, st.Caption = StageTodo, "waiting hydrate"
+			return
 		}
 		st.State, st.Caption = StageTodo, "pending"
 	case row.State == store.Declined:

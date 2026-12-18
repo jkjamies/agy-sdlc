@@ -101,8 +101,6 @@ func planDisplayStage(state store.State, stage string) string {
 	switch strings.ToLower(strings.TrimSpace(stage)) {
 	case store.StageHydrate, task.StageHydrating:
 		return task.StageHydrating
-	case store.StagePlan, task.StagePlanning:
-		return task.StagePlanning
 	}
 	if state == store.Triaged {
 		return task.StagePlanning

@@ -315,34 +315,6 @@ func callTriageInput(ctx context.Context, t Triager, in planner.Input) (Triage, 
 	return tr, nil, err
 }
 
-func canCombine(t Triager, p Planner) bool {
-	if t == nil || p == nil {
-		return false
-	}
-	if sc, ok := t.(StageCombinedTriager); ok {
-		return sc.CanCombine(p)
-	}
-	if c, ok := t.(CombinedTriager); ok {
-		return c.CanCombine(p)
-	}
-	return false
-}
-
-func callCombinedTriagePlan(ctx context.Context, t Triager, rec store.Record) (CombinedTriagePlan, *StageRun, error) {
-	return callCombinedInput(ctx, t, plannerInput(rec))
-}
-
-func callCombinedInput(ctx context.Context, t Triager, in planner.Input) (CombinedTriagePlan, *StageRun, error) {
-	if sc, ok := t.(StageCombinedTriager); ok {
-		return sc.TriageAndPlanStage(ctx, in)
-	}
-	if c, ok := t.(CombinedTriager); ok {
-		comb, err := c.TriageAndPlan(ctx, in)
-		return comb, nil, err
-	}
-	return CombinedTriagePlan{}, nil, errors.New("triager does not support combined triage and planning")
-}
-
 func callPlanInput(ctx context.Context, p Planner, in planner.Input) (PlanResult, *StageRun, error) {
 	if stg, ok := p.(StageTargetGriller); ok {
 		return stg.TargetPlanStage(ctx, in)
@@ -429,9 +401,7 @@ func (o *Orchestrator) applyFoundResult(rec *store.Record, res modelResult, now 
 		return o.stepFailed(rec, "triage", stepFailures, res.err)
 	}
 	recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, now)
-	if !res.combined {
-		recordStageRun(rec, store.StageTriage, triageOutcome(res.triage), res.triageRun, now)
-	}
+	recordStageRun(rec, store.StageTriage, triageOutcome(res.triage), res.triageRun, now)
 	if len(res.routed) > 0 {
 		tk := rec.Ticket
 		tk.Repo = res.routed[0]
@@ -441,26 +411,9 @@ func (o *Orchestrator) applyFoundResult(rec *store.Record, res modelResult, now 
 	}
 	done, err := o.applyMultiRepo(rec, rec.Ticket, now)
 	if err != nil || done {
-		if res.combined && res.triagedRepo != "" {
-			o.recordCombinedRun(rec, CombinedTriagePlan{Triage: res.triage, Plan: res.plan, Questions: res.quest}, res.triageRun, now)
-		}
 		return err
 	}
 	if res.triagedRepo == "" || !strings.EqualFold(res.triagedRepo, rec.Ticket.Repo) {
-		if res.combined && res.triagedRepo != "" {
-			o.recordCombinedRun(rec, CombinedTriagePlan{Triage: res.triage, Plan: res.plan, Questions: res.quest}, res.triageRun, now)
-		}
-		return nil
-	}
-	if res.combined {
-		o.applyCombinedOutcome(rec, CombinedTriagePlan{
-			Triage:           res.triage,
-			Plan:             res.plan,
-			Questions:        res.quest,
-			PlanBaseSHA:      res.planBaseSHA,
-			Targets:          res.planTargets,
-			VerificationPlan: res.verificationPlan,
-		}, res.triageRun, now)
 		return nil
 	}
 	o.applyTriageOutcome(rec, res.triage, now)
@@ -562,24 +515,7 @@ func (o *Orchestrator) triageFoundSync(ctx context.Context, rec *store.Record, n
 		o.applyTriageOutcome(rec, Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}, now)
 		return nil
 	}
-	combined := canCombine(o.Triager, o.Planner)
-	scope := planner.HydrateScopeTriage
-	if combined {
-		scope = planner.HydrateScopeTriagePlan
-	}
-	in := o.buildSyncStageInput(ctx, rec, o.Triager, scope, now)
-	if combined {
-		comb, rawRun, err := callCombinedInput(ctx, o.Triager, in)
-		combRun, hRun, hOut := extractHydrateRun(rawRun)
-		if hRun != nil {
-			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(hOut, err), hRun, now)
-		}
-		if err != nil {
-			return o.handleSyncModelErr(rec, store.StageTriage, "triage", combRun, err, now)
-		}
-		o.applyCombinedOutcome(rec, comb, combRun, now)
-		return nil
-	}
+	in := o.buildSyncStageInput(ctx, rec, o.Triager, planner.HydrateScopeTriage, now)
 	tr, rawRun, err := callTriageInput(ctx, o.Triager, in)
 	triageRun, hRun, hOut := extractHydrateRun(rawRun)
 	if hRun != nil {
@@ -669,7 +605,6 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 		candidates: candidates,
 		claimed:    o.claimedRepos(rec.Ticket, candidates),
 		triager:    o.Triager,
-		combined:   canCombine(o.Triager, o.Planner),
 		hydrate:    o.Hydrate,
 		loadCtx:    o.LoadContext,
 	})
@@ -759,31 +694,6 @@ func (o *Orchestrator) applyMultiRepo(rec *store.Record, tk tickets.Ticket, now 
 	}
 	o.pinAccount(rec)
 	return false, nil
-}
-
-func (o *Orchestrator) recordCombinedRun(rec *store.Record, comb CombinedTriagePlan, sr *StageRun, now time.Time) {
-	if comb.Triage.Workable && strings.TrimSpace(comb.Plan) != "" {
-		recordStageRun(rec, store.StagePlan, planOutcome(comb.Questions), sr, now)
-		return
-	}
-	recordStageRun(rec, store.StageTriage, triageOutcome(comb.Triage), sr, now)
-}
-
-func (o *Orchestrator) applyCombinedOutcome(rec *store.Record, comb CombinedTriagePlan, sr *StageRun, now time.Time) {
-	o.recordCombinedRun(rec, comb, sr, now)
-	if !comb.Triage.Workable {
-		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
-		o.applyTriageOutcome(rec, comb.Triage, now)
-		return
-	}
-	rec.Kind, rec.Risk = comb.Triage.Kind, comb.Triage.Risk
-	applyPlanOutcome(rec, PlanResult{
-		Plan:             comb.Plan,
-		Questions:        comb.Questions,
-		PlanBaseSHA:      comb.PlanBaseSHA,
-		Targets:          comb.Targets,
-		VerificationPlan: comb.VerificationPlan,
-	}, now)
 }
 
 func (o *Orchestrator) applyTriageOutcome(rec *store.Record, tr Triage, now time.Time) {

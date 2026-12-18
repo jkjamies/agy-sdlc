@@ -26,16 +26,10 @@ var (
 	agyTriageTemplate string
 	//go:embed prompts/agy_plan.md
 	agyPlanTemplate string
-	//go:embed prompts/agy_triage_plan.md
-	agyTriagePlanTemplate string
 	//go:embed prompts/agy_plan_inspect.md
 	agyPlanInspect string
 	//go:embed prompts/agy_plan_inspect_instructions.md
 	agyPlanInspectInstructionsTemplate string
-	//go:embed prompts/agy_triage_plan_inspect.md
-	agyTriagePlanInspect string
-	//go:embed prompts/agy_triage_plan_inspect_instructions.md
-	agyTriagePlanInspectInstructionsTemplate string
 	//go:embed prompts/agy_prior_inspect.md
 	agyPriorInspect string
 	//go:embed prompts/agy_prior_inspect_instructions.md
@@ -64,41 +58,6 @@ const planJSONSchema = `{
   "type": "object",
   "required": ["plan", "questions"],
   "properties": {
-    "plan": { "type": "string" },
-    "questions": {
-      "type": "array",
-      "items": { "type": "string" }
-    },
-    "targets": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["path"],
-        "properties": {
-          "path": { "type": "string" },
-          "symbols": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
-          "why": { "type": "string" },
-          "new_file": { "type": "boolean" }
-        }
-      }
-    }
-  }
-}
-`
-
-// triagePlanJSONSchema is passed to agy --json-schema for combined triage and
-// grill-me planning turns.
-const triagePlanJSONSchema = `{
-  "type": "object",
-  "required": ["workable", "kind", "risk", "reason", "plan", "questions"],
-  "properties": {
-    "workable": { "type": "boolean" },
-    "kind": { "type": "string", "enum": ["bugfix", "feature", "docs", "test", "deps", "refactor", "other"] },
-    "risk": { "type": "string", "enum": ["low", "medium", "high"] },
-    "reason": { "type": "string" },
     "plan": { "type": "string" },
     "questions": {
       "type": "array",
@@ -317,52 +276,6 @@ func (a *Agy) TriageStage(ctx context.Context, in Input) (Triage, *StageRun, err
 		return Triage{}, sr, err
 	}
 	return tr, sr, nil
-}
-
-// CanCombine reports whether a and other are the same headless Agy instance.
-func (a *Agy) CanCombine(other any) bool {
-	if a == nil {
-		return false
-	}
-	b, ok := other.(*Agy)
-	return ok && b == a
-}
-
-// TriageAndPlan inspects the checked-out target repo and the ticket in a single
-// headless agy turn, evaluating workability and—when workable—producing open
-// questions, a concrete implementation plan, and verified target hints.
-func (a *Agy) TriageAndPlan(ctx context.Context, in Input) (CombinedTriagePlan, error) {
-	res, _, err := a.TriageAndPlanStage(ctx, in)
-	return res, err
-}
-
-// TriageAndPlanStage runs TriageAndPlan and returns stage telemetry for the turn.
-func (a *Agy) TriageAndPlanStage(ctx context.Context, in Input) (CombinedTriagePlan, *StageRun, error) {
-	var comb CombinedTriagePlan
-	_, sr, err := a.exec(ctx, in, "plan", triagePlanSchemaForConfig, agyTriagePlanPrompt, func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo, baseSHA, raw string) error {
-		parsed, rawTargets, perr := parseCombinedTriagePlanWithTargets(raw)
-		if perr != nil {
-			return perr
-		}
-		if !parsed.Triage.Workable {
-			comb = parsed
-			return nil
-		}
-		vp, verr := parseVerificationPlan(raw, cfg.UIVerify.Enabled())
-		if verr != nil {
-			return verr
-		}
-		targets := resolvePlanTargets(ctx, repo, baseSHA, rawTargets)
-		parsed.PlanBaseSHA = baseSHA
-		parsed.Targets = targets
-		parsed.VerificationPlan = vp
-		comb = parsed
-		return nil
-	})
-	if err != nil {
-		return CombinedTriagePlan{}, sr, err
-	}
-	return comb, sr, nil
 }
 
 // GrillPlan inspects the checked-out target repo and the ticket with headless
@@ -784,13 +697,4 @@ func agyPlanPrompt(in Input, cfg repoconfig.Config, instructions []string) (stri
 	}
 	inspect := formatInspectPrompt(strings.TrimSpace(in.PriorPlan) != "", instructions, agyPlanInspect, agyPlanInspectInstructionsTemplate)
 	return fmt.Sprintf(strings.TrimSpace(agyPlanTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, instruction, strings.TrimSpace(fencedMessage(in, "plan", ""))), nil
-}
-
-func agyTriagePlanPrompt(in Input, cfg repoconfig.Config, instructions []string) (string, error) {
-	inspect := formatInspectPrompt(strings.TrimSpace(in.PriorPlan) != "", instructions, agyTriagePlanInspect, agyTriagePlanInspectInstructionsTemplate)
-	msg := strings.TrimSpace(fencedMessage(in, "triage and plan", ""))
-	if sec := verificationInstructionSection(cfg); sec != "" {
-		msg = sec + "\n\n" + msg
-	}
-	return fmt.Sprintf(strings.TrimSpace(agyTriagePlanTemplate)+"\n", cfg.Name, cfg.BaseBranch, inspect, cfg.Name, strings.Join(Kinds, ", "), msg), nil
 }

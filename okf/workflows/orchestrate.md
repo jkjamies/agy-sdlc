@@ -104,15 +104,15 @@ others:
    and `Discussion` changed in flight, or whose record has a newer call in
    flight (`found` and `triaged` results, including failures, are checked
    against a fresh reread of the ticket—closing an ineligible ticket directly
-   and discarding results whose ticket changed—and a triage or combined outcome is applied
+   and discarding results whose ticket changed—and a triage outcome is applied
    only when its triaged repository matches the assigned primary repository), and
    applies its outcome (`spawnRepoRecord` multi-repo fan-out, `Declined`,
    `Triaged`, `Planned`, `stepFailed`) so a record whose triage just finished
-   dispatches planning and one whose plan or combined triage+plan just finished advances to `approval`
+   dispatches planning and one whose plan just finished advances to `approval`
    or `queued` in the same pass.
 3. **Steps.** Every record that isn't finished takes at most one step.
    - In standalone `tick` (`Pool == nil`), steps that call a model (`found`
-     `Route`+`Triage` or single-pass `TriageAndPlan` when `CanCombine(o.Planner)` holds, `triaged` `GrillPlan`/`Plan`) run synchronously and go
+     `Route`+`Triage`, `triaged` `GrillPlan`/`Plan`) run synchronously and go
      last, so a slow or hung model holds nothing else up; once one model
      call fails, remaining model-bound records wait for the next pass, and
      `lock.ErrBusy` leaves a record in place for the next pass without counting
@@ -149,7 +149,7 @@ tools and the bundle's SHA-256 `MCPFingerprint` is missing or changed: when the
 active triager or planner implements `CheckoutHydrator` (`HandlesHydration() ==
 true`, such as `planner.Agy` with `Agy.Hydrate` wired in `serve --shared-user`),
 hydration runs once inside the single read-only planning checkout via
-`HydrateScope` (`triage_plan`, `triage`, or `plan` on `Triaged` / Q&A /
+`HydrateScope` (`triage` on `Found`, or `plan` on `Triaged` / Q&A /
 `/replan`) without invoking `o.Hydrate` separately and returns its `HydrateRun`
 telemetry alongside `StageRun`; otherwise (non-checkout planners such as ADK
 `planner.Agents`, or `Triager == nil`), `ModelPool` (`runFound` and `runPlan`,
@@ -364,7 +364,7 @@ are none.
 
 | State | What happens next |
 |---|---|
-| `found` | The ticket is read again, and must still qualify (clearing `Discussion`, `PriorPlan`, `PriorTicket`, `PriorTargets`, `PlanBaseSHA`, and `PlanTargets` if its repository changed), then triaged—or, when `Triager` implements `CombinedTriager`/`StageCombinedTriager` and `CanCombine(o.Planner)` holds (such as headless `planner.Agy`), triaged and planned in a single repository pass (`serve` runs `RouteStage`+`TriageStage`/`TriageAndPlanStage` asynchronously via `ModelPool`; `tick` runs them synchronously), recording bounded `store.Run` entries (`"route"` whenever `RouteStage` runs across configured candidates, `"hydrate"` when unified post-route hydration runs Layer 2 MCP, `"plan"` for a workable combined pass with a plan, or `"triage"` for a standalone triage, declined/empty-plan combined pass, or failure) into `rec.Runs` and `rec.Total` without incrementing worker `Attempts` or active worker spend. A workable combined pass skips `triaged` and transitions directly to `planned` (capturing `PlanBaseSHA`, `PlanTargets`, `PriorPlan`, `PriorTicket`, and `PriorTargets` atomically via `applyPlanOutcome`); triage can decline the ticket with a note on the ticket (`declined`, clearing `PlanBaseSHA` and `PlanTargets`). When a Jira ticket names no repository explicitly (`Repo` is empty) and carries no invalid `repo:` label, a configured `Router` ([planner](/modules/planner.md)) infers the target repository or repositories across `RouteRepos` (active, starred, configured or scheduled repositories in `token` mode, where `tickets.Jira.Repos` is narrowed to the same active set so unstarred shells are neither matched by generic Jira component names nor listed in unrouted ticket comments while `KnownRepos` still resolves explicit `repo:<name>` labels across every configured repository, or `RepoList` in `app` mode; an unreadable or malformed `github-app.json` fails `RouteRepos` closed rather than falling back to `app` mode), spawning `<key>-<repo>` records when several apply; if none can be inferred, it goes to `waiting` with a note saying how to name one ([tickets](/modules/tickets.md)) |
+| `found` | The ticket is read again, and must still qualify (clearing `Discussion`, `PriorPlan`, `PriorTicket`, `PriorTargets`, `PlanBaseSHA`, and `PlanTargets` if its repository changed), then triaged (`serve` runs `RouteStage`+`TriageStage` asynchronously via `ModelPool`; `tick` runs them synchronously), recording bounded `store.Run` entries (`"route"` whenever `RouteStage` runs across configured candidates, `"hydrate"` when unified post-route hydration runs Layer 2 MCP, and `"triage"` for triage workability/decline/failure) into `rec.Runs` and `rec.Total` without incrementing worker `Attempts` or active worker spend. Workable tickets move to `triaged` so optional pre-plan stages and `Plan` run modularly; triage can decline the ticket with a note on the ticket (`declined`, clearing `PlanBaseSHA` and `PlanTargets`). When a Jira ticket names no repository explicitly (`Repo` is empty) and carries no invalid `repo:` label, a configured `Router` ([planner](/modules/planner.md)) infers the target repository or repositories across `RouteRepos` (active, starred, configured or scheduled repositories in `token` mode, where `tickets.Jira.Repos` is narrowed to the same active set so unstarred shells are neither matched by generic Jira component names nor listed in unrouted ticket comments while `KnownRepos` still resolves explicit `repo:<name>` labels across every configured repository, or `RepoList` in `app` mode; an unreadable or malformed `github-app.json` fails `RouteRepos` closed rather than falling back to `app` mode), spawning `<key>-<repo>` records when several apply; if none can be inferred, it goes to `waiting` with a note saying how to name one ([tickets](/modules/tickets.md)) |
 | `triaged` | A plan is written (and, when the planner implements `StageTargetGriller` or `Griller`, open questions with recommended defaults—and for `StageTargetGriller`, inspected `PlanBaseSHA` and verified `PlanTargets`—are surfaced against the codebase, seeded with any preserved `PriorPlan`, `PriorTargets`, and `Discussion` on Q&A/`/replan` rounds without duplicating unchanged ticket text); `serve` runs `TargetPlanStage`/`GrillPlanStage`/`PlanStage` asynchronously via `ModelPool` (`tick` runs it synchronously) and records its bounded `"plan"` `store.Run` entry (including `/replan` turns) into `rec.Runs` and `rec.Total`, persisted whenever `Runs` or `Total` changes (`changed`). `applyPlanOutcome` atomically records `PlanBaseSHA`, `PlanTargets`, bounded `PriorPlan`, `PriorTicket` (`store.TicketSnapshot(rec.Ticket)`), and `PriorTargets` whenever a non-empty plan succeeds (replacing prior target hints on every replan); in async `stepTriagedAsync`, label-only or component-only ticket edits cancel any in-flight plan call and update `rec.Ticket` without moving back to `found` or incrementing `Replans`, whereas title, body, or repo edits (`requeueEditedTriaged`) clear `Kind`, `Risk`, `Plan`, `PlanBaseSHA`, `PlanTargets`, and `Questions` while keeping `(PriorPlan, PriorTicket, PriorTargets)` on same-repo edits, incrementing `Replans` (capped at `5`), and moving to `found` (clearing `PriorPlan`, `PriorTicket`, `PriorTargets`, and `Discussion` if the repository changed) |
 | `planned` | A checkpoint continuation (`rec.Resume`, moved to `planned` with `"continued by the owner"`) or plan-preserving clean retry (`rec.KeepPlan`, moved to `planned` by `Retry`) first rereads its ticket when it has one—closing the record if it no longer qualifies, or clearing `Resume`, `KeepPlan`, `UnverifiedCheckpoint`, `Task`, `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `AskedAt`, and `AskedLocalAt` (and clearing `Discussion`, `PriorPlan`, `PriorTicket`, and `PriorTargets` if the repository changed) and sending it back to `found` (up to `maxReplans`, 5) if the ticket's title, body or normalized repository set (`Repo` and unspawned `Repos`) changed. For `rec.Resume`, `resumePlanned` re-verifies that the saved checkpoint still matches the record's current repository and ticket scope (`HasPatch`), and otherwise preserves `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, and `Discussion` without re-asking for approval or posting a duplicate pickup note, queuing the [task](/modules/task.md) (`queued`, clearing `PriorPlan`, `PriorTicket`, and `PriorTargets` once dispatched) with `Task.Resume: true` and `"handed to the worker, continuing from the last run's patch"`. For `rec.KeepPlan`, `resumePlanned` queues directly via `o.start` on a clean checkout (`Task.Resume: false`) preserving `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, and `Discussion` without re-asking for approval. Normal work that surfaced open questions (`rec.Questions`) or needs the owner's approval moves to `approval`, and `o.ask()` posts the request in the **same tick** (with any open questions and the draft plan, dropping them if over length, over `task.MaxQuestions = 10`, or credential-bearing, clearing `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `PriorPlan`, `PriorTicket`, and `PriorTargets` if dropped); anything else becomes a task in the queue (`queued`, copying `PlanBaseSHA`, `PlanTargets`—never `PriorTargets`—cleaned `Questions`, and `fitTaskContext`-bounded context onto `Task` and clearing `PriorPlan`, `PriorTicket`, and `PriorTargets`) |
 | `approval` | Each pass reads the ticket again (`reread` and `applyMultiRepo` normalize both single-repo `Ticket.Repo` and multi-repo `Ticket.Repos` via `effectiveRepos`, enforcing `claimedByChild` consistently so switching a multi-repo ticket to a single child-owned repo closes the primary record instead of queueing duplicate work). One that stops qualifying is `closed`; an edit, or a change to its repository set, clears superseded `rec.Questions`, `rec.Plan`, `rec.PlanBaseSHA`, `rec.PlanTargets`, `rec.AskedAt`, and `rec.AskedLocalAt` for approval safety without appending a synthetic reply into `rec.Discussion` (clearing `rec.Discussion`, `PriorPlan`, `PriorTicket`, and `PriorTargets` only when `t.Repo != rec.Ticket.Repo` so same-repo edits keep the last completed `(PriorPlan, PriorTicket, PriorTargets)` set intact across back-to-back or cancelled mid-flight edits) and sends it back to `found`, to be triaged and planned again. A comment from the owner answering open questions (or `/replan` with optional feedback) appends the round to `rec.Discussion` (capping question text first so long questions never truncate the owner's reply within `maxDiscussionRound`), clears `Plan`, `PlanBaseSHA`, `PlanTargets`, `Questions`, `AskedAt`, and `AskedLocalAt` while keeping `(PriorPlan, PriorTicket, PriorTargets)`, and moves the record back to `triaged` to plan again (up to `maxReplans`, 5); an exact `/approve` (after a non-zero source-clock `AskedAt`) or local `ApprovedLocally` starts the task (`queued`, copying `PlanBaseSHA`, `PlanTargets`, and cleaned approved `Questions` onto `Task`, clearing `ApprovedLocally` only after `start` succeeds, and clearing `PriorPlan`, `PriorTicket`, and `PriorTargets`) |
@@ -692,7 +692,8 @@ sequenceDiagram
     T->>O: Ticket assigned to owner + AGY
     O->>M: Route (hydration-free, REPO-FILES)
     M->>M: Unified HydrateAll (L1 Native + L2 MCP) in read-only checkout
-    M->>O: TriageAndPlan / GrillPlan (plan + open questions + PlanTargets)
+    M->>O: Triage (workable, kind, risk) -> Triaged
+    M->>O: TargetPlanStage / GrillPlan (plan + open questions + PlanTargets)
     O->>T: Same-tick ask() posts QuestionsPlanNote (records source-clock AskedAt)
     alt Owner answers open questions or posts /replan
         H->>T: Reply / /replan comment (after AskedAt)
@@ -722,15 +723,16 @@ Planning then writes a short plan for the change.
   when staged hydrated attachments exist) on the model `ChoosePlan`
   picks, so routing, hydration, triage and planning inspect the actual codebase and
   instruction files concurrently without waiting on or touching active worker
-  slots. Because `planner.Agy` serves as both `Triager` and `Planner`
-  (`CanCombine`), initial intake and same-repo ticket edits run a single
-  combined `TriageAndPlan` pass in one checkout and one fresh `agy` session
-  (skipping `triaged` straight to `planned` or `declined`), while Q&A replies
-  and `/replan` comments run `GrillPlan` directly in `triaged`. Incremental
-  delta replans run in a fresh checkout and fresh `agy` session seeded with
-  randomly fenced `PRIOR-PLAN` (plus compact line-level `TICKET-DIFF`, or
-  bounded `PRIOR-TICKET` when smaller, on ticket edits) so replans stay
-  grounded in current `HEAD` without re-surveying unchanged packages.
+  slots. `Triage` and `Plan` always run as separate modular stages (`found` runs
+  `TriageStage` -> `triaged` or `declined`, and `triaged` runs `TargetPlanStage`
+  / `GrillPlan` -> `planned`, reusing the cached hydration bundle via
+  `MCPFingerprint` so unchanged tickets fast-skip MCP hydration and allowing
+  optional pre-plan stages between triage and planning). Q&A replies and
+  `/replan` comments also run `TargetPlanStage` / `GrillPlan` directly in
+  `triaged`. Incremental delta replans run in a fresh checkout and fresh `agy`
+  session seeded with randomly fenced `PRIOR-PLAN` (plus compact line-level
+  `TICKET-DIFF`, or bounded `PRIOR-TICKET` when smaller, on ticket edits) so
+  replans stay grounded in current `HEAD` without re-surveying unchanged packages.
 - **Without `--shared-user`, with `models` in the config:** `planner.Agents` runs triage on the fast ADK
   model (ticket-only) and planning on the strong one, two-stage, with fallback
   post-route `Orchestrator.Hydrate`.
