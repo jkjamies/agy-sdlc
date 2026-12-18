@@ -47,4 +47,7 @@ func TestQuestionsPlanNoteWithVerification(t *testing.T) {
 	if _, ok := QuestionsPlanNoteWithVerification("Please approve.", nil, "Add modal.", secret); ok {
 		t.Fatal("expected ok=false for credential-bearing verification plan")
 	}
+	if uiverify.MaxFormattedPlanBytes > MaxPlan {
+		t.Fatalf("uiverify.MaxFormattedPlanBytes (%d) exceeds publish.MaxPlan (%d)", uiverify.MaxFormattedPlanBytes, MaxPlan)
+	}
 }
