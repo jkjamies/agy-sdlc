@@ -34,14 +34,17 @@ import (
 
 // What a report may bring.
 const (
-	maxResultFile = 1 << 20  // result.json
-	maxPatchFile  = 16 << 20 // the patch
-	maxLogFile    = 8 << 20  // the latest review log
-	maxTailFile   = 64 << 10 // the end of the last round's failing check's or agent's step log
-	maxFiles      = 4
+	maxResultFile  = 1 << 20  // result.json
+	maxPatchFile   = 16 << 20 // the patch
+	maxLogFile     = 8 << 20  // the latest review log
+	maxTailFile    = 64 << 10 // the end of the last round's failing check's or agent's step log
+	maxVerifyFile  = 4 << 20  // one UI verification screenshot, flow, or verification.json
+	maxFiles       = 4
+	maxVerifyFiles = 10
+	maxReportFiles = maxFiles + maxVerifyFiles
 	// maxFinish bounds a finish request: the files, base64 in JSON, and room
 	// for the rest.
-	maxFinish = (maxResultFile+maxPatchFile+maxLogFile+maxTailFile)/3*4 + MaxItem
+	maxFinish = (maxResultFile+maxPatchFile+maxLogFile+maxTailFile+maxVerifyFiles*maxVerifyFile)/3*4 + MaxItem
 	// maxConns bounds the connections open on the socket at once: two per
 	// worker slot across up to eight concurrent slots.
 	maxConns = 16
@@ -60,9 +63,9 @@ const (
 const ShallowHeader = "X-Agy-Shallow"
 
 // fileName is what a file a report brings may be called: a plain lowercase
-// name in the task's output directory, or in its logs directory. Lowercase,
-// because names that differ only in case are one file on macOS.
-var fileName = regexp.MustCompile(`^(logs/)?[a-z0-9][a-z0-9._-]{0,127}$`)
+// name in the task's output directory, in its logs directory, or in its verify
+// directory. Lowercase, because names that differ only in case are one file on macOS.
+var fileName = regexp.MustCompile(`^(logs/|verify/)?[a-z0-9][a-z0-9._-]{0,127}$`)
 
 // File is one file a report brings.
 type File struct {
@@ -418,7 +421,36 @@ func reportFiles(out string) ([]File, error) {
 			}
 		}
 	}
+	files = appendVerifyReportFiles(root, res, files)
 	return files, nil
+}
+
+func appendVerifyReportFiles(root *os.Root, res task.Result, files []File) []File {
+	if res.UIVerification == nil {
+		return files
+	}
+	added := 0
+	add := func(rel string) {
+		if added >= maxVerifyFiles {
+			return
+		}
+		name := "verify/" + strings.ToLower(filepath.Base(rel))
+		if !fileName.MatchString(name) {
+			return
+		}
+		if b, err := readPlain(root, "verify/"+filepath.Base(rel), maxVerifyFile); err == nil {
+			files = append(files, File{Name: name, Data: b})
+			added++
+		}
+	}
+	add("verification.json")
+	for _, s := range res.UIVerification.Artifacts.Screenshots {
+		add(s.Path)
+	}
+	for _, f := range res.UIVerification.Artifacts.Flows {
+		add(f)
+	}
+	return files
 }
 
 // readTail reads the end of a regular file, not a link, at most limit bytes

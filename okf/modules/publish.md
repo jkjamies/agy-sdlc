@@ -196,7 +196,12 @@ directive) and sizes the outer backtick fence from the final body
   severity; and when the review log included speculative
   `Question:` verification probes (`IsQuestion()`), `Body` renders a defused,
   credential-scrubbed list under `Verification questions` for manual owner
-  review. It closes with a horizontal rule, a standalone run-telemetry line
+  review. When `Result.UIVerification` is present, `Body` also renders a
+  defused, credential-scrubbed `#### Automated agent UI verification` section
+  (explicitly labeled as an automated agent check, not a human approval or
+  sign-off) with the provider, platform, status, scenario verdicts table,
+  optional `**Deviations from upfront plan:**` callout, and a note that
+  screenshots and recordings stay on the local dashboard only. It closes with a horizontal rule, a standalone run-telemetry line
   (task ID, rounds, optional defused inline-code model ID, CodeRabbit CLI
   reviews, and tokens), and a separate workflow status / next-step paragraph.
 - `AgentMarker`, a hidden HTML comment, is in the description and in every

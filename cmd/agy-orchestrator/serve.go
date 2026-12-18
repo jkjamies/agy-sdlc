@@ -605,11 +605,12 @@ func (e *env) worker(work string, sandbox, keep bool) (worker.Worker, func(), er
 			return worker.Worker{}, nil, fmt.Errorf("%s %s is inside --work %s, which agy can write", f.flag, f.path, ly.Work)
 		}
 	}
-	// The config's secret files are asked for as each task starts: the
-	// page saves a Jira token, and the sources are read each pass, without
-	// a restart.
+	// The config's secret files and verifier settings are asked for as each
+	// task starts: the page saves a Jira token or verifier edits, and the
+	// sources are read each pass, without a restart.
 	w := worker.Worker{Layout: ly, Sandbox: sandbox, Secrets: app.SecretPaths(e.appPath, e.loginPath), MoreSecrets: e.configSecrets,
 		AttachmentFetcher: hydrator.Store{Root: filepath.Join(dirs.Own, "context")}.FetchAttachment,
+		VerifierConfig:    e.configVerifier,
 		Logf: func(format string, args ...any) {
 			logLine(os.Stderr, "worker: "+format, args...)
 		}}

@@ -340,12 +340,24 @@ func (s *Server) check(id string, req finishRequest) error {
 	if err := checkTelemetry(req.Done.Telemetry); err != nil {
 		return err
 	}
-	if len(req.Files) > maxFiles {
-		return fmt.Errorf("a report brings at most %d files", maxFiles)
+	if len(req.Files) > maxReportFiles {
+		return fmt.Errorf("a report brings at most %d files", maxReportFiles)
 	}
+	var coreCount, verifyCount int
 	for _, f := range req.Files {
 		if !fileName.MatchString(f.Name) {
 			return fmt.Errorf("%.40q is not a name a report may use", f.Name)
+		}
+		if strings.HasPrefix(f.Name, "verify/") {
+			verifyCount++
+			if verifyCount > maxVerifyFiles {
+				return fmt.Errorf("a report brings at most %d verification files", maxVerifyFiles)
+			}
+		} else {
+			coreCount++
+			if coreCount > maxFiles {
+				return fmt.Errorf("a report brings at most %d core files", maxFiles)
+			}
 		}
 		if limit := fileLimit(f.Name); len(f.Data) > limit {
 			return fmt.Errorf("%s is over %d bytes", f.Name, limit)
@@ -369,7 +381,11 @@ func (s *Server) keep(id string, files []File) error {
 		return errors.New("can't keep the task's outputs")
 	}
 	for _, f := range files {
-		if err := os.WriteFile(filepath.Join(out, filepath.FromSlash(f.Name)), f.Data, layout.FileMode); err != nil {
+		dst := filepath.Join(out, filepath.FromSlash(f.Name))
+		if err := os.MkdirAll(filepath.Dir(dst), layout.DirMode); err != nil {
+			return errors.New("can't keep the task's outputs")
+		}
+		if err := os.WriteFile(dst, f.Data, layout.FileMode); err != nil {
 			return errors.New("can't keep the task's outputs")
 		}
 	}
@@ -420,10 +436,14 @@ func archiveRemotePass(dir string, files []File) {
 		return
 	}
 	for _, f := range files {
-		if !strings.HasPrefix(f.Name, layout.LogsDir+"/") {
+		if !strings.HasPrefix(f.Name, layout.LogsDir+"/") && !strings.HasPrefix(f.Name, "verify/") {
 			continue
 		}
-		_ = os.WriteFile(filepath.Join(stage, filepath.FromSlash(f.Name)), f.Data, layout.FileMode)
+		dst := filepath.Join(stage, filepath.FromSlash(f.Name))
+		if err := os.MkdirAll(filepath.Dir(dst), layout.DirMode); err != nil {
+			continue
+		}
+		_ = os.WriteFile(dst, f.Data, layout.FileMode)
 	}
 	dst := filepath.Join(attemptsRoot, fmt.Sprintf("%04d", highest+1))
 	if err := os.Rename(stage, dst); err != nil {
@@ -478,6 +498,8 @@ func fileLimit(name string) int {
 		return maxTailFile
 	case strings.HasPrefix(name, layout.LogsDir+"/"):
 		return maxLogFile
+	case strings.HasPrefix(name, "verify/"):
+		return maxVerifyFile
 	default:
 		return maxPatchFile
 	}

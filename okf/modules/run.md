@@ -17,12 +17,12 @@ verified:
 # run package
 
 `internal/worker/run` coordinates the loop that [run](/workflows/run.md)
-describes end to end, split across three focused files (`run.go`, `package.go`,
-and `progress.go`). It is the sole package in `internal/worker/` permitted by
+describes end to end, split across four focused files (`run.go`, `package.go`,
+`progress.go`, and `uiverify.go`). It is the sole package in `internal/worker/` permitted by
 [Architecture tests](/tooling/architecture-tests.md) to import the peer
-[validator](/modules/validator.md) layer, wiring checkout/checkpoint setup
+[validator](/modules/validator.md) and [verifier](/modules/verifier.md) layers, wiring checkout/checkpoint setup
 ([workspace](/modules/workspace.md)), prompt assembly and headless `agy` turns
-([turn](/modules/turn.md)), and post-turn verification (`validator`) into live
+([turn](/modules/turn.md)), post-turn verification (`validator`), and blind UI verification (`verifier`) into live
 `progress.json` snapshots and verified `change.patch` + `result.json` outputs.
 Directory layout and containment checks live in [layout](/modules/layout.md).
 
@@ -33,7 +33,14 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   error is non-nil only when `result.json` itself cannot be written; every
   other problem becomes a `task.Outcome`.
 - **`Deps` and `DefaultDeps`:** inject the external effects—`Agent` (`agy` turn
-  runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner), `Clone`,
+  runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner), `UIVerifier`
+  (optional override; defaults to `runnerUIVerifier` adapting
+  [verifier](/modules/verifier.md) when `UIVerify.Enabled()` and
+  `Task.VerificationPlan != nil`, holding one `driver.Session` open across
+  Verify #1 → Fix Round → Verify #2 and closing it via `defer` with a 30-second
+  timeout on task exit),
+  `VerifierConfig` (`*uiverify.GlobalConfig`, falling back to
+  `Task.VerifierConfig` for two-user workers), `Clone`,
   `PrepareMerge`, `PrepareSeedMerge`, `Exec` (wired to `workspace.ExecCommand`
   in `DefaultDeps`, running setup/checks in a process group killed on exit),
   `Sandbox` (wrapping setup and checks in macOS Seatbelt when `sandbox_checks`
@@ -48,6 +55,8 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
     comments as `0600` fenced files);
   - `ContextDir` (`MakeContextDir`, forwarding worker-staged `0400`
     `/tmp/agy-ctx-*` attachments into `turn.Prompts`);
+  - `VerifyStageDir` (`MakeVerifyDir`, staging `0400` UI verification failure
+    screenshots via `workspace.StageVerifyScreenshots` for coding fix turns);
   - `ReadOnlyDirs` (passed into `turn.Prompts` so `read_scope_readonly.md`
     allows inspecting staged dirs while keeping writes denied).
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/validator/validator"
 	"github.com/jkjamies/agy-sdlc/internal/worker/turn"
 	"github.com/jkjamies/agy-sdlc/internal/worker/workspace"
@@ -42,11 +44,19 @@ var SyncReminder = turn.SyncReminder
 
 // Deps are the effects the loop needs. Tests replace them.
 type Deps struct {
-	Agent    Agent
-	Reviewer Reviewer
-	Clone    func(ctx context.Context, url, branch string, repo gitx.Repo) error
-	Exec     func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
-	Now      func() time.Time
+	Agent      Agent
+	Reviewer   Reviewer
+	UIVerifier validator.UIVerifier
+	// VerifierConfig holds global UI verifier defaults (MCP server, tool
+	// allowlist, video recording, media limits) when UIVerifier is nil and
+	// cfg.UIVerify is enabled.
+	VerifierConfig *uiverify.GlobalConfig
+	// VerifyStageDir is an optional task-scoped read-only directory where
+	// failing UI verification screenshots are staged for coding fix turns.
+	VerifyStageDir string
+	Clone          func(ctx context.Context, url, branch string, repo gitx.Repo) error
+	Exec           func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
+	Now            func() time.Time
 	// Sleep waits out a review the CLI refused for its rate limit; nil
 	// waits for real.
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -129,6 +139,13 @@ func Execute(ctx context.Context, t task.Task, cfg repoconfig.Config, ly layout.
 	}
 	p := ly.For(t.ID)
 	r := newRunner(t, cfg, p, d)
+	if r.uiCloser != nil {
+		defer func() {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			r.uiCloser(closeCtx)
+		}()
+	}
 
 	if res, done, err := r.prepareDirs(p); done {
 		return res, err
@@ -177,6 +194,8 @@ type runner struct {
 	curRoundAgentSec  float64
 	activeReason      string
 	activeAddressing  []task.ProgressItem
+	uiCloser          func(context.Context)
+	verifyTokensAdded int64
 }
 
 func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runner {
@@ -223,17 +242,43 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 			return d.EnsureCommit(ctx, url, baseRef, seedBaseSHA, currentBaseSHA, repo)
 		}
 	}
+	uiVerifier := d.UIVerifier
+	if uiVerifier == nil && cfg.UIVerify != nil && cfg.UIVerify.Enabled() && t.VerificationPlan != nil {
+		var global uiverify.GlobalConfig
+		if d.VerifierConfig != nil {
+			global = *d.VerifierConfig
+		} else if t.VerifierConfig != nil {
+			global = *t.VerifierConfig
+		}
+		stateRoot := filepath.Dir(filepath.Dir(p.Out))
+		rv := &runnerUIVerifier{
+			t:        t,
+			cfg:      cfg,
+			global:   global,
+			checkout: p.Checkout,
+			outDir:   p.Out,
+			lockDir:  filepath.Join(stateRoot, layout.LocksDir),
+			sandbox:  !d.UnsandboxedAgent,
+			fence:    d.Fence,
+		}
+		uiVerifier = rv
+		r.uiCloser = rv.Close
+	}
 	r.val = &validator.Validator{
-		Task:              t,
-		Config:            cfg,
-		Repo:              repo,
-		Checkout:          p.Checkout,
-		StartedAt:         started,
-		Baseline:          r.base,
-		Reviewer:          d.Reviewer,
-		Exec:              r.ws.Exec,
-		StageLocalLog:     r.ws.StageLocalLog,
-		StageReviewDiff:   r.ws.StageReviewDiff,
+		Task:            t,
+		Config:          cfg,
+		Repo:            repo,
+		Checkout:        p.Checkout,
+		StartedAt:       started,
+		Baseline:        r.base,
+		Reviewer:        d.Reviewer,
+		UIVerifier:      uiVerifier,
+		Exec:            r.ws.Exec,
+		StageLocalLog:   r.ws.StageLocalLog,
+		StageReviewDiff: r.ws.StageReviewDiff,
+		StageVerifyFeedback: func(res uiverify.Result) []string {
+			return workspace.StageVerifyScreenshots(filepath.Join(r.p.Out, "verify"), d.VerifyStageDir, res)
+		},
 		OpenLog:           r.ws.OpenLog,
 		Now:               d.Now,
 		Sleep:             r.sleep,
@@ -613,6 +658,15 @@ func (r *runner) syncReviewResult() {
 	r.res.BypassedFindings = r.val.BypassedFindings()
 	r.res.FixedFindings = r.val.FixedFindings()
 	r.res.DeclinedFindings = r.val.DeclinedFindings()
+	r.res.UIVerification = r.val.LastUIVerification()
+	r.res.VerifySeconds = r.val.VerifySeconds()
+	vu := r.val.VerifyUsage().Clamp()
+	r.res.VerifyUsage = vu
+	verifyTokens := vu.Input + vu.Output
+	if delta := verifyTokens - r.verifyTokensAdded; delta > 0 {
+		r.res.TotalTokens += delta
+		r.verifyTokensAdded = verifyTokens
+	}
 }
 
 func (r *runner) treeIntact(ctx context.Context) bool {

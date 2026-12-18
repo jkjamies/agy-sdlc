@@ -35,6 +35,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/worker/run"
 	"github.com/jkjamies/agy-sdlc/internal/worker/seatbelt"
 )
@@ -74,6 +75,13 @@ type Worker struct {
 	// AttachmentFetcher copies a cached attachment from local orchestrator
 	// context storage when serving a local queue in --shared-user mode.
 	AttachmentFetcher func(recordID, name, dstPath string, maxBytes int64) error
+	// Verifier holds static global UI verifier defaults (MCP server, tool
+	// allowlist, video recording, media limits) shared across tasks.
+	Verifier *uiverify.GlobalConfig
+	// VerifierConfig, when set, reloads the global UI verifier settings as
+	// each UI-verify-enabled task starts so live config edits take effect
+	// without restarting serve, failing the task if the config cannot be read.
+	VerifierConfig func() (*uiverify.GlobalConfig, error)
 
 	// Idle is how long Serve waits when the queue is empty; 30 seconds
 	// when zero.
@@ -178,6 +186,23 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	if ctxDir != "" {
 		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
+	var verifyStageDir string
+	verifierCfg := w.Verifier
+	if cfg.UIVerify != nil && cfg.UIVerify.Enabled() {
+		if w.VerifierConfig != nil {
+			loaded, verr := w.VerifierConfig()
+			if verr != nil {
+				return task.Result{}, fmt.Errorf("load verifier config: %w", verr)
+			}
+			verifierCfg = loaded
+		}
+		verifyStageDir, err = run.MakeVerifyDir()
+		if err != nil {
+			return task.Result{}, err
+		}
+		defer os.RemoveAll(verifyStageDir)
+		readOnlyDirs = append(readOnlyDirs, verifyStageDir)
+	}
 	agent, err := w.agentWithDirs(t, cfg, slot, slots, readOnlyDirs)
 	if err != nil {
 		return task.Result{}, err
@@ -193,6 +218,8 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	deps.DiffDir = diffDir
 	deps.LogDir = logDir
 	deps.ContextDir = ctxDir
+	deps.VerifierConfig = verifierCfg
+	deps.VerifyStageDir = verifyStageDir
 	cleanMirror, err := w.configureMirrorDeps(ctx, q, claim, t, &deps)
 	if err != nil {
 		return task.Result{}, err

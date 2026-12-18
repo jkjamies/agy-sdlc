@@ -379,6 +379,11 @@ func runOf(res task.Result, b task.Budget) store.Run {
 		u.Thinking += ru.Thinking
 		u.CacheRead += ru.CacheRead
 	}
+	vu := res.VerifyUsage.Clamp()
+	u.Input += vu.Input
+	u.Output += vu.Output
+	u.Thinking += vu.Thinking
+	u.CacheRead += vu.CacheRead
 	u = clampBudgetUsage(u, spend)
 	reviews := min(max(res.ReviewsUsed, 0), maxCLIReviewsPerRun)
 	var rawRS task.ReviewStats
@@ -394,6 +399,7 @@ func runOf(res task.Result, b task.Budget) store.Run {
 		for _, c := range r.Checks {
 			run.CheckSeconds += seconds(c.Seconds)
 		}
+		run.VerifySeconds += seconds(r.VerifySeconds)
 		if r.Review != nil {
 			run.ReviewSeconds += seconds(r.Review.Seconds)
 			if i+1 < len(rounds) && !r.Review.Clean && r.Review.Incomplete == "" {
@@ -401,7 +407,10 @@ func runOf(res task.Result, b task.Budget) store.Run {
 			}
 		}
 	}
-	run.AgentSeconds, run.CheckSeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.ReviewSeconds)
+	if sec := seconds(res.VerifySeconds); sec > run.VerifySeconds {
+		run.VerifySeconds = sec
+	}
+	run.AgentSeconds, run.CheckSeconds, run.VerifySeconds, run.ReviewSeconds = seconds(run.AgentSeconds), seconds(run.CheckSeconds), seconds(run.VerifySeconds), seconds(run.ReviewSeconds)
 	if m := res.Model; m != nil {
 		run.Model = scrubModel(*m)
 	}

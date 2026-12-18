@@ -504,6 +504,7 @@ func ArchivePass(stateDir, srcOut string, resultBytes []byte) (string, error) {
 	}
 	if srcOut != "" {
 		copyLogsToArchive(srcOut, filepath.Join(stage, layout.LogsDir))
+		ArchiveVerifyDir(filepath.Join(srcOut, "verify"), filepath.Join(stage, "verify"))
 	}
 	dst := filepath.Join(attemptsRoot, fmt.Sprintf("%04d", nextSeq))
 	if err := os.Rename(stage, dst); err != nil {

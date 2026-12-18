@@ -21,6 +21,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // Reviewer reviews the working tree against opts. opts.BaseSHA sets the base
@@ -88,6 +89,7 @@ type Validator struct {
 	StartedAt         time.Time
 	Baseline          *Baseline
 	Reviewer          Reviewer
+	UIVerifier        UIVerifier
 	HasMergePrep      bool
 	MergePrep         gitx.MergePrep
 	MergeHeadSHA      string
@@ -99,21 +101,26 @@ type Validator struct {
 	SeedPatch         []byte
 	SeedPatchVerified bool
 
-	OnSeedInvalidated func()
-	Exec              func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
-	StageLocalLog     func(logName string) (tail, stagedPath string)
-	StageReviewDiff   func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
-	OpenLog           func(name string) (*os.File, error)
-	Now               func() time.Time
-	Sleep             func(ctx context.Context, d time.Duration) error
-	Fence             func(label string) string
-	OnProgress        func(force bool, fn func(*task.Progress))
-	OnReviewEvent     func(ev coderabbit.Event)
+	OnSeedInvalidated   func()
+	Exec                func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
+	StageLocalLog       func(logName string) (tail, stagedPath string)
+	StageReviewDiff     func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
+	StageVerifyFeedback func(res uiverify.Result) []string
+	OpenLog             func(name string) (*os.File, error)
+	Now                 func() time.Time
+	Sleep               func(ctx context.Context, d time.Duration) error
+	Fence               func(label string) string
+	OnProgress          func(force bool, fn func(*task.Progress))
+	OnReviewEvent       func(ev coderabbit.Event)
 
 	checkFixes          int
+	verifyFixes         int
 	reviewsUsed         int
 	checkSeconds        float64
+	verifySeconds       float64
 	reviewSeconds       float64
+	verifyUsage         task.Usage
+	lastUIVerify        *uiverify.Result
 	verifiedPatch       []byte
 	verifiedFiles       []string
 	reviewedPatch       []byte
@@ -128,6 +135,7 @@ type Validator struct {
 	bypassedOrder       []string
 	findingSeverities   map[string]string
 	postFixChecksPassed bool
+	unreviewedReason    string
 }
 
 // CheckFixes returns the count of consecutive pre-review check/conflict/
@@ -140,6 +148,15 @@ func (v *Validator) ReviewsUsed() int { return v.reviewsUsed }
 // CheckSeconds returns the cumulative seconds spent running repository setup
 // and check commands so far.
 func (v *Validator) CheckSeconds() float64 { return v.checkSeconds }
+
+// VerifySeconds returns the cumulative seconds spent running UI verification.
+func (v *Validator) VerifySeconds() float64 { return v.verifySeconds }
+
+// VerifyUsage returns the cumulative token usage spent by UI verification turns.
+func (v *Validator) VerifyUsage() task.Usage { return v.verifyUsage }
+
+// LastUIVerification returns the most recent validated UI verification result.
+func (v *Validator) LastUIVerification() *uiverify.Result { return v.lastUIVerify }
 
 // ReviewSeconds returns the cumulative seconds spent running CodeRabbit CLI
 // reviews so far.
@@ -544,6 +561,17 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		v.lastVerifiedPatch, v.lastVerifiedFiles = patch, files
 	}
 
+	reviewOut := v.verifyReviewStep(ctx, round, patch, files, treeSHA)
+	if reviewOut.Kind != KindPass {
+		return reviewOut
+	}
+	if uiOut := v.runUIVerifyGate(ctx, round, patch, files); uiOut != nil {
+		return *uiOut
+	}
+	return reviewOut
+}
+
+func (v *Validator) verifyReviewStep(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
 	if v.Config.CodeRabbitOff {
 		round.Verdict = "passed its checks, with CodeRabbit off"
 		return unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)

@@ -27,6 +27,10 @@ import (
 
 func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
 	if v.reviewsUsed >= 1 {
+		if v.unreviewedReason != "" {
+			round.Verdict = "checks passed (review unverified)"
+			return unreviewed(v.unreviewedReason, patch, files)
+		}
 		if len(v.reviewedPatch) > 0 && bytes.Equal(patch, v.reviewedPatch) {
 			v.fixedFindings = nil
 			if v.pendingSettled(v.reviewedFindings) {
@@ -70,7 +74,9 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		return unreviewed("every check passed, but the CodeRabbit review failed to run: "+err.Error(), patch, files)
+		reason := "every check passed, but the CodeRabbit review failed to run: " + err.Error()
+		v.unreviewedReason = reason
+		return unreviewed(reason, patch, files)
 	}
 	if why := review.Incomplete(); why != "" {
 		summary.Incomplete = why
@@ -78,8 +84,11 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		return unreviewed("every check passed, but the CodeRabbit review didn't finish: "+why, patch, files)
+		reason := "every check passed, but the CodeRabbit review didn't finish: " + why
+		v.unreviewedReason = reason
+		return unreviewed(reason, patch, files)
 	}
+	v.unreviewedReason = ""
 	activeBlocking, activeMinors := v.classifyReview(review)
 	summary.Blocking = len(activeBlocking)
 	summary.BySeverity = review.BySeverity()

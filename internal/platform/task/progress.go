@@ -13,6 +13,7 @@ const (
 	StageSetup     = "setup"
 	StageAgent     = "agent"
 	StageChecks    = "checks"
+	StageVerify    = "verifying"
 	StageReview    = "review"
 	StageHydrating = "hydrating"
 	StageRouting   = "routing"
@@ -226,6 +227,7 @@ type Progress struct {
 	LastStepUsage  *Usage            `json:"last_step_usage,omitempty"`
 	AgentSeconds   float64           `json:"agent_seconds,omitempty"`
 	CheckSeconds   float64           `json:"check_seconds,omitempty"`
+	VerifySeconds  float64           `json:"verify_seconds,omitempty"`
 	ReviewSeconds  float64           `json:"review_seconds,omitempty"`
 }
 

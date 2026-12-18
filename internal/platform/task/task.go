@@ -73,6 +73,13 @@ type Task struct {
 	// agreed upon during planning and frozen on approval. Like the ticket and
 	// plan, it is untrusted text.
 	VerificationPlan *uiverify.Plan `json:"verification_plan,omitempty"`
+	// VerifyModel names the model agy runs blind UI verification on when
+	// ui_verify is enabled; empty falls back to DefaultVerifyModel.
+	VerifyModel string `json:"verify_model,omitempty"`
+	// VerifierConfig carries global UI verifier settings (MCP server, tool
+	// allowlist, video recording default, and media limits) resolved from
+	// orchestrator.json so both shared-user and two-user workers honor them.
+	VerifierConfig *uiverify.GlobalConfig `json:"verifier_config,omitempty"`
 	// Questions holds open questions and recommended defaults from planning
 	// that the ticket owner approved with /approve. Like the ticket and plan,
 	// it is untrusted text.
@@ -509,6 +516,14 @@ func (t Task) Validate() error {
 	if t.VerificationPlan != nil {
 		if err := t.VerificationPlan.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("verification_plan: %w", err))
+		}
+	}
+	if t.VerifyModel != "" && !ValidModel(t.VerifyModel) {
+		errs = append(errs, fmt.Errorf("verify_model %q is not a valid model name", t.VerifyModel))
+	}
+	if t.VerifierConfig != nil {
+		if err := t.VerifierConfig.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("verifier_config: %w", err))
 		}
 	}
 	if len(t.Questions) > MaxQuestions {
