@@ -50,6 +50,9 @@ export function parseRoute(pathname: string, hash: string, base: ParsedBase): Ap
     if (hash === "#plan") {
       return { view: "record", id, tab: "overview" };
     }
+    if (hash === "#verification") {
+      return { view: "record", id, tab: "verification" };
+    }
     return { view: "record", id };
   }
   return { view: "work" };
@@ -73,6 +76,9 @@ export function buildHref(base: ParsedBase, route: AppRoute): string {
       }
       if (route.tab === "overview") {
         return `${prefix}/record/${id}#plan`;
+      }
+      if (route.tab === "verification") {
+        return `${prefix}/record/${id}#verification`;
       }
       return `${prefix}/record/${id}`;
     }

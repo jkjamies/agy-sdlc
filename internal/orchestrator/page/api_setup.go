@@ -124,6 +124,10 @@ func (p *Page) apiSetupAction(w http.ResponseWriter, r *http.Request, action str
 		p.apiSetupHydratorMCPAction(w, r)
 	case "hydrator/mcp/sync":
 		p.apiSetupHydratorMCPSyncAction(w, r)
+	case "verifier":
+		p.apiSetupVerifierAction(w, r)
+	case "repo/verify":
+		p.apiSetupRepoVerifyAction(w, r)
 	case "schedule", "schedule-on", ActionScheduleRun, "schedule-remove":
 		p.apiSetupScheduleAction(w, r, action)
 	case "edit":
@@ -433,6 +437,7 @@ func (p *Page) apiSetupAgentModelAction(w http.ResponseWriter, r *http.Request) 
 		Default:  req.Default,
 		Plan:     req.Plan,
 		Hydrator: req.Hydrator,
+		Verify:   req.Verify,
 		Rules:    strings.ReplaceAll(req.Rules, "\r\n", "\n"),
 	}
 	msg, err := p.Setup.AgentModel(form)
@@ -657,6 +662,7 @@ func toAPISetupResponse(now time.Time, st SetupState) apiSetupResponse {
 			IntakeSummary:     plain(rp.IntakeSummary(jiraActive)),
 			CodeRabbitLabel:   plain(rp.CodeRabbitLabel()),
 			CodeRabbitClass:   plain(rp.CodeRabbitClass()),
+			UIVerify:          toAPIRepoUIVerify(rp.UIVerify),
 		}
 	}
 	scheds := make([]apiScheduleState, len(st.Schedules))
@@ -691,12 +697,15 @@ func toAPISetupResponse(now time.Time, st SetupState) apiSetupResponse {
 			Default:         plain(st.Agent.Default),
 			Plan:            plain(st.Agent.Plan),
 			Hydrator:        plain(st.Agent.Hydrator),
+			Verify:          plain(st.Agent.Verify),
 			Builtin:         plain(st.Agent.Builtin),
 			BuiltinPlan:     plain(st.Agent.BuiltinPlan),
 			BuiltinHydrator: plain(st.Agent.BuiltinHydrator),
+			BuiltinVerify:   plain(st.Agent.BuiltinVerify),
 			Rules:           plain(st.Agent.Rules),
 		},
 		Hydrator:  toAPIHydratorState(st.Hydrator),
+		Verifier:  toAPIVerifierState(st.Verifier),
 		Schedules: scheds,
 		Agy: apiAgyState{
 			Settings: plain(st.Agy.Settings),

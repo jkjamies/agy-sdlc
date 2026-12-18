@@ -543,6 +543,7 @@ func pageLeft(l flow.Left) page.RunLeft {
 		TaskID: l.TaskID, Mode: l.Mode, StartedAt: l.StartedAt, FinishedAt: l.FinishedAt,
 		Outcome: l.Outcome, Reason: l.Reason, ReviewSkippedReason: l.ReviewSkippedReason, Summary: l.Summary,
 		Rounds: pageRounds(l.Rounds), Usage: l.Usage.Clamp(),
+		UIVerification: l.UIVerification, VerifySeconds: l.VerifySeconds,
 		Steps: l.Steps, StepsAt: l.StepsAt,
 		Patch: l.Patch, PatchCut: l.PatchCut, PatchAt: l.PatchAt, Missing: l.Missing,
 	}

@@ -12,6 +12,7 @@ type apiSetupResponse struct {
 	RepoCounts      apiRepoCounts      `json:"repoCounts"`
 	Agent           apiAgentModelState `json:"agent"`
 	Hydrator        apiHydratorState   `json:"hydrator"`
+	Verifier        apiVerifierState   `json:"verifier"`
 	Schedules       []apiScheduleState `json:"schedules"`
 	Agy             apiAgyState        `json:"agy"`
 	Problem         string             `json:"problem"`
@@ -91,52 +92,55 @@ type apiRepoCounts struct {
 }
 
 type apiRepoState struct {
-	Order             int      `json:"order"`
-	Name              string   `json:"name"`
-	CloneURL          string   `json:"cloneUrl"`
-	Base              string   `json:"base"`
-	Account           string   `json:"account"`
-	AccountOwner      string   `json:"accountOwner"`
-	FullName          string   `json:"fullName"`
-	Ambiguous         bool     `json:"ambiguous"`
-	NeedsAccount      bool     `json:"needsAccount"`
-	SetUp             bool     `json:"setUp"`
-	OtherSetUp        bool     `json:"otherSetUp"`
-	BaseSetUp         bool     `json:"baseSetUp"`
-	Model             string   `json:"model"`
-	Limits            string   `json:"limits"`
-	MaxCheckFixes     string   `json:"maxCheckFixes"`
-	MinorThreshold    string   `json:"minorThreshold"`
-	MaxTokens         string   `json:"maxTokens"`
-	MaxDuration       string   `json:"maxDuration"`
-	SpendTokens       string   `json:"spendTokens"`
-	SpendReviews      string   `json:"spendReviews"`
-	Checks            []string `json:"checks"`
-	Reviewers         []string `json:"reviewers"`
-	IgnoreChecks      []string `json:"ignoreChecks"`
-	Tickets           bool     `json:"tickets"`
-	Sandboxed         bool     `json:"sandboxed"`
-	CodeRabbitOff     bool     `json:"codeRabbitOff"`
-	CodeRabbitDeepOff bool     `json:"codeRabbitDeepOff"`
-	CodeRabbitVerify  bool     `json:"codeRabbitVerify"`
-	CustomBase        bool     `json:"customBase"`
-	Configured        bool     `json:"configured"`
-	Starred           bool     `json:"starred"`
-	Problem           string   `json:"problem"`
-	SourcesLabel      string   `json:"sourcesLabel"`
-	SourcesClass      string   `json:"sourcesClass"`
-	IntakeSummary     string   `json:"intakeSummary"`
-	CodeRabbitLabel   string   `json:"codeRabbitLabel"`
-	CodeRabbitClass   string   `json:"codeRabbitClass"`
+	Order             int             `json:"order"`
+	Name              string          `json:"name"`
+	CloneURL          string          `json:"cloneUrl"`
+	Base              string          `json:"base"`
+	Account           string          `json:"account"`
+	AccountOwner      string          `json:"accountOwner"`
+	FullName          string          `json:"fullName"`
+	Ambiguous         bool            `json:"ambiguous"`
+	NeedsAccount      bool            `json:"needsAccount"`
+	SetUp             bool            `json:"setUp"`
+	OtherSetUp        bool            `json:"otherSetUp"`
+	BaseSetUp         bool            `json:"baseSetUp"`
+	Model             string          `json:"model"`
+	Limits            string          `json:"limits"`
+	MaxCheckFixes     string          `json:"maxCheckFixes"`
+	MinorThreshold    string          `json:"minorThreshold"`
+	MaxTokens         string          `json:"maxTokens"`
+	MaxDuration       string          `json:"maxDuration"`
+	SpendTokens       string          `json:"spendTokens"`
+	SpendReviews      string          `json:"spendReviews"`
+	Checks            []string        `json:"checks"`
+	Reviewers         []string        `json:"reviewers"`
+	IgnoreChecks      []string        `json:"ignoreChecks"`
+	Tickets           bool            `json:"tickets"`
+	Sandboxed         bool            `json:"sandboxed"`
+	CodeRabbitOff     bool            `json:"codeRabbitOff"`
+	CodeRabbitDeepOff bool            `json:"codeRabbitDeepOff"`
+	CodeRabbitVerify  bool            `json:"codeRabbitVerify"`
+	CustomBase        bool            `json:"customBase"`
+	Configured        bool            `json:"configured"`
+	Starred           bool            `json:"starred"`
+	Problem           string          `json:"problem"`
+	SourcesLabel      string          `json:"sourcesLabel"`
+	SourcesClass      string          `json:"sourcesClass"`
+	IntakeSummary     string          `json:"intakeSummary"`
+	CodeRabbitLabel   string          `json:"codeRabbitLabel"`
+	CodeRabbitClass   string          `json:"codeRabbitClass"`
+	UIVerify          apiRepoUIVerify `json:"uiVerify"`
 }
 
 type apiAgentModelState struct {
 	Default         string `json:"default"`
 	Plan            string `json:"plan"`
 	Hydrator        string `json:"hydrator"`
+	Verify          string `json:"verify"`
 	Builtin         string `json:"builtin"`
 	BuiltinPlan     string `json:"builtinPlan"`
 	BuiltinHydrator string `json:"builtinHydrator"`
+	BuiltinVerify   string `json:"builtinVerify"`
 	Rules           string `json:"rules"`
 }
 
@@ -321,6 +325,7 @@ type apiAgentModelReq struct {
 	Default  string `json:"default"`
 	Plan     string `json:"plan"`
 	Hydrator string `json:"hydrator"`
+	Verify   string `json:"verify"`
 	Rules    string `json:"rules"`
 }
 

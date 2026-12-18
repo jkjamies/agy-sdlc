@@ -17,6 +17,7 @@ import { RecordLiveTab } from "./record/RecordLiveTab";
 import { RecordOverviewTab } from "./record/RecordOverviewTab";
 import { RecordPassesTab } from "./record/RecordPassesTab";
 import { RecordPatchTab } from "./record/RecordPatchTab";
+import { RecordVerificationTab } from "./record/RecordVerificationTab";
 
 interface RecordWorkspaceProps {
   base: ParsedBase;
@@ -32,7 +33,13 @@ interface RecordWorkspaceProps {
 }
 
 function normalizeTab(raw?: string): RecordTabKey {
-  if (raw === "overview" || raw === "checks" || raw === "patch" || raw === "passes") {
+  if (
+    raw === "overview" ||
+    raw === "checks" ||
+    raw === "verification" ||
+    raw === "patch" ||
+    raw === "passes"
+  ) {
     return raw;
   }
   return "workflow";
@@ -565,6 +572,30 @@ export function RecordWorkspace({
             Checks &amp; Review
             {checksCount > 0 ? <span className="pill pill-muted ml-1">{checksCount}</span> : null}
           </Tabs.Trigger>
+          {data.verification || activeTab === "verification" ? (
+            <Tabs.Trigger
+              ref={(el) => {
+                tabRefs.current.verification = el;
+              }}
+              value="verification"
+              className={activeTab === "verification" ? "btn btn-sm btn-primary" : "btn btn-sm"}
+            >
+              Verification
+              {data.verification?.result?.status ? (
+                <span
+                  className={
+                    data.verification.result.status === "passed"
+                      ? "pill pill-done ml-1"
+                      : data.verification.result.status === "failed"
+                        ? "pill pill-fail ml-1"
+                        : "pill pill-need ml-1"
+                  }
+                >
+                  {data.verification.result.status}
+                </span>
+              ) : null}
+            </Tabs.Trigger>
+          ) : null}
           <Tabs.Trigger
             ref={(el) => {
               tabRefs.current.patch = el;
@@ -601,6 +632,9 @@ export function RecordWorkspace({
         </Tabs.Content>
         <Tabs.Content value="checks" className="pt-4">
           <RecordChecksReviewTab data={data} />
+        </Tabs.Content>
+        <Tabs.Content value="verification" className="pt-4">
+          <RecordVerificationTab data={data} />
         </Tabs.Content>
         <Tabs.Content value="patch" className="pt-4">
           <RecordPatchTab data={data} onToast={onToast} />

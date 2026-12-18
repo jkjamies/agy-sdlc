@@ -177,6 +177,7 @@ type apiUsageLine struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
 
@@ -503,6 +504,7 @@ func toAPIUsageLine(l usage.Line) apiUsageLine {
 		ReviewStats:   toAPIReviewStats(l.ReviewStats),
 		AgentSeconds:  l.AgentSeconds,
 		CheckSeconds:  l.CheckSeconds,
+		VerifySeconds: l.VerifySeconds,
 		ReviewSeconds: l.ReviewSeconds,
 	}
 }
@@ -558,6 +560,7 @@ func toAPIRuns(runs []store.Run) []apiRun {
 			ReviewStats:   toAPIReviewStats(r.ReviewStats),
 			AgentSeconds:  r.AgentSeconds,
 			CheckSeconds:  r.CheckSeconds,
+			VerifySeconds: r.VerifySeconds,
 			ReviewSeconds: r.ReviewSeconds,
 		}
 	}

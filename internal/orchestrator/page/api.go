@@ -56,8 +56,20 @@ func (p *Page) apiRoute(w http.ResponseWriter, r *http.Request, rest string) boo
 		}
 		p.apiUsage(w, r)
 	case strings.HasPrefix(sub, "records/"):
-		id := strings.TrimPrefix(sub, "records/")
-		if strings.Contains(id, "/") || id == "" {
+		tail := strings.TrimPrefix(sub, "records/")
+		if id, relPath, ok := strings.Cut(tail, "/verify-media/"); ok {
+			if id == "" || strings.Contains(id, "/") || relPath == "" {
+				writeAPIError(w, http.StatusNotFound, "not found")
+				return true
+			}
+			if !isRead {
+				writeAPIMethodNotAllowed(w, "GET, HEAD")
+				return true
+			}
+			p.apiVerifyMedia(w, r, id, relPath)
+			return true
+		}
+		if strings.Contains(tail, "/") || tail == "" {
 			writeAPIError(w, http.StatusNotFound, "not found")
 			return true
 		}
@@ -65,7 +77,7 @@ func (p *Page) apiRoute(w http.ResponseWriter, r *http.Request, rest string) boo
 			writeAPIMethodNotAllowed(w, "GET, HEAD")
 			return true
 		}
-		p.apiRecord(w, r, id)
+		p.apiRecord(w, r, tail)
 	case strings.HasPrefix(sub, "actions/"):
 		kind := strings.TrimPrefix(sub, "actions/")
 		if !slices.Contains(Kinds, kind) {

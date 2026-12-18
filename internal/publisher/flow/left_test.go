@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // writeOut writes files, by their names under out.
@@ -654,5 +655,109 @@ func TestLatestAttemptResultMatchesIssuedAndConfinesSymlinks(t *testing.T) {
 	}
 	if _, _, err := d.LatestAttemptResult("KW-SYM-INROOT-ATT", t2); err == nil {
 		t.Fatal("LatestAttemptResult followed in-root symlinked attempts directory")
+	}
+}
+
+func TestVerifyDirAndLeftUIVerification(t *testing.T) {
+	t.Parallel()
+	d := dirsFor(t)
+	if got := d.VerifyDir("../bad"); got != "" {
+		t.Fatalf("VerifyDir(unsafe) = %q; want empty", got)
+	}
+	wantDir := filepath.Join(d.out("KW-30"), "verify")
+	if got := d.VerifyDir("KW-30"); got != wantDir {
+		t.Fatalf("VerifyDir(KW-30) = %q; want %q", got, wantDir)
+	}
+
+	out := d.out("KW-30")
+	writeResult(t, out, task.Result{
+		TaskID:        "KW-30",
+		Outcome:       task.ReadyForPR,
+		VerifySeconds: 14.2,
+		UIVerification: &uiverify.Result{
+			Provider: "maestro",
+			Platform: "ios",
+			Status:   uiverify.StatusPassed,
+			Summary:  "Passed cleanly",
+		},
+	})
+	l, err := d.Left("KW-30")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.VerifySeconds != 14.2 || l.UIVerification == nil || l.UIVerification.Status != uiverify.StatusPassed {
+		t.Fatalf("Left UI verification = %+v (seconds=%v)", l.UIVerification, l.VerifySeconds)
+	}
+
+	// Credential-bearing verification text is withheld whole and long text is bounded.
+	tok := "gh" + "p_" + strings.Repeat("e5F6", 9)
+	pem := "-----BEGIN " + "PRIVATE KEY-----\nbody\n-----END " + "PRIVATE KEY-----"
+	outSec := d.out("KW-31")
+	writeResult(t, outSec, task.Result{
+		TaskID:        "KW-31",
+		Outcome:       task.ReadyForPR,
+		VerifySeconds: 9.5,
+		UIVerification: &uiverify.Result{
+			Provider: "maestro",
+			Platform: "ios",
+			Phase:    "verify",
+			Status:   uiverify.StatusPassed,
+			Summary:  "passed with " + pem,
+			ModelID:  "gemini-4",
+			Warnings: []string{"token " + tok, strings.Repeat("w", maxLeftText+50)},
+			Criteria: []uiverify.CriterionVerdict{
+				{
+					ID:            "V1",
+					Status:        uiverify.StatusPassedWithDeviation,
+					Observed:      "saw " + tok,
+					Deviation:     "dev " + pem,
+					EvidenceFiles: []string{"screenshots/01.png", "../escape.png", tok + ".png"},
+					ExecutedFlow:  "flows/check.yaml",
+				},
+			},
+			Artifacts: uiverify.ArtifactManifest{
+				Video:      "recording.mp4",
+				VideoBytes: 2048,
+				HarnessLog: "harness.log",
+				StepsLog:   "steps.log",
+				Screenshots: []uiverify.ScreenshotMeta{
+					{Path: "screenshots/01.png", Label: "label " + tok, CapturedBy: "verifier", SizeBytes: 512},
+					{Path: "../bad.png", Label: "ignored"},
+				},
+				Flows: []string{"flows/check.yaml", "/abs/bad.yaml"},
+			},
+		},
+	})
+	ls, err := d.Left("KW-31")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uv := ls.UIVerification
+	if uv == nil {
+		t.Fatal("Left(KW-31).UIVerification = nil")
+	}
+	if uv.Summary != leftWithheld {
+		t.Error("UIVerification.Summary not withheld (pem fixture)")
+	}
+	if len(uv.Warnings) != 2 || uv.Warnings[0] != leftWithheld {
+		t.Error("UIVerification.Warnings[0] not withheld (token fixture)")
+	}
+	if utf8.RuneCountInString(uv.Warnings[1]) != maxLeftText {
+		t.Errorf("UIVerification.Warnings[1] runes = %d; want %d", utf8.RuneCountInString(uv.Warnings[1]), maxLeftText)
+	}
+	if len(uv.Criteria) != 1 || uv.Criteria[0].Observed != leftWithheld || uv.Criteria[0].Deviation != leftWithheld {
+		t.Error("UIVerification.Criteria[0] observed/deviation not withheld (credential fixtures)")
+	}
+	if !reflect.DeepEqual(uv.Criteria[0].EvidenceFiles, []string{"screenshots/01.png"}) || uv.Criteria[0].ExecutedFlow != "flows/check.yaml" {
+		t.Errorf("UIVerification.Criteria[0] paths = %v / %q", uv.Criteria[0].EvidenceFiles, uv.Criteria[0].ExecutedFlow)
+	}
+	if uv.Artifacts.Video != "recording.mp4" || uv.Artifacts.HarnessLog != "harness.log" || uv.Artifacts.StepsLog != "steps.log" {
+		t.Errorf("UIVerification.Artifacts paths = %+v", uv.Artifacts)
+	}
+	if len(uv.Artifacts.Screenshots) != 1 || uv.Artifacts.Screenshots[0].Label != leftWithheld {
+		t.Error("UIVerification.Artifacts.Screenshots[0].Label not withheld (token fixture)")
+	}
+	if !reflect.DeepEqual(uv.Artifacts.Flows, []string{"flows/check.yaml"}) {
+		t.Errorf("UIVerification.Artifacts.Flows = %v", uv.Artifacts.Flows)
 	}
 }

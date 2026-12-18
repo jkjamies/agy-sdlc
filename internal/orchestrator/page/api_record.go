@@ -26,6 +26,7 @@ type apiRun struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
 
@@ -36,6 +37,7 @@ type apiTotal struct {
 	ReviewStats   apiReviewStats `json:"reviewStats"`
 	AgentSeconds  float64        `json:"agentSeconds"`
 	CheckSeconds  float64        `json:"checkSeconds"`
+	VerifySeconds float64        `json:"verifySeconds"`
 	ReviewSeconds float64        `json:"reviewSeconds"`
 }
 
@@ -340,24 +342,25 @@ type apiPastPass struct {
 }
 
 type apiRecordResponse struct {
-	Row             apiRecordRow        `json:"row"`
-	History         []apiEvent          `json:"history"`
-	Addressing      []apiAddressingItem `json:"addressing"`
-	Workflow        apiWorkflow         `json:"workflow"`
-	ActiveBanner    *apiActiveBanner    `json:"activeBanner,omitempty"`
-	Live            *apiLiveView        `json:"live,omitempty"`
-	LivePlan        *apiPlanView        `json:"livePlan,omitempty"`
-	Left            *apiRunLeft         `json:"left,omitempty"`
-	MultiPass       *apiMultiPass       `json:"multiPass,omitempty"`
-	PastPasses      []apiPastPass       `json:"pastPasses"`
-	CheckHistory    *apiCheckHistory    `json:"checkHistory,omitempty"`
-	ReviewHistory   *apiReviewHistory   `json:"reviewHistory,omitempty"`
-	PatchStats      *apiPatchStats      `json:"patchStats,omitempty"`
-	Problem         string              `json:"problem"`
-	ProgressProblem string              `json:"progressProblem"`
-	LiveRefresh     bool                `json:"liveRefresh"`
-	HasSetup        bool                `json:"hasSetup"`
-	Now             time.Time           `json:"now"`
+	Row             apiRecordRow         `json:"row"`
+	History         []apiEvent           `json:"history"`
+	Addressing      []apiAddressingItem  `json:"addressing"`
+	Workflow        apiWorkflow          `json:"workflow"`
+	ActiveBanner    *apiActiveBanner     `json:"activeBanner,omitempty"`
+	Live            *apiLiveView         `json:"live,omitempty"`
+	LivePlan        *apiPlanView         `json:"livePlan,omitempty"`
+	Left            *apiRunLeft          `json:"left,omitempty"`
+	MultiPass       *apiMultiPass        `json:"multiPass,omitempty"`
+	PastPasses      []apiPastPass        `json:"pastPasses"`
+	CheckHistory    *apiCheckHistory     `json:"checkHistory,omitempty"`
+	ReviewHistory   *apiReviewHistory    `json:"reviewHistory,omitempty"`
+	PatchStats      *apiPatchStats       `json:"patchStats,omitempty"`
+	Verification    *apiVerificationView `json:"verification,omitempty"`
+	Problem         string               `json:"problem"`
+	ProgressProblem string               `json:"progressProblem"`
+	LiveRefresh     bool                 `json:"liveRefresh"`
+	HasSetup        bool                 `json:"hasSetup"`
+	Now             time.Time            `json:"now"`
 }
 
 func (p *Page) apiRecord(w http.ResponseWriter, r *http.Request, id string) {
@@ -398,6 +401,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 			resp.MultiPass = &apiMP
 		}
 		resp.Problem = "Its files were cleared some days after it finished, as every finished record's are. The record stays, with its history and its runs' figures."
+		resp.Verification = p.buildAPIVerification(row, nil)
 		resp.Workflow = toAPIWorkflow(BuildWorkflow(row, nil))
 		resp.Row = toAPIRecordRow(row)
 		resp.LiveRefresh = row.live()
@@ -454,6 +458,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 		resp.ReviewHistory = rh
 		resp.PatchStats = ps
 	}
+	resp.Verification = p.buildAPIVerification(row, leftPtr)
 	resp.Workflow = toAPIWorkflow(BuildWorkflow(row, leftPtr))
 	resp.LiveRefresh = hasLive || row.live()
 
@@ -529,6 +534,7 @@ func toAPIRecordRow(r Row) apiRecordRow {
 			ReviewStats:   toAPIReviewStats(r.Total.ReviewStats),
 			AgentSeconds:  r.Total.AgentSeconds,
 			CheckSeconds:  r.Total.CheckSeconds,
+			VerifySeconds: r.Total.VerifySeconds,
 			ReviewSeconds: r.Total.ReviewSeconds,
 		},
 	}

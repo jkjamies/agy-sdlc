@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import type { ApiWorkflow, ApiWorkflowStage, WorkflowStageKind } from "../api/types";
 import { computeWorkflowLayout, type CycleArcLayout, type RolledStatus } from "./workflowLayout";
 
-export type RecordTabKey = "workflow" | "overview" | "checks" | "patch" | "passes";
+export type RecordTabKey = "workflow" | "overview" | "checks" | "verification" | "patch" | "passes";
 
 interface WorkflowDiagramProps {
   workflow: ApiWorkflow;

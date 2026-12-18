@@ -83,6 +83,10 @@ type Setup struct {
 	HydratorMCP func(f HydratorMCPForm) (string, error)
 	// HydratorMCPSync discovers standalone and plugin MCP tools and refreshes the local catalog cache.
 	HydratorMCPSync func(ctx context.Context) (string, error)
+	// Verifier saves top-level UI verifier and Maestro MCP driver settings.
+	Verifier func(f VerifierForm) (string, error)
+	// RepoVerify saves or disables per-repository ui_verify settings.
+	RepoVerify func(f RepoUIVerifyForm) (string, error)
 	// ScheduleSet saves a scheduled prompt, adding or updating it.
 	ScheduleSet func(f ScheduleForm) (string, error)
 	// ScheduleOn turns a scheduled prompt on or off.
@@ -127,6 +131,7 @@ type SetupState struct {
 	Repos           []RepoState
 	Agent           AgentModelState
 	Hydrator        HydratorState
+	Verifier        VerifierState
 	Schedules       []ScheduleState
 	Agy             AgyState
 	Problem         string // what keeps the configs from being read, if anything
@@ -388,6 +393,7 @@ type RepoState struct {
 	CustomBase           bool     // its base branch was explicitly saved by the owner
 	Configured           bool     // it has owner settings beyond what RepoState's own fields list
 	Starred              bool     // the owner keeps it at the top
+	UIVerify             RepoUIVerifyState
 	Problem              string
 }
 
@@ -401,7 +407,7 @@ func (r RepoState) NeedsAccount() bool {
 // CodeRabbitVerify switches.
 func (r RepoState) BaseSetUp() bool {
 	return r.Configured || r.CustomBase || len(r.Checks) > 0 || r.Model != "" || len(r.Reviewers) > 0 ||
-		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.Problem != "" || r.Ambiguous
+		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.UIVerify.Enabled || r.Problem != "" || r.Ambiguous
 }
 
 // OtherSetUp reports whether the repository is set up aside from being
@@ -619,16 +625,19 @@ type AgentModelState struct {
 	Default         string // the default; empty for Builtin
 	Plan            string // the plan model; empty falls back to the repo's model, Default, or BuiltinPlan
 	Hydrator        string // the hydrator model; empty falls back to BuiltinHydrator
+	Verify          string // the UI verifier model; empty falls back to Default or BuiltinVerify
 	Builtin         string // the built-in implementation default's name
 	BuiltinPlan     string // the built-in planning/triage default's name
 	BuiltinHydrator string // the built-in hydrator default's name
+	BuiltinVerify   string // the built-in UI verifier default's name
 	Rules           string // one rule a line, as the form takes them
 }
 
 // AgentModelForm is what the owner enters for it: the default, the plan
-// model, the hydrator model, and the rules, one a line, in place of those there.
+// model, the hydrator model, the UI verifier model, and the rules, one a line,
+// in place of those there.
 type AgentModelForm struct {
-	Default, Plan, Hydrator, Rules string
+	Default, Plan, Hydrator, Verify, Rules string
 }
 
 // HydratorState holds ticket context hydrator limits and MCP summary shown on the setup page.

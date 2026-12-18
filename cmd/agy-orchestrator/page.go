@@ -414,8 +414,9 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			}
 			return out, nil
 		},
-		Setup:    setup,
-		Identity: e.pageIdentityMap,
+		VerifyDir: dirs.VerifyDir,
+		Setup:     setup,
+		Identity:  e.pageIdentityMap,
 	}
 	p.Act = actWithNotify(o, q, between, stopping, actionWait, p.NotifyBoard)
 	if setup != nil && setup.OnReady != nil {

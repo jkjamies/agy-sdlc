@@ -17,6 +17,14 @@ if (typeof window !== "undefined") {
     });
   }
 
+  if (typeof globalThis.ResizeObserver !== "function") {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+
   // Node 26 exposes an experimental global localStorage without --localstorage-file
   // that lacks standard Storage methods under jsdom; provide a clean in-memory Storage.
   if (!window.localStorage || typeof window.localStorage.clear !== "function") {

@@ -50,7 +50,7 @@
   "linux": {
     "total": 90.1,
     "packages": {
-      "cmd/agy-orchestrator": 86.5,
+      "cmd/agy-orchestrator": 86.7,
       "cmd/agy-worker": 71.1,
       "internal/hydrator/hydrator": 83.9,
       "internal/orchestrator/doctor": 95.2,
