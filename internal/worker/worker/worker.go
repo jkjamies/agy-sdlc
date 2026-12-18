@@ -188,14 +188,15 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	}
 	var verifyStageDir string
 	verifierCfg := w.Verifier
-	if cfg.UIVerify != nil && cfg.UIVerify.Enabled() {
-		if w.VerifierConfig != nil {
-			loaded, verr := w.VerifierConfig()
-			if verr != nil {
-				return task.Result{}, fmt.Errorf("load verifier config: %w", verr)
-			}
-			verifierCfg = loaded
+	uiEnabled := cfg.UIVerify != nil && cfg.UIVerify.Enabled()
+	if uiEnabled && w.VerifierConfig != nil {
+		loaded, verr := w.VerifierConfig()
+		if verr != nil {
+			return task.Result{}, fmt.Errorf("load verifier config: %w", verr)
 		}
+		verifierCfg = loaded
+	}
+	if uiEnabled || len(t.ReproScreenshots) > 0 {
 		verifyStageDir, err = run.MakeVerifyDir()
 		if err != nil {
 			return task.Result{}, err
@@ -220,6 +221,9 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	deps.ContextDir = ctxDir
 	deps.VerifierConfig = verifierCfg
 	deps.VerifyStageDir = verifyStageDir
+	if len(t.ReproScreenshots) > 0 {
+		deps.ReproOutDir = filepath.Join(w.Layout.For(t.ID+"-repro").Out, "repro")
+	}
 	cleanMirror, err := w.configureMirrorDeps(ctx, q, claim, t, &deps)
 	if err != nil {
 		return task.Result{}, err

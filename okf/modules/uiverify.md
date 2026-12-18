@@ -51,8 +51,15 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   screenshots, `15m` default timeout).
 - **`Result`, `CriterionVerdict`, and `ArtifactManifest`:** structured verdict
   contract (`passed`, `passed_with_deviation`, `failed`, `unverifiable`)
-  requiring explicit `Deviation` explanations for `passed_with_deviation` and
-  clean relative `ValidArtifactRelPath` references.
+  requiring explicit `Deviation` explanations for `passed_with_deviation`,
+  clean relative `ValidArtifactRelPath` references, and optional
+  `ReproReplayStatus` (`passed`, `failed`, `skipped`) / `ReproReplaySummary`
+  recording post-edit Red→Green replay of a pre-planning reproducer flow.
+- **`ReproHypothesis` and `ReproResult` (`repro.go`):** bounded, credential-checked
+  pre-planning reproduction hypothesis (`Summary`, `Steps`, `Expected`,
+  `Observed`) and deterministic result (`reproduced`, `not_reproduced`,
+  `unverifiable`), requiring a `ValidateMaestroYAML`-clean `ReproFlow` and
+  `ReplayConfirmedRed: true` whenever `Status == "reproduced"`.
 - **`ValidateMaestroYAML`:** pure-stdlib fail-closed structural safety scanner
   covering ordinary block-style flows and single-line flow mappings/sequences
   while rejecting anchors, aliases, tags, complex keys, multi-line/unbalanced

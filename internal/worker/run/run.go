@@ -44,19 +44,25 @@ var SyncReminder = turn.SyncReminder
 
 // Deps are the effects the loop needs. Tests replace them.
 type Deps struct {
-	Agent      Agent
-	Reviewer   Reviewer
-	UIVerifier validator.UIVerifier
+	Agent        Agent
+	Reviewer     Reviewer
+	UIVerifier   validator.UIVerifier
+	UIReproducer UIReproducer
 	// VerifierConfig holds global UI verifier defaults (MCP server, tool
-	// allowlist, video recording, media limits) when UIVerifier is nil and
-	// cfg.UIVerify is enabled.
+	// allowlist, video recording, media limits) when UIVerifier/UIReproducer is
+	// nil and cfg.UIVerify is enabled.
 	VerifierConfig *uiverify.GlobalConfig
 	// VerifyStageDir is an optional task-scoped read-only directory where
-	// failing UI verification screenshots are staged for coding fix turns.
+	// failing UI verification and bug reproduction screenshots are staged for
+	// coding turns.
 	VerifyStageDir string
-	Clone          func(ctx context.Context, url, branch string, repo gitx.Repo) error
-	Exec           func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
-	Now            func() time.Time
+	// ReproOutDir optionally names the directory holding pre-planning bug
+	// reproduction artifacts (screenshots) to stage 0400 into VerifyStageDir
+	// for coding turns.
+	ReproOutDir string
+	Clone       func(ctx context.Context, url, branch string, repo gitx.Repo) error
+	Exec        func(ctx context.Context, dir string, env, argv []string, log io.Writer) error
+	Now         func() time.Time
 	// Sleep waits out a review the CLI refused for its rate limit; nil
 	// waits for real.
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -195,6 +201,8 @@ type runner struct {
 	activeReason      string
 	activeAddressing  []task.ProgressItem
 	uiCloser          func(context.Context)
+	reproducer        UIReproducer
+	stagedReproShots  []string
 	verifyTokensAdded int64
 }
 
@@ -243,25 +251,17 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		}
 	}
 	uiVerifier := d.UIVerifier
-	if uiVerifier == nil && cfg.UIVerify != nil && cfg.UIVerify.Enabled() && t.VerificationPlan != nil {
-		var global uiverify.GlobalConfig
-		if d.VerifierConfig != nil {
-			global = *d.VerifierConfig
-		} else if t.VerifierConfig != nil {
-			global = *t.VerifierConfig
+	r.reproducer = d.UIReproducer
+	needVerifier := uiVerifier == nil && t.VerificationPlan != nil
+	needReproducer := r.reproducer == nil && t.Kind == task.KindRepro
+	if (needVerifier || needReproducer) && cfg.UIVerify != nil && cfg.UIVerify.Enabled() {
+		rv := newRunnerUIVerifier(t, cfg, p, d)
+		if needVerifier {
+			uiVerifier = rv
 		}
-		stateRoot := filepath.Dir(filepath.Dir(p.Out))
-		rv := &runnerUIVerifier{
-			t:        t,
-			cfg:      cfg,
-			global:   global,
-			checkout: p.Checkout,
-			outDir:   p.Out,
-			lockDir:  filepath.Join(stateRoot, layout.LocksDir),
-			sandbox:  !d.UnsandboxedAgent,
-			fence:    d.Fence,
+		if needReproducer {
+			r.reproducer = rv
 		}
-		uiVerifier = rv
 		r.uiCloser = rv.Close
 	}
 	r.val = &validator.Validator{
@@ -327,6 +327,7 @@ func (r *runner) prompts() turn.Prompts {
 		SeedBaseSHA:      r.ws.Seed.BaseSHA,
 		CurrentBaseSHA:   r.res.BaseSHA,
 		PlanTargets:      r.ws.PlanTargets,
+		ReproScreenshots: r.stagedReproShots,
 	}
 }
 
@@ -384,7 +385,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		return r.finish(task.Failed, fmt.Sprintf("%s is at %s, not at %s where its threads were read; read them again",
 			branch, short(base), short(r.t.PR.HeadSHA)))
 	}
-	if r.t.Kind == task.KindNew && r.t.BaseSHA != "" && base != r.t.BaseSHA {
+	if (r.t.Kind == task.KindNew || r.t.Kind == task.KindRepro) && r.t.BaseSHA != "" && base != r.t.BaseSHA {
 		return r.finish(task.Failed, fmt.Sprintf("%s is at %s, not at pinned %s",
 			branch, short(base), short(r.t.BaseSHA)))
 	}
@@ -441,6 +442,9 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	if err := r.base.Capture(ctx); err != nil {
 		return r.finish(task.Failed, err.Error())
 	}
+	if r.t.Kind == task.KindRepro {
+		return r.executeRepro(ctx)
+	}
 	if r.t.Resume {
 		verifiedPatch, verifiedFiles, seedStop := r.ws.ApplySeed(ctx, branch)
 		if seedStop != nil {
@@ -472,6 +476,9 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		})
 	}
 	r.activeReason = r.initialAgentReason()
+	if len(r.t.ReproScreenshots) > 0 && r.d.ReproOutDir != "" && r.d.VerifyStageDir != "" {
+		r.stagedReproShots = workspace.StageReproScreenshots(r.d.ReproOutDir, r.d.VerifyStageDir, r.t.ReproScreenshots)
+	}
 	var prompt string
 	if r.t.Kind == task.KindResolve {
 		r.resolveTask, r.stagedChecks = r.ws.PrepareResolveChecks()

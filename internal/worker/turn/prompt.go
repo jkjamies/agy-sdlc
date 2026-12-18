@@ -86,6 +86,14 @@ var (
 	planTargetsHeaderUnchangedTemplate string
 	//go:embed prompts/plan_targets_header_drifted_no_sha.md
 	planTargetsHeaderDriftedNoSHATemplate string
+	//go:embed prompts/bug_repro.md
+	bugReproTemplate string
+	//go:embed prompts/bug_repro_summary.md
+	bugReproSummaryTemplate string
+	//go:embed prompts/bug_repro_flow.md
+	bugReproFlowTemplate string
+	//go:embed prompts/bug_repro_screenshots.md
+	bugReproScreenshotsTemplate string
 )
 
 // ContinuationText is the static prompt sent when resuming an interrupted agy
@@ -159,6 +167,7 @@ type Prompts struct {
 	SeedBaseSHA         string
 	CurrentBaseSHA      string
 	PlanTargets         []task.ResolvedPlanTarget
+	ReproScreenshots    []string
 	ManifestOnlyContext bool
 }
 
@@ -213,6 +222,10 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 			fmt.Fprintf(&b, strings.TrimSpace(verificationGoalsTemplate)+"\n", vf, vf, untrusted, vp)
 		}
 	}
+	if reproText := formatBugReproSection(t.ReproSummary, t.ReproFlow, p.ReproScreenshots); reproText != "" {
+		rf, rb := p.Fenced("BUG-REPRO", reproText)
+		fmt.Fprintf(&b, strings.TrimSpace(bugReproTemplate)+"\n", t.BaseRef, rf, rf, untrusted, rb)
+	}
 	if len(p.PlanTargets) > 0 {
 		b.WriteString(p.formatPlanTargetsSection(t))
 	}
@@ -220,6 +233,40 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, ticketEditScope)
 	b.WriteString(briefFooter)
 	return b.String()
+}
+
+func formatBugReproSection(summary, flow string, stagedShots []string) string {
+	var b strings.Builder
+	if s := scrubBlock(strings.TrimSpace(summary)); s != "" {
+		fmt.Fprintf(&b, bugReproSummaryTemplate, s)
+	}
+	if f := scrubBlock(strings.TrimSpace(flow)); f != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, bugReproFlowTemplate, f)
+	}
+	var shotLines strings.Builder
+	for _, p := range stagedShots {
+		if clean := scrubText(strings.TrimSpace(p)); clean != "" {
+			fmt.Fprintf(&shotLines, "- %s\n", clean)
+		}
+	}
+	if shotLines.Len() > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, bugReproScreenshotsTemplate, strings.TrimRight(shotLines.String(), "\n"))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func scrubBlock(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = scrubText(line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ResumeBrief appends the previous run's checkpoint context to brief so a

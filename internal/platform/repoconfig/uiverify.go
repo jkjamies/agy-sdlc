@@ -56,6 +56,9 @@ type UIVerifyConfig struct {
 	// StrictDeviations holds the PR as a draft whenever a criterion ends in
 	// passed_with_deviation instead of proceeding with a PR callout.
 	StrictDeviations bool `json:"strict_deviations,omitempty"`
+	// ReproduceBugs enables opt-in pre-planning bug reproduction on clean
+	// base_branch for bugfix tickets before planning begins (false by default).
+	ReproduceBugs bool `json:"reproduce_bugs,omitempty"`
 	// MaxVerifyFixes bounds coding fix rounds triggered by failed UI
 	// verification (nil means DefaultVerifyFixes = 1; 0 disables fix rounds).
 	MaxVerifyFixes *int `json:"max_verify_fixes,omitempty"`
@@ -75,6 +78,12 @@ func (u *UIVerifyConfig) Enabled() bool {
 		return false
 	}
 	return strings.TrimSpace(u.Mode) != uiverify.ModeOff
+}
+
+// ReproEnabled reports whether pre-planning bug reproduction is enabled for
+// this repository.
+func (u *UIVerifyConfig) ReproEnabled() bool {
+	return u.Enabled() && u.ReproduceBugs
 }
 
 // EffectiveMode returns u.Mode, or fallback (default "gate") when unset.

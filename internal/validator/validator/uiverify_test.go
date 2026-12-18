@@ -121,6 +121,7 @@ func TestUIVerifyGateRetryThenHoldAndResolveDeltas(t *testing.T) {
 		Mode:     uiverify.ModeGate,
 	}
 	v, _ := setupUIVerifyValidator(t, uv, ui, true)
+	v.Task.ReproFlow = "appId: com.example.app\n---\n- launchApp\n- assertVisible: Saved\n"
 	v.StageVerifyFeedback = func(uiverify.Result) []string { return []string{"/tmp/agy-verify-x/after.png"} }
 
 	// Attempt 1: fails -> KindRetry with 1 fix round allowed by default, staged screenshot & deltas passed.
@@ -132,8 +133,8 @@ func TestUIVerifyGateRetryThenHoldAndResolveDeltas(t *testing.T) {
 	if len(out1.FixItems) != 1 || out1.FixItems[0].Where != "V1" {
 		t.Fatalf("fix items = %+v", out1.FixItems)
 	}
-	if len(ui.calls) != 1 || len(ui.calls[0].ReviewDeltas) != 2 {
-		t.Fatalf("expected 2 review deltas on resolve round, got %+v", ui.calls)
+	if len(ui.calls) != 1 || len(ui.calls[0].ReviewDeltas) != 2 || ui.calls[0].ReproFlow != v.Task.ReproFlow {
+		t.Fatalf("expected 2 review deltas and forwarded ReproFlow, got %+v", ui.calls)
 	}
 
 	// Attempt 2: fails again -> exhausted default max_verify_fixes=1 -> NeedsHuman with patch.

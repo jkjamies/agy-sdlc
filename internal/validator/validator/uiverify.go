@@ -18,6 +18,7 @@ type UIVerifyRequest struct {
 	Attempt      int
 	Plan         *uiverify.Plan
 	ReviewDeltas []string
+	ReproFlow    string
 }
 
 // UIVerifyResponse is the validated outcome, token usage, and wall-clock time
@@ -52,6 +53,7 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 		Attempt:      attempt,
 		Plan:         v.Task.VerificationPlan,
 		ReviewDeltas: v.resolveReviewDeltas(),
+		ReproFlow:    v.Task.ReproFlow,
 	})
 	elapsed := resp.Elapsed
 	if elapsed <= 0 {

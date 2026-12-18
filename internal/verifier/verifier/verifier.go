@@ -37,6 +37,12 @@ var systemPromptTemplate string
 //go:embed prompts/review_deltas.md
 var reviewDeltasSection string
 
+//go:embed prompts/repro_replay.md
+var reproReplaySection string
+
+//go:embed prompts/repro_replay_skipped.md
+var reproReplaySkippedSection string
+
 const verdictJSONSchema = `{
   "type": "object",
   "required": ["status", "summary", "criteria"],
@@ -83,6 +89,7 @@ type Request struct {
 	TicketSummary    string
 	Plan             *uiverify.Plan
 	ReviewDeltas     []string
+	ReproFlow        string
 	CheckoutDir      string
 	VerifyDir        string
 	Provider         string
@@ -190,7 +197,37 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	prompt := v.buildBlindPrompt(req, plan, sess.Device(), attempt)
+	var replayStatus, replaySummary, replayOutput string
+	if flowYAML := strings.TrimSpace(req.ReproFlow); flowYAML != "" {
+		if err := uiverify.ValidateMaestroYAML(flowYAML, req.AllowRunScript); err != nil {
+			replayStatus = uiverify.ReplayStatusSkipped
+			replaySummary = scrubLine("repro.yaml skipped: " + err.Error())
+			warnings = append(warnings, replaySummary)
+		} else if rules := secretscan.Found(flowYAML); len(rules) > 0 {
+			replayStatus = uiverify.ReplayStatusSkipped
+			replaySummary = fmt.Sprintf("repro.yaml skipped: matched credential rule %s", rules[0])
+			warnings = append(warnings, replaySummary)
+		} else {
+			flowAbs := filepath.Join(req.VerifyDir, "repro.yaml")
+			if werr := writeFileAtomic(flowAbs, []byte(flowYAML+"\n")); werr != nil {
+				replayStatus = uiverify.ReplayStatusSkipped
+				replaySummary = scrubLine("write repro.yaml: " + werr.Error())
+				warnings = append(warnings, replaySummary)
+			} else {
+				out, rerr := sess.ReplayFlow(ctx, req.VerifyDir, "repro.yaml", req.AllowRunScript)
+				replayOutput = clipBytes(scrubBlock(string(out)), uiverify.MaxReproReplayOutBytes)
+				if rerr == nil {
+					replayStatus = uiverify.ReplayStatusPassed
+					replaySummary = "deterministic repro.yaml replay passed (Red -> Green)"
+				} else {
+					replayStatus = uiverify.ReplayStatusFailed
+					replaySummary = scrubLine("deterministic repro.yaml replay failed: " + rerr.Error())
+				}
+			}
+		}
+	}
+
+	prompt := v.buildBlindPrompt(req, plan, sess.Device(), attempt, replayStatus, replaySummary, replayOutput)
 	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 		VerifyDir:    req.VerifyDir,
 		Prompt:       prompt,
@@ -234,15 +271,17 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	}
 
 	res := v.evaluateTurn(evalInput{
-		req:      req,
-		plan:     plan,
-		provider: provider,
-		platform: sess.Platform(),
-		elapsed:  elapsed,
-		turnRes:  turnRes,
-		turnErr:  turnErr,
-		manifest: manifest,
-		warnings: warnings,
+		req:           req,
+		plan:          plan,
+		provider:      provider,
+		platform:      sess.Platform(),
+		elapsed:       elapsed,
+		turnRes:       turnRes,
+		turnErr:       turnErr,
+		manifest:      manifest,
+		warnings:      warnings,
+		replayStatus:  replayStatus,
+		replaySummary: replaySummary,
 	})
 
 	if err := writeVerificationJSON(filepath.Join(req.VerifyDir, "verification.json"), res); err != nil {
@@ -259,25 +298,29 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 }
 
 type evalInput struct {
-	req      Request
-	plan     *uiverify.Plan
-	provider string
-	platform string
-	elapsed  time.Duration
-	turnRes  driver.TurnResult
-	turnErr  error
-	manifest uiverify.ArtifactManifest
-	warnings []string
+	req           Request
+	plan          *uiverify.Plan
+	provider      string
+	platform      string
+	elapsed       time.Duration
+	turnRes       driver.TurnResult
+	turnErr       error
+	manifest      uiverify.ArtifactManifest
+	warnings      []string
+	replayStatus  string
+	replaySummary string
 }
 
 func (v Verifier) evaluateTurn(in evalInput) uiverify.Result {
 	base := uiverify.Result{
-		Provider:       in.provider,
-		Platform:       in.platform,
-		Phase:          uiverify.PhaseVerify,
-		Artifacts:      in.manifest,
-		ModelID:        strings.TrimSpace(in.req.Model),
-		ElapsedSeconds: in.elapsed.Seconds(),
+		Provider:           in.provider,
+		Platform:           in.platform,
+		Phase:              uiverify.PhaseVerify,
+		ReproReplayStatus:  in.replayStatus,
+		ReproReplaySummary: in.replaySummary,
+		Artifacts:          in.manifest,
+		ModelID:            strings.TrimSpace(in.req.Model),
+		ElapsedSeconds:     in.elapsed.Seconds(),
 	}
 
 	if in.turnErr != nil {
@@ -394,7 +437,7 @@ func (v Verifier) infraFailure(req Request, provider, platform string, attempt i
 	return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}
 }
 
-func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, dev driver.DeviceInfo, attempt int) string {
+func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, dev driver.DeviceInfo, attempt int, replayStatus, replaySummary, replayOutput string) string {
 	sys := strings.NewReplacer(
 		"{{VERIFY_DIR}}", req.VerifyDir,
 		"{{PLATFORM}}", dev.Platform,
@@ -413,6 +456,27 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, dev driver.
 	b.WriteString(v.fence("TICKET", scrubBlock(ticketText)))
 	b.WriteString("\n\n## Upfront Verification Plan\n")
 	b.WriteString(v.fence("VERIFICATION-PLAN", scrubBlock(plan.FormatText())))
+
+	if replayStatus != "" {
+		b.WriteString("\n\n")
+		if replayStatus == uiverify.ReplayStatusSkipped {
+			b.WriteString(strings.TrimSpace(reproReplaySkippedSection))
+		} else {
+			b.WriteString(strings.TrimSpace(reproReplaySection))
+		}
+		b.WriteString("\n")
+		var rbody strings.Builder
+		fmt.Fprintf(&rbody, "Replay status: %s\nSummary: %s\n", replayStatus, replaySummary)
+		if replayOutput != "" {
+			fmt.Fprintf(&rbody, "\nReplay output:\n%s\n", replayOutput)
+		}
+		if replayStatus != uiverify.ReplayStatusSkipped {
+			if flow := strings.TrimSpace(req.ReproFlow); flow != "" {
+				fmt.Fprintf(&rbody, "\nReplayed repro.yaml:\n%s\n", flow)
+			}
+		}
+		b.WriteString(v.fence("REPRO-REPLAY", scrubBlock(strings.TrimSpace(rbody.String()))))
+	}
 
 	var deltas []string
 	for _, d := range req.ReviewDeltas {
@@ -529,14 +593,5 @@ func scrubLines(in []string) []string {
 }
 
 func writeVerificationJSON(path string, res uiverify.Result) error {
-	b, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, layout.FileMode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeJSONAtomic(path, res)
 }

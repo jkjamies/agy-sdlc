@@ -15,6 +15,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
@@ -22,10 +23,12 @@ import (
 // existing branch.
 type Kind string
 
-// The kinds of task: new work, and the resolving of review threads.
+// The kinds of task: new work, resolving review threads, and pre-planning bug
+// reproduction on clean base_branch.
 const (
 	KindNew     Kind = "new"
 	KindResolve Kind = "resolve"
+	KindRepro   Kind = "repro"
 )
 
 // Triage risk tiers carried on a Task.
@@ -73,8 +76,21 @@ type Task struct {
 	// agreed upon during planning and frozen on approval. Like the ticket and
 	// plan, it is untrusted text.
 	VerificationPlan *uiverify.Plan `json:"verification_plan,omitempty"`
-	// VerifyModel names the model agy runs blind UI verification on when
-	// ui_verify is enabled; empty falls back to DefaultVerifyModel.
+	// ReproHypothesis holds the triage reproduction hint for a KindRepro task.
+	ReproHypothesis *uiverify.ReproHypothesis `json:"repro_hypothesis,omitempty"`
+	// ReproFlow holds the validated Maestro YAML flow captured on base_branch
+	// during pre-planning reproduction, replayed deterministically (Red->Green)
+	// after CodeRabbit review on coding runs.
+	ReproFlow string `json:"repro_flow,omitempty"`
+	// ReproSummary holds the scrubbed reproduction summary passed as untrusted
+	// BUG-REPRO context into coding agent briefs.
+	ReproSummary string `json:"repro_summary,omitempty"`
+	// ReproScreenshots names clean relative screenshot paths from the repro
+	// artifact directory to stage 0400 read-only for coding agent inspection.
+	ReproScreenshots []string `json:"repro_screenshots,omitempty"`
+	// VerifyModel names the model agy runs blind UI verification and bug
+	// reproduction on when ui_verify is enabled; empty falls back to
+	// DefaultVerifyModel.
 	VerifyModel string `json:"verify_model,omitempty"`
 	// VerifierConfig carries global UI verifier settings (MCP server, tool
 	// allowlist, video recording default, and media limits) resolved from
@@ -234,8 +250,11 @@ const DefaultVerifyModel = repoconfig.DefaultVerifyModel
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
 // PassMode describes the worker pass's execution mode ("implementing",
-// "continue", or "fix round K").
+// "continue", "reproducing", or "fix round K").
 func (t Task) PassMode() string {
+	if t.Kind == KindRepro {
+		return "reproducing"
+	}
 	if t.Kind == KindResolve {
 		if t.PR != nil && t.PR.Round > 0 {
 			return fmt.Sprintf("fix round %d", t.PR.Round)
@@ -447,8 +466,8 @@ func (t Task) Validate() error {
 	if !ValidID(t.ID) {
 		errs = append(errs, fmt.Errorf("id %q must match %s", t.ID, idPattern))
 	}
-	if t.Kind != KindNew && t.Kind != KindResolve {
-		errs = append(errs, fmt.Errorf("kind %q must be %q or %q", t.Kind, KindNew, KindResolve))
+	if t.Kind != KindNew && t.Kind != KindResolve && t.Kind != KindRepro {
+		errs = append(errs, fmt.Errorf("kind %q must be %q, %q, or %q", t.Kind, KindNew, KindResolve, KindRepro))
 	}
 	switch t.Risk {
 	case "", RiskLow, RiskMedium, RiskHigh:
@@ -495,8 +514,8 @@ func (t Task) Validate() error {
 		if !mirrorKeyPattern.MatchString(t.MirrorKey) {
 			errs = append(errs, fmt.Errorf("mirror_key %q is not a valid mirror key", t.MirrorKey))
 		}
-		if t.Kind == KindNew && t.BaseSHA == "" {
-			errs = append(errs, errors.New("a mirrored new task needs base_sha"))
+		if (t.Kind == KindNew || t.Kind == KindRepro) && t.BaseSHA == "" {
+			errs = append(errs, fmt.Errorf("a mirrored %s task needs base_sha", t.Kind))
 		}
 	}
 	if t.Ticket.Title == "" && t.Ticket.Body == "" {
@@ -516,6 +535,37 @@ func (t Task) Validate() error {
 	if t.VerificationPlan != nil {
 		if err := t.VerificationPlan.Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("verification_plan: %w", err))
+		}
+	}
+	if t.ReproHypothesis != nil {
+		if err := t.ReproHypothesis.Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("repro_hypothesis: %w", err))
+		}
+	}
+	if t.ReproFlow != "" {
+		allowScript := t.RepoConfig.UIVerify != nil && t.RepoConfig.UIVerify.AllowRunScript
+		if len(t.ReproFlow) > uiverify.MaxReproFlowBytes {
+			errs = append(errs, fmt.Errorf("repro_flow is %d bytes; at most %d", len(t.ReproFlow), uiverify.MaxReproFlowBytes))
+		} else if err := uiverify.ValidateMaestroYAML(t.ReproFlow, allowScript); err != nil {
+			errs = append(errs, fmt.Errorf("repro_flow: %w", err))
+		} else if rules := secretscan.Found(t.ReproFlow); len(rules) > 0 {
+			errs = append(errs, fmt.Errorf("repro_flow matched credential rule %s", rules[0]))
+		}
+	}
+	if t.ReproSummary != "" {
+		if len(t.ReproSummary) > uiverify.MaxReproSummaryBytes {
+			errs = append(errs, fmt.Errorf("repro_summary is %d bytes; at most %d", len(t.ReproSummary), uiverify.MaxReproSummaryBytes))
+		} else if rules := secretscan.Found(t.ReproSummary); len(rules) > 0 {
+			errs = append(errs, fmt.Errorf("repro_summary matched credential rule %s", rules[0]))
+		}
+	}
+	if len(t.ReproScreenshots) > uiverify.MaxReproScreenshots {
+		errs = append(errs, fmt.Errorf("repro_screenshots has %d items; at most %d", len(t.ReproScreenshots), uiverify.MaxReproScreenshots))
+	} else {
+		for i, rel := range t.ReproScreenshots {
+			if !uiverify.ValidArtifactRelPath(rel) {
+				errs = append(errs, fmt.Errorf("repro_screenshots[%d] is not a clean relative path", i))
+			}
 		}
 	}
 	if t.VerifyModel != "" && !ValidModel(t.VerifyModel) {

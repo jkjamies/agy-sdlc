@@ -34,13 +34,20 @@ func TestUIVerifyConfigValidationAndHelpers(t *testing.T) {
 		Timeout:          Duration(20 * time.Minute),
 		Model:            "gemini-4-hydrogen-high",
 	}
-	if !valid.Enabled() || valid.EffectiveMode("") != uiverify.ModeGate || valid.EffectiveMode(uiverify.ModeAdvisory) != uiverify.ModeAdvisory || valid.VerifyFixes() != 2 || valid.EffectiveTimeout(0) != 20*time.Minute {
+	if !valid.Enabled() || valid.ReproEnabled() || valid.EffectiveMode("") != uiverify.ModeGate || valid.EffectiveMode(uiverify.ModeAdvisory) != uiverify.ModeAdvisory || valid.VerifyFixes() != 2 || valid.EffectiveTimeout(0) != 20*time.Minute {
 		t.Fatalf("unexpected helpers: %+v", valid)
+	}
+	valid.ReproduceBugs = true
+	if !valid.ReproEnabled() || nilCfg.ReproEnabled() {
+		t.Fatalf("unexpected ReproEnabled: valid=%t nil=%t", valid.ReproEnabled(), nilCfg.ReproEnabled())
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid.Validate() = %v", err)
 	}
 	cp := valid.Clone()
+	if !cp.ReproduceBugs {
+		t.Fatal("Clone() dropped ReproduceBugs")
+	}
 	cp.Build[0][0] = "mutated"
 	*cp.MaxVerifyFixes = 5
 	if valid.Build[0][0] == "mutated" || *valid.MaxVerifyFixes == 5 {

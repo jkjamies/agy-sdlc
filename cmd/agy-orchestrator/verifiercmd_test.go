@@ -40,7 +40,7 @@ func TestVerifierAndRepoVerifyCLI(t *testing.T) {
 	if code, err := repoCmd([]string{"verify", "mobile-app"}); code != 0 || err != nil {
 		t.Fatalf("repo verify print off = %d, %v", code, err)
 	}
-	if code, err := repoCmd([]string{"verify", "mobile-app", "--provider", "maestro", "--platform", "ios", "--app-id", "com.example.mobile", "--device", "iPhone 16 Pro", "--build", "xcodebuild -scheme App", "--max-verify-fixes", "2", "--strict-deviations=true", "--timeout", "12m", "--model", "gemini-4-hydrogen-high"}); code != 0 || err != nil {
+	if code, err := repoCmd([]string{"verify", "mobile-app", "--provider", "maestro", "--platform", "ios", "--app-id", "com.example.mobile", "--device", "iPhone 16 Pro", "--build", "xcodebuild -scheme App", "--max-verify-fixes", "2", "--strict-deviations=true", "--reproduce-bugs=true", "--timeout", "12m", "--model", "gemini-4-hydrogen-high"}); code != 0 || err != nil {
 		t.Fatalf("repo verify set = %d, %v", code, err)
 	}
 	if code, err := repoCmd([]string{"verify", "mobile-app"}); code != 0 || err != nil {
@@ -50,7 +50,7 @@ func TestVerifierAndRepoVerifyCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig after repo verify = %v", err)
 	}
-	if c.GitHub[0].UIVerify == nil || !c.GitHub[0].UIVerify.Enabled() || c.GitHub[0].UIVerify.AppID != "com.example.mobile" || c.GitHub[0].UIVerify.VerifyFixes() != 2 || !c.GitHub[0].UIVerify.StrictDeviations {
+	if c.GitHub[0].UIVerify == nil || !c.GitHub[0].UIVerify.Enabled() || !c.GitHub[0].UIVerify.ReproEnabled() || c.GitHub[0].UIVerify.AppID != "com.example.mobile" || c.GitHub[0].UIVerify.VerifyFixes() != 2 || !c.GitHub[0].UIVerify.StrictDeviations {
 		t.Fatalf("saved repo ui_verify = %+v", c.GitHub[0].UIVerify)
 	}
 	if code, err := repoCmd([]string{"verify", "mobile-app", "--off"}); code != 0 || err != nil {

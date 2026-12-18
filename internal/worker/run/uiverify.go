@@ -28,17 +28,21 @@ func MakeVerifyDir() (string, error) {
 // and closing it (shutting down the simulator/emulator only if booted by the
 // harness) when the task run finishes.
 type runnerUIVerifier struct {
-	t        task.Task
-	cfg      repoconfig.Config
-	global   uiverify.GlobalConfig
-	checkout string
-	outDir   string
-	lockDir  string
-	sandbox  bool
-	fence    func(label string) string
+	t          task.Task
+	cfg        repoconfig.Config
+	global     uiverify.GlobalConfig
+	checkout   string
+	outDir     string
+	lockDir    string
+	stateRoot  string
+	workRoot   string
+	contextDir string
+	sandbox    bool
+	fence      func(label string) string
 
 	openSessionFn func(context.Context, driver.SessionConfig) (*driver.Session, error)
 	verifyFn      func(context.Context, verifier.Request) (verifier.Response, error)
+	reproFn       func(context.Context, verifier.ReproRequest) (verifier.ReproResponse, error)
 
 	mu   sync.Mutex
 	sess *driver.Session
@@ -48,12 +52,16 @@ func (u *runnerUIVerifier) verifyDir() string {
 	return filepath.Join(u.outDir, "verify")
 }
 
+func (u *runnerUIVerifier) reproDir() string {
+	return filepath.Join(u.outDir, "repro")
+}
+
 func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyRequest) (validator.UIVerifyResponse, error) {
 	uv := u.cfg.UIVerify
 	if uv == nil || !uv.Enabled() {
 		return validator.UIVerifyResponse{}, nil
 	}
-	sess, err := u.ensureSession(ctx, uv)
+	sess, err := u.ensureSession(ctx, uv, u.verifyDir())
 	if err != nil {
 		return validator.UIVerifyResponse{}, err
 	}
@@ -82,6 +90,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 		TicketSummary:    u.t.Ticket.Body,
 		Plan:             req.Plan,
 		ReviewDeltas:     req.ReviewDeltas,
+		ReproFlow:        req.ReproFlow,
 		CheckoutDir:      u.checkout,
 		VerifyDir:        vdir,
 		Provider:         uv.Provider,
@@ -122,7 +131,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 	}, nil
 }
 
-func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIVerifyConfig) (*driver.Session, error) {
+func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIVerifyConfig, closeDir string) (*driver.Session, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.sess != nil {
@@ -139,7 +148,7 @@ func (u *runnerUIVerifier) ensureSession(ctx context.Context, uv *repoconfig.UIV
 		LockDir:  u.lockDir,
 		Sandbox:  u.sandbox,
 		Limits:   u.global.Limits,
-		CloseDir: u.verifyDir(),
+		CloseDir: closeDir,
 	})
 	if err != nil {
 		return nil, err

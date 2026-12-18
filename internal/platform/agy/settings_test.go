@@ -960,3 +960,60 @@ func TestVerifySettings(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifySettingsWithDirs(t *testing.T) {
+	base := t.TempDir()
+	stateRoot := filepath.Join(base, "state")
+	workRoot := filepath.Join(base, "work")
+	ctxDir := filepath.Join(base, "ctx")
+	for _, dir := range []string{stateRoot, workRoot, ctxDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	raw, err := VerifySettingsWithDirs([]string{"maestro/take_screenshot"}, stateRoot, workRoot, ctxDir)
+	if err != nil {
+		t.Fatalf("VerifySettingsWithDirs = %v", err)
+	}
+	var got inlineSettings
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolPermission != "request-review" {
+		t.Fatalf("toolPermission = %q, want request-review", got.ToolPermission)
+	}
+	if !slices.Contains(got.Permissions.Allow, "mcp(maestro/take_screenshot)") {
+		t.Fatalf("missing MCP allow: %q", got.Permissions.Allow)
+	}
+	if !slices.Contains(got.Permissions.Allow, "read_file("+ctxDir+")") {
+		t.Fatalf("missing read_file allow for ctxDir: %q", got.Permissions.Allow)
+	}
+	if slices.Contains(got.Permissions.Deny, "read_file(*)") {
+		t.Fatalf("must not deny read_file(*) when readOnlyDirs supplied: %q", got.Permissions.Deny)
+	}
+	for _, want := range []string{
+		"write_file(*)",
+		"command(*)",
+		"read_url(*)",
+		"read_file(.env*)",
+		"read_file(" + stateRoot + ")",
+		"read_file(" + workRoot + ")",
+		"write_file(" + ctxDir + ")",
+	} {
+		if !slices.Contains(got.Permissions.Deny, want) {
+			t.Errorf("deny missing %q: %q", want, got.Permissions.Deny)
+		}
+	}
+
+	// Error branches: bad state root, bad work root, overlapping/invalid readOnlyDir.
+	if _, err := VerifySettingsWithDirs([]string{"maestro/take_screenshot"}, "relative/state", workRoot, ctxDir); err == nil {
+		t.Error("expected error for relative stateRoot")
+	}
+	if _, err := VerifySettingsWithDirs([]string{"maestro/take_screenshot"}, stateRoot, "relative/work", ctxDir); err == nil {
+		t.Error("expected error for relative workRoot")
+	}
+	if _, err := VerifySettingsWithDirs([]string{"maestro/take_screenshot"}, stateRoot, workRoot, filepath.Join(stateRoot, "leak")); err == nil {
+		t.Error("expected error for readOnlyDir overlapping stateRoot")
+	}
+}

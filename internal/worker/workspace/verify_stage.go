@@ -86,6 +86,55 @@ func StageVerifyScreenshots(verifyOutDir, stageDir string, res uiverify.Result) 
 	return staged
 }
 
+// StageReproScreenshots copies clean relative repro screenshots from
+// reproOutDir into stageDir as 0400 read-only files (up to
+// uiverify.MaxReproScreenshots) so a coding turn can inspect them via read_file
+// without write access to out/.
+func StageReproScreenshots(reproOutDir, stageDir string, relPaths []string) []string {
+	if reproOutDir == "" || stageDir == "" || len(relPaths) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(reproOutDir)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+
+	seen := map[string]bool{}
+	var staged []string
+	for i, rel := range relPaths {
+		if len(staged) >= uiverify.MaxReproScreenshots {
+			break
+		}
+		if !uiverify.ValidArtifactRelPath(rel) || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		ext := filepath.Ext(rel)
+		if !slices.Contains([]string{".png", ".jpg", ".jpeg"}, ext) {
+			continue
+		}
+		data, cut, err := readRootRegular(root, rel, maxStagedVerifyShotBytes, false)
+		if err != nil || cut || len(data) == 0 {
+			continue
+		}
+		dstName := fmt.Sprintf("repro-%02d-%s", i+1, filepath.Base(rel))
+		dstPath := filepath.Join(stageDir, dstName)
+		_ = os.Remove(dstPath)
+		if err := os.WriteFile(dstPath, data, 0o400); err != nil {
+			continue
+		}
+		staged = append(staged, dstPath)
+	}
+	return staged
+}
+
+// ArchiveReproDir copies regular bug-reproduction artifacts from srcReproDir
+// into dstReproDir via os.OpenRoot.
+func ArchiveReproDir(srcReproDir, dstReproDir string) {
+	ArchiveVerifyDir(srcReproDir, dstReproDir)
+}
+
 // ArchiveVerifyDir copies regular verification artifacts from srcVerifyDir into
 // dstVerifyDir via os.OpenRoot so attempt archives preserve verification media.
 func ArchiveVerifyDir(srcVerifyDir, dstVerifyDir string) {

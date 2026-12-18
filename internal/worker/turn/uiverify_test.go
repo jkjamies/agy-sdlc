@@ -36,3 +36,44 @@ func TestBriefIncludesFencedVerificationGoals(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefIncludesFencedBugReproSection(t *testing.T) {
+	p := Prompts{
+		Fence:            func(label string) string { return label + "-FIXED" },
+		ReproScreenshots: []string{"/tmp/agy-verify-x/repro-01-bug.png"},
+	}
+	tk := task.Task{
+		ID:           "APP-2",
+		Kind:         task.KindNew,
+		Repo:         "app",
+		BaseRef:      "main",
+		Ticket:       task.Ticket{Key: "APP-2", Title: "Fix freeze", Body: "Button freezes"},
+		Plan:         "Guard blank password.",
+		ReproSummary: "Reproduced freeze on base_branch.",
+		ReproFlow:    "appId: com.example.app\n---\n- launchApp\n- tapOn: Sign In\n",
+	}
+	brief := p.Brief(tk, repoconfig.Config{Name: "app"}, "/work/app", nil)
+	for _, want := range []string{
+		"<<<BUG-REPRO-FIXED",
+		"Reproduced freeze on base_branch.",
+		"appId: com.example.app",
+		"/tmp/agy-verify-x/repro-01-bug.png",
+		"BUG-REPRO-FIXED>>>",
+	} {
+		if !strings.Contains(brief, want) {
+			t.Errorf("Brief missing %q:\n%s", want, brief)
+		}
+	}
+
+	// Credentials in ReproSummary or ReproFlow must be redacted before leaving the machine.
+	fakeToken := "ghp_" + strings.Repeat("123456", 6)
+	tk.ReproSummary = "Observed leak " + fakeToken
+	tk.ReproFlow = "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n"
+	scrubbedBrief := p.Brief(tk, repoconfig.Config{Name: "app"}, "/work/app", nil)
+	if strings.Contains(scrubbedBrief, fakeToken) {
+		t.Fatal("Brief leaked synthetic GitHub token fixture from BUG-REPRO section")
+	}
+	if !strings.Contains(scrubbedBrief, "[credential withheld: GitHub token]") {
+		t.Fatal("Brief missing credential withheld placeholder in BUG-REPRO section")
+	}
+}
