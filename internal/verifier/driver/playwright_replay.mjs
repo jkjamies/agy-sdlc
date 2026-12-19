@@ -635,35 +635,55 @@ function writeDiagnostics(diagFile, diagnostics) {
   }
 }
 
-async function loadPlaywright() {
-  // Resolve Playwright strictly from the administrator-controlled Node
-  // installation prefix and verify the resolved realpath stays inside it
-  // so ancestor directories around temp staging paths are never searched.
-  const rawPrefix = path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules");
-  let trustedRoot;
-  try {
-    trustedRoot = fs.realpathSync(rawPrefix);
-  } catch {
-    return null;
+function trustedNodeModuleRoots() {
+  const candidates = [
+    path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules"),
+  ];
+  // Homebrew installs Node under <prefix>/Cellar/node[@ver]/<ver>/bin/node
+  // while `npm install -g` writes to <prefix>/lib/node_modules.
+  const cellarMatch = /^(.*)\/Cellar\/node(?:@[^/]+)?\/[^/]+\/bin\/node$/.exec(process.execPath);
+  if (cellarMatch && cellarMatch[1]) {
+    candidates.push(path.resolve(cellarMatch[1], "lib", "node_modules"));
   }
-  const req = createRequire(path.join(trustedRoot, "__agy_resolve__.cjs"));
-  for (const modName of ["playwright", "playwright-core"]) {
+  const roots = [];
+  for (const dir of candidates) {
     try {
-      const resolved = req.resolve(modName, { paths: [trustedRoot] });
-      const realMod = fs.realpathSync(resolved);
-      const rel = path.relative(trustedRoot, realMod);
-      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
-        continue;
-      }
-      const mod = await import(pathToFileURL(realMod).href);
-      if (mod?.chromium) {
-        return mod;
-      }
-      if (mod?.default?.chromium) {
-        return mod.default;
+      const real = fs.realpathSync(dir);
+      if (!roots.includes(real)) {
+        roots.push(real);
       }
     } catch {
-      // try next package name
+      // ignore missing candidate root
+    }
+  }
+  return roots;
+}
+
+async function loadPlaywright() {
+  // Resolve Playwright strictly from the administrator-controlled Node
+  // installation prefix (and Homebrew prefix for Cellar Node) and verify the
+  // resolved realpath stays inside that root so ancestor directories around
+  // temp staging paths are never searched.
+  for (const trustedRoot of trustedNodeModuleRoots()) {
+    const req = createRequire(path.join(trustedRoot, "__agy_resolve__.cjs"));
+    for (const modName of ["playwright", "playwright-core"]) {
+      try {
+        const resolved = req.resolve(modName, { paths: [trustedRoot] });
+        const realMod = fs.realpathSync(resolved);
+        const rel = path.relative(trustedRoot, realMod);
+        if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+          continue;
+        }
+        const mod = await import(pathToFileURL(realMod).href);
+        if (mod?.chromium) {
+          return mod;
+        }
+        if (mod?.default?.chromium) {
+          return mod.default;
+        }
+      } catch {
+        // try next package name or root
+      }
     }
   }
   return null;
