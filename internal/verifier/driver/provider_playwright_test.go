@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
@@ -515,11 +517,127 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	}
 
 	// Harness-owned recording on Session suppresses ephemeral video syncing even if SyncVideo=true.
-	harnessSess := &Session{harnessRecorded: true}
+	harnessSess := &Session{provider: playwrightProvider{}, harnessRecorded: true}
 	if !harnessSess.hasHarnessRecording() {
 		t.Fatal("expected hasHarnessRecording() = true when harnessRecorded is set")
 	}
+	if got := harnessSess.FlowExtensions(); len(got) != 1 || got[0] != ".pw.json" {
+		t.Fatalf("FlowExtensions() = %v, want [.pw.json]", got)
+	}
 	if (&Session{}).hasHarnessRecording() {
 		t.Fatal("expected hasHarnessRecording() = false on fresh session")
+	}
+	if got := (&Session{}).NormalizeReproFlow("flow"); got != "flow" {
+		t.Fatalf("NormalizeReproFlow(default) = %q, want flow", got)
+	}
+
+	// Valid recording.mp4 replaces stale recording.webm, and non-preferred precedes preferred in sort.
+	srcMP4 := t.TempDir()
+	dstMP4 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcMP4, "aaa-extra.mp4"), validMP4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcMP4, "recording.mp4"), validMP4, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dstMP4, "recording.webm"), validWebM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := syncEphemeralArtifactsWithVideo(srcMP4, dstMP4, uiverify.Limits{}, false, true, playwrightProvider{}); len(w) != 0 {
+		t.Fatalf("unexpected warnings syncing recording.mp4: %v", w)
+	}
+	if _, err := os.Stat(filepath.Join(dstMP4, "recording.mp4")); err != nil {
+		t.Fatalf("expected recording.mp4 synced: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dstMP4, "recording.webm")); !os.IsNotExist(err) {
+		t.Fatal("expected stale recording.webm removed after recording.mp4 synced")
+	}
+
+	// All invalid video candidates return warnings and leave dst empty.
+	srcBad := t.TempDir()
+	dstBad := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcBad, "bad.webm"), []byte("not-a-valid-webm-header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := syncEphemeralArtifactsWithVideo(srcBad, dstBad, uiverify.Limits{}, false, true, playwrightProvider{}); len(w) == 0 {
+		t.Fatal("expected warning when all video candidates are invalid")
+	}
+
+	// CollectArtifactsWithProvider skips invalid .webm header with a warning.
+	dstInvalid := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dstInvalid, "recording.webm"), []byte("not-a-valid-webm-header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badManifest, badWarns, err := CollectArtifactsWithProvider(dstInvalid, uiverify.Limits{}, false, playwrightProvider{})
+	if err != nil || badManifest.Video != "" || len(badWarns) == 0 {
+		t.Fatalf("expected CollectArtifactsWithProvider to skip invalid webm, got %+v warns=%v err=%v", badManifest, badWarns, err)
+	}
+}
+
+func TestRunMCPTurnPlaywrightSyncsWebMVideo(t *testing.T) {
+	t.Parallel()
+	validWebM := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, make([]byte, 32)...)
+
+	var sawProgress string
+	verifyDir := t.TempDir()
+	sess := &Session{
+		provider: playwrightProvider{},
+		platform: webPlatform{},
+		device:   DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:4100"},
+		cfg: SessionConfig{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
+			URL:      "http://127.0.0.1:4100",
+			Now:      func() time.Time { return time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC) },
+			RunAgy: func(_ context.Context, _ agy.Runner, workDir, _ string) (agy.Run, error) {
+				if err := os.WriteFile(filepath.Join(workDir, "recording.webm"), validWebM, 0o600); err != nil {
+					return agy.Run{}, err
+				}
+				return agy.Run{}, nil
+			},
+		},
+	}
+
+	res, err := sess.RunMCPTurn(context.Background(), TurnRequest{
+		VerifyDir:        verifyDir,
+		Prompt:           "verify web app",
+		AllowedTools:     []string{"playwright/browser_navigate", "playwright/browser_start_video", "playwright/browser_stop_video"},
+		AllowReadWorkDir: true,
+		SyncVideo:        true,
+		OnProgress: func(p agy.TurnProgress) {
+			sawProgress = p.ToolName
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunMCPTurn(playwright): %v", err)
+	}
+	if sawProgress != "playwright/browser_navigate" {
+		t.Fatalf("OnProgress tool = %q, want playwright/browser_navigate", sawProgress)
+	}
+	if len(res.SyncWarnings) != 0 {
+		t.Fatalf("unexpected SyncWarnings: %v", res.SyncWarnings)
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir, "recording.webm")); err != nil {
+		t.Fatalf("expected recording.webm synced to verifyDir: %v", err)
+	}
+
+	// With harnessRecorded=true on the session, SyncVideo=true must NOT overwrite/sync recording.webm.
+	verifyDir2 := t.TempDir()
+	sess.harnessRecorded = true
+	res2, err := sess.RunMCPTurn(context.Background(), TurnRequest{
+		VerifyDir:        verifyDir2,
+		Prompt:           "verify web app",
+		AllowedTools:     []string{"playwright/browser_navigate"},
+		AllowReadWorkDir: true,
+		SyncVideo:        true,
+	})
+	if err != nil {
+		t.Fatalf("RunMCPTurn(harnessRecorded): %v", err)
+	}
+	if len(res2.SyncWarnings) == 0 {
+		t.Fatal("expected reserved harness artifact warning when harnessRecorded=true")
+	}
+	if _, err := os.Stat(filepath.Join(verifyDir2, "recording.webm")); !os.IsNotExist(err) {
+		t.Fatal("expected recording.webm NOT synced when harnessRecorded=true")
 	}
 }
