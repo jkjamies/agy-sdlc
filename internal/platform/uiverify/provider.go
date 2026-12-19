@@ -30,6 +30,9 @@ var DefaultPlaywrightTools = []string{
 	"browser_network_requests",
 	"browser_tabs",
 	"browser_resize",
+	"browser_handle_dialog",
+	"browser_drag",
+	"browser_close",
 }
 
 // ConfigurableProviders lists the active UI verification providers that carry
