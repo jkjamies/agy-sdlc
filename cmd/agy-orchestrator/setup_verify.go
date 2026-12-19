@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,22 +242,28 @@ func parseToolList(raw string) []string {
 func (s *setup) Verifier(f page.VerifierForm) (string, error) {
 	var updated uiverify.GlobalConfig
 	err := s.e.editConfig(func(m map[string]json.RawMessage) error {
-		// Preserve existing per-provider entries (e.g. playwright) when a caller
-		// submits legacy flat Maestro-only fields without f.Providers.
+		// Preserve existing per-provider and Maestro settings not overwritten by
+		// this submission (for example, submitting only Playwright or legacy
+		// flat Maestro fields).
 		if raw, ok := m["verifier"]; ok && string(raw) != "null" {
 			var existing uiverify.GlobalConfig
-			if err := json.Unmarshal(raw, &existing); err == nil && len(existing.Providers) > 0 {
-				updated.Providers = existing.Clone().Providers
+			if err := json.Unmarshal(raw, &existing); err != nil {
+				return fmt.Errorf("verifier: invalid existing verifier configuration")
 			}
+			cp := existing.Clone()
+			updated.MCPServer = cp.MCPServer
+			updated.AllowedTools = cp.AllowedTools
+			updated.Providers = cp.Providers
 		}
 		if len(f.Providers) > 0 {
 			if updated.Providers == nil {
 				updated.Providers = make(map[string]uiverify.ProviderConfig, len(f.Providers))
 			}
-			for rawName, pf := range f.Providers {
+			for _, rawName := range slices.Sorted(maps.Keys(f.Providers)) {
+				pf := f.Providers[rawName]
 				name := strings.ToLower(strings.TrimSpace(rawName))
 				if _, ok := uiverify.LookupProviderSpec(name); !ok {
-					return fmt.Errorf("unknown verifier provider %q", rawName)
+					return fmt.Errorf("unknown verifier provider (want one of %v)", uiverify.ConfigurableProviders)
 				}
 				pc := uiverify.ProviderConfig{
 					MCPServer: strings.TrimSpace(pf.MCPServer),
@@ -280,6 +287,7 @@ func (s *setup) Verifier(f page.VerifierForm) (string, error) {
 			}
 		} else {
 			updated.MCPServer = strings.TrimSpace(f.MCPServer)
+			updated.AllowedTools = nil
 			if !f.DefaultTools {
 				updated.AllowedTools = parseToolList(f.AllowedTools)
 			}
@@ -296,28 +304,28 @@ func (s *setup) Verifier(f page.VerifierForm) (string, error) {
 		if v := strings.TrimSpace(f.MaxVideoMB); v != "" {
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil || n < 1 || n > 256 {
-				return fmt.Errorf("max-video-mb %q must be between 1 and 256", v)
+				return fmt.Errorf("max-video-mb must be an integer between 1 and 256")
 			}
 			updated.Limits.MaxVideoBytes = n << 20
 		}
 		if v := strings.TrimSpace(f.MaxScreenshotMB); v != "" {
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil || n < 1 || n > 32 {
-				return fmt.Errorf("max-screenshot-mb %q must be between 1 and 32", v)
+				return fmt.Errorf("max-screenshot-mb must be an integer between 1 and 32")
 			}
 			updated.Limits.MaxScreenshotBytes = n << 20
 		}
 		if v := strings.TrimSpace(f.MaxScreenshots); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > 100 {
-				return fmt.Errorf("max-screenshots %q must be between 1 and 100", v)
+				return fmt.Errorf("max-screenshots must be an integer between 1 and 100")
 			}
 			updated.Limits.MaxScreenshots = n
 		}
 		if v := strings.TrimSpace(f.DefaultTimeout); v != "" {
 			d, err := time.ParseDuration(v)
 			if err != nil {
-				return fmt.Errorf("default timeout %q: %w", v, err)
+				return fmt.Errorf("default timeout must be a valid Go duration")
 			}
 			updated.Limits.DefaultTimeout = d.String()
 		}
@@ -404,19 +412,19 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 				uv.RecordVideo = &v
 			case "", "inherit":
 			default:
-				return nil, false, fmt.Errorf("invalid record_video setting %q", f.RecordVideo)
+				return nil, false, fmt.Errorf("invalid record_video setting (want inherit, true, or false)")
 			}
 			if raw := strings.TrimSpace(f.MaxVerifyFixes); raw != "" {
 				n, err := strconv.Atoi(raw)
 				if err != nil {
-					return nil, false, fmt.Errorf("max verify fixes %q: %w", raw, err)
+					return nil, false, fmt.Errorf("max verify fixes must be an integer")
 				}
 				uv.MaxVerifyFixes = &n
 			}
 			if raw := strings.TrimSpace(f.Timeout); raw != "" {
 				d, err := time.ParseDuration(raw)
 				if err != nil {
-					return nil, false, fmt.Errorf("timeout %q: %w", raw, err)
+					return nil, false, fmt.Errorf("timeout must be a valid Go duration")
 				}
 				uv.Timeout = repoconfig.Duration(d)
 			}

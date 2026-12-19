@@ -44,7 +44,7 @@ func verifierStatusCmd(args []string) (int, error) {
 	prov := strings.ToLower(strings.TrimSpace(*provider))
 	if prov != "" {
 		if _, ok := uiverify.LookupProviderSpec(prov); !ok {
-			return 1, fmt.Errorf("unknown verifier provider %q (want maestro or playwright)", prov)
+			return 1, errors.New("unknown verifier provider (want maestro or playwright)")
 		}
 	}
 	cfg, err := e.loadGlobalVerifier()
@@ -99,7 +99,7 @@ func verifierSetCmd(args []string) (int, error) {
 	targetProv := strings.ToLower(strings.TrimSpace(*provider))
 	if targetProv != "" {
 		if _, ok := uiverify.LookupProviderSpec(targetProv); !ok {
-			return 1, fmt.Errorf("unknown verifier provider %q (want maestro or playwright)", targetProv)
+			return 1, errors.New("unknown verifier provider (want maestro or playwright)")
 		}
 	}
 	var updated uiverify.GlobalConfig
@@ -123,7 +123,14 @@ func verifierSetCmd(args []string) (int, error) {
 			if *defaultTools {
 				pc.AllowedTools = nil
 			}
-			updated.Providers[targetProv] = pc
+			if pc.MCPServer == "" && len(pc.AllowedTools) == 0 {
+				delete(updated.Providers, targetProv)
+				if len(updated.Providers) == 0 {
+					updated.Providers = nil
+				}
+			} else {
+				updated.Providers[targetProv] = pc
+			}
 		} else {
 			if set["mcp-server"] {
 				updated.MCPServer = strings.TrimSpace(*mcpServer)

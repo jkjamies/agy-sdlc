@@ -456,11 +456,31 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 		t.Fatalf("GitHub repos CLI vs Setup mismatch:\ncli:  %+v\npage: %+v", cliCfg.GitHub, pageCfg.GitHub)
 	}
 
-	// Reject unknown provider in VerifierForm.Providers.
+	// Submitting Playwright-only Providers preserves existing Maestro MCPServer/AllowedTools.
 	_, err = s.Verifier(page.VerifierForm{
-		Providers: map[string]page.VerifierProviderForm{"bogus": {MCPServer: "x"}},
+		RecordVideo: false,
+		DefaultMode: "gate",
+		Providers: map[string]page.VerifierProviderForm{
+			uiverify.ProviderPlaywright: {MCPServer: "pw-only"},
+		},
 	})
-	if err == nil {
-		t.Fatal("expected unknown provider error from setup.Verifier")
+	if err != nil {
+		t.Fatalf("setup.Verifier(playwright-only) = %v", err)
+	}
+	afterOnly, err := loadConfig(filepath.Join(pageHome, ".agy-sdlc", "orchestrator.json"))
+	if err != nil {
+		t.Fatalf("loadConfig(after playwright-only) = %v", err)
+	}
+	if afterOnly.Verifier.EffectiveMCPServer() != "maestro-ci" || afterOnly.Verifier.EffectiveMCPServerFor(uiverify.ProviderPlaywright) != "pw-only" {
+		t.Fatalf("playwright-only update clobbered Maestro settings: %+v", afterOnly.Verifier)
+	}
+
+	// Reject unknown provider in VerifierForm.Providers without echoing the input value.
+	const secretProv = "secret-provider-fixture"
+	_, err = s.Verifier(page.VerifierForm{
+		Providers: map[string]page.VerifierProviderForm{secretProv: {MCPServer: "x"}},
+	})
+	if err == nil || strings.Contains(err.Error(), secretProv) {
+		t.Fatalf("unknown provider error = %v (must fail without echoing input)", err)
 	}
 }

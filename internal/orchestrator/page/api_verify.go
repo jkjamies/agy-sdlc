@@ -554,7 +554,7 @@ func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relP
 			writeAPIError(w, http.StatusForbidden, "verification media failed content check")
 			return
 		}
-		if len(secretscan.Found(string(raw))) > 0 {
+		if len(secretscan.Found(string(raw))) > 0 || (isVerifyBrowserDiagnostics(relPath) && jsonHasSecret(raw)) {
 			writeAPIError(w, http.StatusForbidden, "verification artifact withheld: it looked like it held a credential")
 			return
 		}
@@ -580,6 +580,34 @@ func isVerifyPlaywrightFlow(relPath string) bool {
 
 func isVerifyBrowserDiagnostics(relPath string) bool {
 	return strings.EqualFold(relPath, "logs/browser-diagnostics.json")
+}
+
+func jsonHasSecret(raw []byte) bool {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return true
+	}
+	return anyHasSecret(v)
+}
+
+func anyHasSecret(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return len(secretscan.Found(x)) > 0
+	case []any:
+		for _, item := range x {
+			if anyHasSecret(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k, val := range x {
+			if len(secretscan.Found(k)) > 0 || anyHasSecret(val) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isVerifyTextArtifact(relPath string) bool {
