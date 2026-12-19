@@ -377,7 +377,7 @@ func CollectArtifactsWithProvider(verifyDir string, limits uiverify.Limits, allo
 	}
 	sort.Strings(relPaths)
 
-	flowExts := flowExtSet(prov.FlowExtensions())
+	flowExts := normalizeFlowExts(prov.FlowExtensions())
 	capturedByProvider := prov.Name()
 	if capturedByProvider == "" {
 		capturedByProvider = uiverify.ProviderMaestro
@@ -420,7 +420,7 @@ func CollectArtifactsWithProvider(verifyDir string, limits uiverify.Limits, allo
 			} else if warn != "" {
 				warnings = append(warnings, warn)
 			}
-		case flowExts[ext]:
+		case matchesFlowExt(rel, flowExts):
 			if ok, warn := validateFlowFile(root, rel, allowRunScript, prov); ok {
 				manifest.Flows = append(manifest.Flows, rel)
 			} else if warn != "" {
@@ -431,17 +431,27 @@ func CollectArtifactsWithProvider(verifyDir string, limits uiverify.Limits, allo
 	return manifest, warnings, nil
 }
 
-func flowExtSet(exts []string) map[string]bool {
-	set := make(map[string]bool, len(exts))
+func normalizeFlowExts(exts []string) []string {
+	out := make([]string, 0, len(exts))
 	for _, ext := range exts {
 		if clean := strings.ToLower(strings.TrimSpace(ext)); clean != "" {
 			if !strings.HasPrefix(clean, ".") {
 				clean = "." + clean
 			}
-			set[clean] = true
+			out = append(out, clean)
 		}
 	}
-	return set
+	return out
+}
+
+func matchesFlowExt(rel string, flowExts []string) bool {
+	base := strings.ToLower(filepath.Base(filepath.FromSlash(rel)))
+	for _, ext := range flowExts {
+		if len(base) > len(ext) && strings.HasSuffix(base, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateImageFile(root *os.Root, rel, ext string, maxBytes int64) (int64, bool, string) {

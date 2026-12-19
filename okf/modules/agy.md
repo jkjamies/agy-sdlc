@@ -242,6 +242,19 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   and explicitly denying `<state>/plans/<plan-dir>/git` even before it exists)
   when `Checkout` sits beneath `<state>` (rejecting checkouts overlapping
   `<work>`/`<own>` or equal to `<state>`/`<state>/plans`).
+- **`VerifySettings(allowedMCPTools)`**, **`VerifySettingsWithDirs(...)`**, and
+  **`VerifySettingsWithOptions(allowedMCPTools, VerifyOptions)`** return inline
+  `--settings` JSON for blind UI verifier and reproducer turns
+  ([verifier](/modules/verifier.md)): they set `"toolPermission": "request-review"`,
+  allow only exact `mcp(<server>/<tool>)` entries, omit `mcp(*)` from `deny`,
+  and deny `write_file(*)`, `command(*)`, `read_url(*)`, and `download_url(*)`
+  (plus `read_file(*)` when `ReadOnlyDirs` is empty, or scoped `read_file` with
+  secret/state/work denies when `ReadOnlyDirs` is provided). When `AllowedExecuteURLs`
+  is empty (Maestro), `execute_url(*)` stays in `deny`; for web Playwright
+  sessions, validated exact `host[:port]` entries derived from
+  `uiverify.EffectiveAllowedOrigins` are emitted as `execute_url(<host>)` allows
+  with `execute_url(*)` omitted from `deny` so `playwright/browser_navigate` can
+  reach the allowed origin(s) while `request-review` auto-denies all other hosts.
 - **`SlotSettings(workRoot, stateRoot, taskID, slot, maxSlots, readOnlyDirs...)`**
   and **`SlotSettingsForMode(sandbox, ...)`**
   return inline `--settings` JSON for worker slot `1..maxSlots`

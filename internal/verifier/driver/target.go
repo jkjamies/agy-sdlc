@@ -19,10 +19,18 @@ const defaultTargetStepTimeout = 10 * time.Minute
 
 // PrepareTarget runs the target's build, install, start, and ready_check argv
 // command sequences in order inside checkoutDir, substituting $AGY_DEVICE_ID,
-// $AGY_APP_ID, $AGY_TARGET_URL, $AGY_PLATFORM, $AGY_VERIFY_DIR, and
-// $AGY_CHECKOUT element-wise without ever invoking a shell. Scrubbed logs are
-// persisted under verifyDir/logs/.
+// $AGY_APP_ID, $AGY_TARGET_URL, $AGY_TARGET_PORT, $AGY_VIEWPORT,
+// $AGY_PLATFORM, $AGY_VERIFY_DIR, and $AGY_CHECKOUT element-wise without ever
+// invoking a shell. Scrubbed logs are persisted under verifyDir/logs/.
+// For platforms implementing BackgroundStartPlatform, target.Start launches
+// long-running background server processes and target.ReadyCheck (or a built-in
+// HTTP readiness probe) waits until the server accepts traffic.
 func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir string, target TargetConfig) error {
+	s.prepareMu.Lock()
+	defer s.prepareMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -36,6 +44,26 @@ func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir stri
 
 	if err := os.MkdirAll(filepath.Join(verifyDir, "logs"), layout.DirMode); err != nil {
 		return fmt.Errorf("prepare target log dir: %w", err)
+	}
+
+	if s.startsInBackground() {
+		s.stopBackgroundProcs(ctx)
+		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "build", target.Build); err != nil {
+			return err
+		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
+		}
+		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "install", target.Install); err != nil {
+			return err
+		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
+		}
+		if err := s.startTargetBackground(ctx, verifyDir, checkoutDir, target); err != nil {
+			return err
+		}
+		return s.waitTargetReady(ctx, verifyDir, checkoutDir, target)
 	}
 
 	stages := []struct {
@@ -75,7 +103,7 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 	if timeout <= 0 {
 		timeout = defaultTargetStepTimeout
 	}
-	vars := targetVars(s.device, target.AppID, target.URL, verifyDir, checkoutDir)
+	vars := s.targetVars(target, verifyDir, checkoutDir)
 	env := targetEnv(target.Env, vars)
 
 	for i, raw := range cmds {
@@ -93,17 +121,6 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 		}
 	}
 	return nil
-}
-
-func targetVars(dev DeviceInfo, appID, targetURL, verifyDir, checkoutDir string) map[string]string {
-	return map[string]string{
-		"AGY_DEVICE_ID":  dev.ID,
-		"AGY_APP_ID":     appID,
-		"AGY_TARGET_URL": targetURL,
-		"AGY_PLATFORM":   dev.Platform,
-		"AGY_VERIFY_DIR": verifyDir,
-		"AGY_CHECKOUT":   checkoutDir,
-	}
 }
 
 func targetEnv(extra map[string]string, vars map[string]string) []string {

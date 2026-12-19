@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,7 +83,16 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 		readOnlyDirs = append(readOnlyDirs, ephemeralDir)
 	}
 
-	settings, err := agy.VerifySettingsWithDirs(req.AllowedTools, req.StateRoot, req.WorkRoot, readOnlyDirs...)
+	execURLs, err := webAllowedExecuteURLs(s.cfg, s.device)
+	if err != nil {
+		return TurnResult{}, fmt.Errorf("resolve allowed web origins: %w", err)
+	}
+	settings, err := agy.VerifySettingsWithOptions(req.AllowedTools, agy.VerifyOptions{
+		StateRoot:          req.StateRoot,
+		WorkRoot:           req.WorkRoot,
+		ReadOnlyDirs:       readOnlyDirs,
+		AllowedExecuteURLs: execURLs,
+	})
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("build verifier settings: %w", err)
 	}
@@ -137,7 +147,11 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	var run agy.Run
 	if s.cfg.RunAgy != nil {
 		if req.OnProgress != nil {
-			req.OnProgress(agy.TurnProgress{ToolName: "maestro/run", StepState: "active"})
+			toolName := "maestro/run"
+			if s.Provider() == uiverify.ProviderPlaywright {
+				toolName = "playwright/browser_navigate"
+			}
+			req.OnProgress(agy.TurnProgress{ToolName: toolName, StepState: "active"})
 		}
 		run, err = s.cfg.RunAgy(ctx, runner, turnDir, req.Prompt)
 	} else {
@@ -261,7 +275,7 @@ func isReservedHarnessArtifact(rel, defaultReproFlow string) bool {
 		return true
 	}
 	switch lower {
-	case "repro.yaml", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
+	case "repro.yaml", "repro.pw.json", "before.png", "after.png", "recording.mp4", "verification.json", "repro.json":
 		return true
 	default:
 		return false
@@ -289,7 +303,7 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 	}
 	defer dstRoot.Close()
 
-	flowExts := flowExtSet(prov.FlowExtensions())
+	flowExts := normalizeFlowExts(prov.FlowExtensions())
 	defaultReproFlow := prov.DefaultReproFlowFile()
 
 	var warnings []string
@@ -307,7 +321,7 @@ func syncEphemeralArtifacts(srcDir, dstDir string, limits uiverify.Limits, allow
 		}
 		ext := strings.ToLower(filepath.Ext(p))
 		isImg := ext == ".png" || ext == ".jpg" || ext == ".jpeg"
-		isFlow := flowExts[ext]
+		isFlow := matchesFlowExt(p, flowExts)
 		var maxBytes int64
 		switch {
 		case isImg:
@@ -374,4 +388,25 @@ func writeFileAtomicRoot(root *os.Root, rel string, data []byte) error {
 // active provider's deterministic replay runner.
 func (s *Session) ReplayFlow(ctx context.Context, verifyDir, flowRelPath string, allowRunScript bool) ([]byte, error) {
 	return s.providerOrDefault().ReplayFlow(ctx, s.cfg, s.device, verifyDir, flowRelPath, allowRunScript)
+}
+
+func webAllowedExecuteURLs(cfg SessionConfig, dev DeviceInfo) ([]string, error) {
+	if dev.Platform != uiverify.PlatformWeb && cfg.Platform != uiverify.PlatformWeb {
+		return nil, nil
+	}
+	targetURL := resolvedTargetURL(dev, cfg.URL)
+	if targetURL == "" {
+		return nil, nil
+	}
+	origins, err := uiverify.EffectiveAllowedOrigins(targetURL, cfg.AllowedOrigins)
+	if err != nil {
+		return nil, err
+	}
+	hosts := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		if u, err := url.Parse(origin); err == nil && u.Host != "" && !slices.Contains(hosts, u.Host) {
+			hosts = append(hosts, u.Host)
+		}
+	}
+	return hosts, nil
 }
