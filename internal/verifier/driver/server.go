@@ -154,6 +154,10 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 			cleanup()
 			return fmt.Errorf("target start canceled before command %d: %w", i+1, err)
 		}
+		if s.isClosed() {
+			cleanup()
+			return errors.New("session is closed")
+		}
 		argv := expandArgv(raw, vars)
 		bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 		proc, err := s.cfg.Start(bgCtx, checkoutDir, env, argv)
@@ -235,8 +239,12 @@ func (s *Session) watchBGProcExit(ctx context.Context) (context.Context, func(),
 	}
 	status := func() (bool, string) {
 		mu.Lock()
-		defer mu.Unlock()
-		return exited, detail
+		got, d := exited, detail
+		mu.Unlock()
+		if got {
+			return true, d
+		}
+		return s.anyBGProcExited()
 	}
 	return watchCtx, stop, status
 }
@@ -325,6 +333,10 @@ func (s *Session) waitHTTPReady(ctx context.Context, verifyDir, targetURL string
 				if exited, detail := s.anyBGProcExited(); exited {
 					writeReadyProbeLog(verifyDir, targetURL, attempts, detail)
 					return fmt.Errorf("target server exited before becoming ready: %s", detail)
+				}
+				if perr := probeCtx.Err(); perr != nil {
+					writeReadyProbeLog(verifyDir, targetURL, attempts, "canceled: "+perr.Error())
+					return fmt.Errorf("target readiness probe for %s canceled: %w", scrubLogText(targetURL), perr)
 				}
 				writeReadyProbeLog(verifyDir, targetURL, attempts, fmt.Sprintf("ready (HTTP %d)", status))
 				return nil

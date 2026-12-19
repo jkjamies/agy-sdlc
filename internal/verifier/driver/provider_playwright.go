@@ -137,8 +137,8 @@ func relativizeTargetOriginURL(rawURL, targetOrigin string) (string, bool) {
 	if rel == "" {
 		rel = "/"
 	}
-	if u.Fragment != "" {
-		rel += "#" + u.Fragment
+	if frag := u.EscapedFragment(); frag != "" {
+		rel += "#" + frag
 	}
 	return rel, true
 }
@@ -267,6 +267,7 @@ type browserRequestDiagnostic struct {
 func publishScrubbedBrowserDiagnostics(stagePath, dstPath string) {
 	info, err := os.Lstat(stagePath)
 	if err != nil || info.IsDir() {
+		_ = os.Remove(dstPath)
 		return
 	}
 	if info.Mode()&os.ModeSymlink != 0 || info.Size() > maxBrowserDiagnosticsBytes*4 {
@@ -375,7 +376,7 @@ func marshalBoundedDiagnostics(diag browserDiagnostics, limit int) ([]byte, bool
 	return out, true
 }
 
-var embeddedURLRE = regexp.MustCompile(`https?://[^\s"'<>]+`)
+var embeddedURLRE = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
 
 func scrubDiagText(raw string) string {
 	stripped := embeddedURLRE.ReplaceAllStringFunc(raw, scrubDiagURL)

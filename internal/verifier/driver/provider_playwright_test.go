@@ -283,9 +283,15 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatalf("exit 1 should not be infra error: %v", err)
 	}
 
-	// publishScrubbedBrowserDiagnostics handles missing files, directories, corrupt JSON, symlinks, and oversized payloads safely.
+	// publishScrubbedBrowserDiagnostics clears stale published diagnostics when staging file is missing.
 	dstDiag := filepath.Join(dir, "published-diag.json")
+	if err := os.WriteFile(dstDiag, []byte(`{"target_url":"http://127.0.0.1:3000"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	publishScrubbedBrowserDiagnostics(filepath.Join(dir, "nonexistent.json"), dstDiag)
+	if _, err := os.Stat(dstDiag); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected stale diagnostics cleared when staging file is missing, stat err = %v", err)
+	}
 	publishScrubbedBrowserDiagnostics(dir, dstDiag)
 	corrupt := filepath.Join(dir, "corrupt.json")
 	if err := os.WriteFile(corrupt, []byte("{not-json"), 0o600); err != nil {
@@ -346,9 +352,9 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 
 	// NormalizeReproFlow relativizes absolute URLs matching the session's ephemeral target origin
 	// across flow.url, goto, expect_url, and wait_for, while leaving non-target origins unchanged.
-	absFlow := `{"url":"http://127.0.0.1:51234/orders?tab=open","steps":[{"action":"goto","url":"http://127.0.0.1:51234/orders/1#top"},{"action":"wait_for","url":"http://127.0.0.1:51234/orders/1"},{"action":"expect_url","url":"http://127.0.0.1:51234/orders/1?ok=1"},{"action":"goto","url":"http://127.0.0.1:4000/keep"}]}`
+	absFlow := `{"url":"http://127.0.0.1:51234/orders?tab=open","steps":[{"action":"goto","url":"http://127.0.0.1:51234/orders/1#part%2Fone"},{"action":"wait_for","url":"http://127.0.0.1:51234/orders/1"},{"action":"expect_url","url":"http://127.0.0.1:51234/orders/1?ok=1"},{"action":"goto","url":"http://127.0.0.1:4000/keep"}]}`
 	norm := prov.normalizeReproFlow(absFlow, SessionConfig{URL: "http://127.0.0.1:51234"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:51234"})
-	if strings.Contains(norm, "51234") || !strings.Contains(norm, `"/orders?tab=open"`) || !strings.Contains(norm, `"/orders/1#top"`) || !strings.Contains(norm, `"/orders/1?ok=1"`) || !strings.Contains(norm, `"http://127.0.0.1:4000/keep"`) {
+	if strings.Contains(norm, "51234") || !strings.Contains(norm, `"/orders?tab=open"`) || !strings.Contains(norm, `"/orders/1#part%2Fone"`) || !strings.Contains(norm, `"/orders/1?ok=1"`) || !strings.Contains(norm, `"http://127.0.0.1:4000/keep"`) {
 		t.Fatalf("normalizeReproFlow = %s", norm)
 	}
 	if got := prov.normalizeReproFlow(validFlow, SessionConfig{}, DeviceInfo{}); got != validFlow {
@@ -368,7 +374,20 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	if scrubDiagURL("") != "" || scrubDiagURL("/api/orders?secret=123#frag") != "/api/orders" {
 		t.Fatalf("unexpected scrubDiagURL results: %q", scrubDiagURL("/api/orders?secret=123#frag"))
 	}
-	if got := scrubDiagText("GET http://127.0.0.1:3000/cb?code=opaque123 failed"); strings.Contains(got, "opaque123") || !strings.Contains(got, "http://127.0.0.1:3000/cb") {
-		t.Fatalf("scrubDiagText leaked query: %q", got)
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"lowercase http", "GET http://127.0.0.1:3000/cb?code=opaque123 failed", "http://127.0.0.1:3000/cb"},
+		{"uppercase HTTPS", "GET HTTPS://127.0.0.1:3000/cb?code=opaque123 failed", "https://127.0.0.1:3000/cb"},
+	} {
+		got := scrubDiagText(tc.raw)
+		if strings.Contains(got, "opaque123") {
+			t.Fatalf("scrubDiagText(%s): leaked query parameter", tc.name)
+		}
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("scrubDiagText(%s): missing scrubbed base URL %q", tc.name, tc.want)
+		}
 	}
 }
