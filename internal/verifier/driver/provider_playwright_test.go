@@ -408,4 +408,11 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	if _, err := webAllowedExecuteURLs(SessionConfig{Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://169.254.169.254"}); err == nil {
 		t.Fatal("expected metadata host to fail webAllowedExecuteURLs")
 	}
+	badWebSess := &Session{
+		cfg:    SessionConfig{Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254"},
+		device: DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://169.254.169.254"},
+	}
+	if _, err := badWebSess.RunMCPTurn(t.Context(), TurnRequest{VerifyDir: t.TempDir(), AllowedTools: []string{"playwright/browser_navigate"}}); err == nil {
+		t.Fatal("expected metadata host to fail RunMCPTurn")
+	}
 }

@@ -1067,6 +1067,8 @@ func TestVerifySettingsWithOptionsAllowedExecuteURLs(t *testing.T) {
 		"127.0.0.1:3000#frag",
 		"127.0.0.1:3000)",
 		"127.0.0.1 3000",
+		":3000",
+		"127.0.0.1:abc",
 	} {
 		opts := VerifyOptions{AllowedExecuteURLs: []string{bad}}
 		if _, err := VerifySettingsWithOptions([]string{"playwright/browser_navigate"}, opts); err == nil {
