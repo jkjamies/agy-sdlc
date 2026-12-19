@@ -57,7 +57,7 @@ is a package of its own because no package may import a command
   `run.Deps.DiffDir` and `run.Deps.ReadOnlyDirs`) on `agy.Runner`
   ([agy](/modules/agy.md)),
   and picks the model: the task's budget's, which the orchestrator chose for
-  it, else the repo config's, else `task.DefaultModel`, `gemini-4-hydrogen-high`.
+  it, else the repo config's, else `task.DefaultModel`, `gemini-helium-high`.
   It clones through the copy of the repo kept in `<state>/copies/`, waiting on
   `copy-<name>` so concurrent slots serialize around the bare-mirror fetch
   ([gitx](/modules/gitx.md)). When the queued task carries a pinned HTTPS

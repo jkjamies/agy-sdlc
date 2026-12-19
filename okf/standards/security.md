@@ -635,7 +635,7 @@ MCP hydration after `Route` confirms a target repository):
   and `plan-*/git`) stay explicitly denied.
 - **Unified post-route shared-checkout hydration:** `hydrator.AgyMCPRunner`
   runs orchestrator-side under `proc.CleanEnv` with `--sandbox` (when enabled),
-  strict `--json-schema`, `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`),
+  strict `--json-schema`, `task.DefaultHydratorModel` (`gemini-helium-high`),
   and a live mid-turn token ceiling (`hydrator.limits.max_tokens`, default
   `500,000`, enforced via `OnProgress` child-context cancellation that fails
   soft into `Bundle.Warnings`). When wired into `planner.Agy` (`serve --shared-user`),
