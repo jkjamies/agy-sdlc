@@ -32,6 +32,8 @@ var DefaultPlaywrightTools = []string{
 	"browser_resize",
 	"browser_handle_dialog",
 	"browser_drag",
+	"browser_start_video",
+	"browser_stop_video",
 	"browser_close",
 }
 
@@ -84,6 +86,51 @@ func LookupProviderSpec(provider string) (ProviderSpec, bool) {
 	default:
 		return ProviderSpec{}, false
 	}
+}
+
+// FilterVideoTools removes MCP video-recording tools from tools when
+// recordVideo is false so per-repo or global record_video=false enforces no
+// MCP video recording at the agy permission layer.
+func FilterVideoTools(provider string, tools []string, recordVideo bool) []string {
+	if recordVideo || !strings.EqualFold(strings.TrimSpace(provider), ProviderPlaywright) {
+		return slices.Clone(tools)
+	}
+	out := make([]string, 0, len(tools))
+	for _, raw := range tools {
+		if isPlaywrightVideoTool(raw) {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
+// HasPlaywrightVideoTools reports whether tools contains both
+// browser_start_video and browser_stop_video (bare or server-prefixed).
+func HasPlaywrightVideoTools(tools []string) bool {
+	var hasStart, hasStop bool
+	for _, raw := range tools {
+		switch bareToolName(raw) {
+		case "browser_start_video":
+			hasStart = true
+		case "browser_stop_video":
+			hasStop = true
+		}
+	}
+	return hasStart && hasStop
+}
+
+func isPlaywrightVideoTool(raw string) bool {
+	name := bareToolName(raw)
+	return name == "browser_start_video" || name == "browser_stop_video"
+}
+
+func bareToolName(raw string) string {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	return name
 }
 
 // ValidateFlowForProvider validates a serialized UI verification or repro flow

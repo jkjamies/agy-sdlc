@@ -85,22 +85,28 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
   past Android's 180-second limit are chained with `ffmpeg` concat when
   available, falling back to the first segment with a warning if concat fails),
   captures `before.png` and `after.png`, and walks `<verifyDir>` inside a
-  confined `os.OpenRoot` rejecting symlinks, checking PNG/JPEG/MP4 magic bytes
-  and [uiverify](/modules/uiverify.md) size/count caps, attributing non-harness
-  screenshots to `Provider.Name()`, and matching/validating provider flow files
-  including multi-dot suffixes like `.pw.json` (`Provider.FlowExtensions()` /
-  `Provider.ValidateFlow`).
+  confined `os.OpenRoot` rejecting symlinks, checking PNG/JPEG/MP4/WebM magic
+  bytes (`ftyp` for `.mp4`, EBML `0x1A45DFA3` for `.webm`, preferring canonical
+  `recording.mp4` / `recording.webm`) and [uiverify](/modules/uiverify.md)
+  size/count caps, attributing non-harness screenshots to `Provider.Name()`,
+  and matching/validating provider flow files including multi-dot suffixes like
+  `.pw.json` (`Provider.FlowExtensions()` / `Provider.ValidateFlow`).
 - **Blind MCP turn & flow replay (`RunMCPTurn`, `ReplayFlow`):** runs a fresh
-  headless [agy](/modules/agy.md) turn using `agy.VerifySettingsWithDirs` (exact
-  `mcp(<server>/<tool>)` allowlist; when `AllowReadWorkDir` is enabled, runs in
-  an ephemeral `0700` working directory guaranteed outside state/work roots and
-  granted read-only so the verifier can visually inspect screenshots it captures
-  alongside any validated `0400` staged ticket-attachment directories while
-  keeping state/work/checkout/secret reads, writes, commands, and URL built-ins
-  denied, then atomically syncs validated screenshots and provider-checked flows
-  back into `<verifyDir>`/`<reproDir>` via confined `os.OpenRoot` without
-  overwriting harness-owned files including `repro.yaml` and `repro.pw.json`),
-  and replays validated flows via `Provider.ReplayFlow`.
+  headless [agy](/modules/agy.md) turn using `agy.VerifySettingsWithOptions` (exact
+  `mcp(<server>/<tool>)` allowlist plus exact `execute_url(<host[:port]>)`
+  allows derived from `uiverify.EffectiveAllowedOrigins` on web sessions; when
+  `AllowReadWorkDir` is enabled, runs in an ephemeral `0700` working directory
+  guaranteed outside state/work roots and granted read-only so the verifier can
+  visually inspect screenshots it captures alongside any validated `0400` staged
+  ticket-attachment directories while keeping state/work/checkout/secret reads,
+  writes, commands, and unlisted URL hosts denied, then atomically syncs
+  validated screenshots, provider-checked flows, and—when `TurnRequest.SyncVideo`
+  is enabled for MCP-recorded Playwright sessions without clobbering any
+  harness-owned `recording.mp4`—stream-copied, magic-byte-checked `.webm`/`.mp4`
+  video normalized to `recording.webm`/`recording.mp4` back into
+  `<verifyDir>`/`<reproDir>` via confined `os.OpenRoot` without overwriting
+  harness-owned files including `repro.yaml` and `repro.pw.json`), and replays
+  validated flows via `Provider.ReplayFlow`.
 
 ## Post-edit blind UI verifier & pre-planning bug reproducer (`internal/verifier/verifier`)
 

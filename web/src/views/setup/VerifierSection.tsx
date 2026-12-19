@@ -35,6 +35,8 @@ const KNOWN_TOOL_DESCRIPTIONS: Record<string, string> = {
   browser_tabs: "Inspect or switch open browser tabs.",
   browser_handle_dialog: "Accept or dismiss browser alert, confirm, and prompt dialogs.",
   browser_drag: "Drag an element onto another element.",
+  browser_start_video: "Start recording a VP9 .webm video of the Playwright browser session (requires --caps=devtools).",
+  browser_stop_video: "Stop and finalize the active Playwright browser video recording.",
   browser_close: "Close the browser session cleanly when verification finishes.",
 };
 

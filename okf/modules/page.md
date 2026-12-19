@@ -469,11 +469,12 @@ login under way.
   `/<key>/api/records/{id}/repro-media/{relPath}` (confined via `os.OpenRoot`
   on `Page.VerifyDir` / `Page.ReproDir` through shared `apiConfinedMedia`,
   validating `uiverify.ValidArtifactRelPath`, regular-file `Lstat` +
-  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.yaml`/`.yml`/`.pw.json` and exact
+  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.webm`/`.yaml`/`.yml`/`.pw.json` and exact
   `logs/browser-diagnostics.json` paths (keeping generic `.json` files like
-  `verification.json` blocked), magic bytes (full bounded UTF-8,
-  `ValidatePlaywrightFlow` for `.pw.json`, `json.Valid` for diagnostics, and
-  `secretscan` withholding on all text/JSON artifacts), and
+  `verification.json` blocked), magic bytes (PNG/JPEG/MP4 `ftyp`/WebM EBML
+  `0x1A45DFA3`, full bounded UTF-8, `ValidatePlaywrightFlow` for `.pw.json`,
+  `json.Valid` for diagnostics, and `secretscan` withholding on all text/JSON
+  artifacts), and
   size caps, responding with `Content-Security-Policy: default-src 'none'`,
   `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
   native HTTP `Range` streaming via `http.ServeContent`), `/<key>/api/archive`

@@ -73,6 +73,10 @@ type PromptHints struct {
 	// ReproTargetNote adds provider-specific target invocation guidance for
 	// bug reproduction.
 	ReproTargetNote string
+	// VideoRecordingNote is optional provider-specific guidance appended to
+	// evidence instructions when record_video is enabled and the active MCP
+	// tool allowlist permits MCP-driven video recording.
+	VideoRecordingNote string
 }
 
 // Provider encapsulates the verification MCP driver (Maestro, Playwright, or

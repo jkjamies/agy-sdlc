@@ -925,6 +925,22 @@ func TestAPIPlaywrightMediaAndSetupActions(t *testing.T) {
 		t.Fatalf("GET verification.json = %d, want 404", wOther.Code)
 	}
 
+	// 4b. Valid .webm serves as video/webm with strict CSP/nosniff and is exposed via record verify/repro URL builders; invalid .webm magic fails with 403.
+	validWebM := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, make([]byte, 32)...)
+	writeVerifyFile(t, verifyDir, "recording.webm", validWebM)
+	writeVerifyFile(t, verifyDir, "bad.webm", []byte("not-a-webm-file"))
+	if gotURL := f.page.verifyMediaURL("WEB-1", "recording.webm"); !strings.HasSuffix(gotURL, "/verify-media/recording.webm") {
+		t.Fatalf("verifyMediaURL(recording.webm) = %q", gotURL)
+	}
+	wWebM := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/recording.webm")
+	if wWebM.Code != http.StatusOK || wWebM.Header().Get("Content-Type") != "video/webm" || wWebM.Header().Get("Content-Security-Policy") != "default-src 'none'" {
+		t.Fatalf("GET recording.webm = %d headers=%v", wWebM.Code, wWebM.Header())
+	}
+	wBadWebM := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/bad.webm")
+	if wBadWebM.Code != http.StatusForbidden {
+		t.Fatalf("GET bad.webm = %d, want 403", wBadWebM.Code)
+	}
+
 	// 5. Credential-bearing diagnostics and .pw.json files (plaintext, JSON Unicode-escaped, or duplicate-key) are withheld (403).
 	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(leakedDiag))
 	wLeak := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")

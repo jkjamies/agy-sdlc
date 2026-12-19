@@ -150,3 +150,22 @@ func TestGlobalConfigValidateProvidersRejectsBadInputs(t *testing.T) {
 		t.Error("secret provider key: validation error leaked rejected provider key")
 	}
 }
+
+func TestFilterVideoToolsAndHasPlaywrightVideoTools(t *testing.T) {
+	full := (GlobalConfig{}).EffectiveToolsFor(ProviderPlaywright, "")
+	if !HasPlaywrightVideoTools(full) {
+		t.Fatalf("DefaultPlaywrightTools missing browser_start_video/browser_stop_video: %v", full)
+	}
+	kept := FilterVideoTools(ProviderPlaywright, full, true)
+	if !slices.Equal(kept, full) {
+		t.Fatalf("FilterVideoTools(recordVideo=true) changed tools: %v", kept)
+	}
+	stripped := FilterVideoTools(ProviderPlaywright, full, false)
+	if HasPlaywrightVideoTools(stripped) || len(stripped) != len(full)-2 {
+		t.Fatalf("FilterVideoTools(recordVideo=false) = %v, want video tools removed", stripped)
+	}
+	maestro := (GlobalConfig{}).EffectiveToolsFor(ProviderMaestro, "")
+	if !slices.Equal(FilterVideoTools(ProviderMaestro, maestro, false), maestro) {
+		t.Fatal("FilterVideoTools unexpectedly modified Maestro tools")
+	}
+}
