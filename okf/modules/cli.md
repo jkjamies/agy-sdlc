@@ -44,11 +44,13 @@ including `main.go`, `account.go`, `serve.go`, `start.go`, `config.go`, `configs
   `start` also take `--concurrency` (`1..8`, default `3`) even **without**
   `--shared-user` to bound async `ModelPool` calls.
 - Its `account` (`list`, `add`, `set`, `remove`), `repo` (`set`, `infer`,
-  `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`, `sync`),
+  `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`, `verify`
+  including `--url`, `--allowed-origin`, and `--viewport`, `sync`),
+  `verifier` (`status` / `set` with `--provider maestro|playwright`),
   `app set` (shared defaults in `github-app.json`), `jira`, `teams`,
   `schedule`, `hydrator`, `model`, `edit` (`app`, `account ID`, `orchestrator`),
   `agy-rules`, and `notify` commands manage configuration with Setup page parity
-  (`cmd/agy-orchestrator/parity_test.go`).
+  (`cmd/agy-orchestrator/parity_test.go`, `cmd/agy-orchestrator/setup_verify_test.go`).
 - Live CLI actions (`approve`, `retry`, `pause`, `cancel`, `drop`, `adopt`,
   `model pick`) submit requests into `<state>/requests/` when `serve` holds the
   orchestrator lock, so `serve` executes them cleanly between passes and writes

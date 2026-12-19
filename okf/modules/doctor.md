@@ -79,10 +79,14 @@ order:
    the owner, so a CLI that is missing or signed out fails here, where it
    shows, rather than quietly at every run;
    when at least one repository enables `ui_verify` ([uiverify](/modules/uiverify.md)),
-   `doctor` also checks the Maestro CLI (`maestro`), Java 17+, platform tools
-   (`xcrun` on macOS for iOS or warning on Linux; `adb` for Android), and
-   verifies the configured MCP server name appears in `agy mcp list` without
-   ever echoing raw `agy mcp list` output;
+   `doctor` dispatches prerequisite checks per enabled provider: for Maestro
+   (`provider: "maestro"`), the Maestro CLI (`maestro`), Java 17+, and platform
+   tools (`xcrun` on macOS for iOS or warning on Linux; `adb` for Android); for
+   Playwright (`provider: "playwright"`), Node 18+ (`node --version`), `npx`,
+   and a non-blocking `playwright`/`playwright-core` Node package check for
+   deterministic `.pw.json` replay; and for every configured provider MCP server
+   (`GlobalConfig.EffectiveMCPServerFor`), verifies the server name appears in
+   `agy mcp list` without ever echoing raw `agy mcp list` output;
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
    it: no overlap with the state, the worker's results or the queue; not

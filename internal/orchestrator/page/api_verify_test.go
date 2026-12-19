@@ -882,3 +882,130 @@ func TestReproViewAndVerifierPodBranches(t *testing.T) {
 		t.Errorf("workflowSummary(verify need) = %q", s)
 	}
 }
+
+func TestAPIPlaywrightMediaAndSetupActions(t *testing.T) {
+	t.Parallel()
+	verifyDir := t.TempDir()
+	validFlow := `{"url":"/checkout","steps":[{"action":"expect_visible","locator":{"role":"heading","name":"Cart"}}]}`
+	invalidFlow := `{"url":"/checkout","steps":[{"action":"eval"}]}`
+	validDiag := `{"target_url":"http://127.0.0.1:3000","console_errors":[],"page_errors":[],"failed_requests":[],"blocked_requests":[]}`
+	leakTok := "gh" + "p_" + strings.Repeat("x1Y2", 9)
+	leakedDiag := `{"console_errors":["token ` + leakTok + `"]}`
+
+	writeVerifyFile(t, verifyDir, "repro.pw.json", []byte(validFlow))
+	writeVerifyFile(t, verifyDir, "bad.pw.json", []byte(invalidFlow))
+	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(validDiag))
+	writeVerifyFile(t, verifyDir, "verification.json", []byte(`{"status":"passed"}`))
+
+	f := newFixture()
+	f.recs = []store.Record{record("WEB-1", store.Published, "Web verify", "ok")}
+	f.page.VerifyDir = func(string) string { return verifyDir }
+
+	// 1. Valid .pw.json serves as application/json with strict CSP and nosniff.
+	w := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/repro.pw.json")
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("Content-Security-Policy") != "default-src 'none'" {
+		t.Fatalf("GET repro.pw.json = %d headers=%v body=%q", w.Code, w.Header(), w.Body.String())
+	}
+
+	// 2. Invalid .pw.json fails content check with 403.
+	wBad := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/bad.pw.json")
+	if wBad.Code != http.StatusForbidden {
+		t.Fatalf("GET bad.pw.json = %d, want 403", wBad.Code)
+	}
+
+	// 3. Valid logs/browser-diagnostics.json serves cleanly.
+	wDiag := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
+	if wDiag.Code != http.StatusOK || !strings.Contains(wDiag.Body.String(), "console_errors") {
+		t.Fatalf("GET browser-diagnostics.json = %d body=%q", wDiag.Code, wDiag.Body.String())
+	}
+
+	// 4. Generic .json files like verification.json remain unsupported (404).
+	wOther := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/verification.json")
+	if wOther.Code != http.StatusNotFound {
+		t.Fatalf("GET verification.json = %d, want 404", wOther.Code)
+	}
+
+	// 5. Credential-bearing diagnostics and .pw.json files (plaintext, JSON Unicode-escaped, or duplicate-key) are withheld (403).
+	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(leakedDiag))
+	wLeak := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
+	if wLeak.Code != http.StatusForbidden || strings.Contains(wLeak.Body.String(), leakTok) {
+		t.Fatalf("GET leaked diagnostics = %d, want 403 without token", wLeak.Code)
+	}
+	escTok := `\u0067\u0068\u0070\u005f` + strings.Repeat("b", 36)
+	escapedDiag := `{"console_errors":["` + escTok + `"]}`
+	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(escapedDiag))
+	wEsc := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
+	if wEsc.Code != http.StatusForbidden {
+		t.Fatalf("GET unicode-escaped leaked diagnostics = %d, want 403", wEsc.Code)
+	}
+	dupKeyDiag := `{"console_errors":["` + escTok + `"],"console_errors":["ok"]}`
+	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(dupKeyDiag))
+	wDupDiag := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
+	if wDupDiag.Code != http.StatusForbidden {
+		t.Fatalf("GET duplicate-key leaked diagnostics = %d, want 403", wDupDiag.Code)
+	}
+	dupKeyFlow := `{"url":"/login","steps":[{"action":"fill","locator":{"label":"Token"},"value":"` + escTok + `","value":"ok"}]}`
+	writeVerifyFile(t, verifyDir, "dup-secret.pw.json", []byte(dupKeyFlow))
+	wDupFlow := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/dup-secret.pw.json")
+	if wDupFlow.Code != http.StatusForbidden {
+		t.Fatalf("GET duplicate-key leaked .pw.json = %d, want 403", wDupFlow.Code)
+	}
+	if !jsonHasSecret([]byte("{bad")) || !jsonHasSecret([]byte(`{"`+leakTok+`":1}`)) {
+		t.Fatal("jsonHasSecret should reject malformed JSON and secret keys")
+	}
+
+	// 6. Multi-provider VerifierState serialization and POST /api/setup/verifier + /api/setup/repo/verify.
+	var gotVerifierForm VerifierForm
+	var gotRepoForm RepoUIVerifyForm
+	f.withSetup(&setupFake{}, true)
+	f.page.Setup.Verifier = func(form VerifierForm) (string, error) {
+		gotVerifierForm = form
+		return "Saved.", nil
+	}
+	f.page.Setup.RepoVerify = func(form RepoUIVerifyForm) (string, error) {
+		gotRepoForm = form
+		return "Saved repo.", nil
+	}
+
+	apiState := toAPIVerifierState(VerifierState{
+		DefaultMCPServer: "maestro",
+		Providers: map[string]VerifierProviderState{
+			"playwright": {
+				Name:             "playwright",
+				Label:            "Playwright (Web)",
+				DefaultMCPServer: "playwright",
+				DefaultTools:     []string{"browser_navigate"},
+			},
+		},
+	})
+	if apiState.Providers["playwright"].Label != "Playwright (Web)" {
+		t.Fatalf("toAPIVerifierState providers = %+v", apiState.Providers)
+	}
+
+	postVerifier := f.apiPost(t, "/"+testKey+"/api/setup/verifier", map[string]any{
+		"defaultMode": "gate",
+		"recordVideo": true,
+		"providers": map[string]any{
+			"playwright": map[string]any{
+				"mcpServer":    "pw-server",
+				"allowedTools": "browser_navigate\nbrowser_click",
+				"defaultTools": false,
+			},
+		},
+	}, nil)
+	if postVerifier.Code != http.StatusOK || gotVerifierForm.Providers["playwright"].MCPServer != "pw-server" {
+		t.Fatalf("POST /api/setup/verifier = %d form=%+v", postVerifier.Code, gotVerifierForm)
+	}
+
+	postRepo := f.apiPost(t, "/"+testKey+"/api/setup/repo/verify", map[string]any{
+		"repo":           "next-web",
+		"provider":       "playwright",
+		"platform":       "web",
+		"url":            "http://127.0.0.1:$AGY_TARGET_PORT",
+		"allowedOrigins": "http://127.0.0.1:4000",
+		"viewport":       "1440x900",
+	}, nil)
+	if postRepo.Code != http.StatusOK || gotRepoForm.AllowedOrigins != "http://127.0.0.1:4000" || gotRepoForm.Viewport != "1440x900" {
+		t.Fatalf("POST /api/setup/repo/verify = %d form=%+v", postRepo.Code, gotRepoForm)
+	}
+}

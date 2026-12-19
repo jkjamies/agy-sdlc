@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	verifierUsage   = "usage: agy-orchestrator verifier status | verifier set [--mcp-server NAME] [--tool TOOL]... [--default-tools] [--record-video=true|false] [--default-mode gate|advisory|off] [--max-video-mb N] [--max-screenshot-mb N] [--max-screenshots N] [--timeout DURATION]"
-	repoVerifyUsage = "usage: agy-orchestrator repo verify NAME [--off] [--provider maestro|playwright|off] [--mode gate|advisory|off] [--platform ios|android|web] [--app-id ID] [--url URL] [--device NAME] [--mcp-server NAME] [--build CMD]... [--install CMD]... [--start CMD]... [--ready-check CMD]... [--teardown CMD]... [--record-video=true|false] [--strict-deviations=true|false] [--reproduce-bugs=true|false] [--max-verify-fixes N] [--timeout DURATION] [--model MODEL]"
+	verifierUsage   = "usage: agy-orchestrator verifier status [--provider maestro|playwright] | verifier set [--provider maestro|playwright] [--mcp-server NAME] [--tool TOOL]... [--default-tools] [--record-video=true|false] [--default-mode gate|advisory|off] [--max-video-mb N] [--max-screenshot-mb N] [--max-screenshots N] [--timeout DURATION]"
+	repoVerifyUsage = "usage: agy-orchestrator repo verify NAME [--off] [--provider maestro|playwright|off] [--mode gate|advisory|off] [--platform ios|android|web] [--app-id ID] [--url URL] [--allowed-origin ORIGIN]... [--viewport WxH] [--device NAME] [--mcp-server NAME] [--build CMD]... [--install CMD]... [--start CMD]... [--ready-check CMD]... [--teardown CMD]... [--record-video=true|false] [--strict-deviations=true|false] [--reproduce-bugs=true|false] [--max-verify-fixes N] [--timeout DURATION] [--model MODEL]"
 )
 
 func verifierCmd(args []string) (int, error) {
@@ -34,19 +34,34 @@ func verifierCmd(args []string) (int, error) {
 
 func verifierStatusCmd(args []string) (int, error) {
 	fs, e := newFlags("verifier status")
+	provider := fs.String("provider", "", "show settings for a single provider (maestro|playwright)")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
 	if fs.NArg() > 0 {
 		return 1, errors.New(verifierUsage)
 	}
+	prov := strings.ToLower(strings.TrimSpace(*provider))
+	if prov != "" {
+		if _, ok := uiverify.LookupProviderSpec(prov); !ok {
+			return 1, errors.New("unknown verifier provider (want maestro or playwright)")
+		}
+	}
 	cfg, err := e.loadGlobalVerifier()
 	if err != nil {
 		return 1, err
 	}
 	maxVideo, maxShot, maxShots, timeout := cfg.Limits.EffectiveLimits()
-	fmt.Printf("MCP server: %s\n", printable(cfg.EffectiveMCPServer()))
-	fmt.Printf("Allowed tools: %s\n", printable(strings.Join(cfg.EffectiveTools(""), ", ")))
+	if prov != "" {
+		fmt.Printf("Provider: %s\n", printable(prov))
+		fmt.Printf("MCP server: %s\n", printable(cfg.EffectiveMCPServerFor(prov)))
+		fmt.Printf("Allowed tools: %s\n", printable(strings.Join(cfg.EffectiveToolsFor(prov, ""), ", ")))
+	} else {
+		fmt.Printf("MCP server: %s\n", printable(cfg.EffectiveMCPServer()))
+		fmt.Printf("Allowed tools: %s\n", printable(strings.Join(cfg.EffectiveTools(""), ", ")))
+		fmt.Printf("Playwright MCP server: %s\n", printable(cfg.EffectiveMCPServerFor(uiverify.ProviderPlaywright)))
+		fmt.Printf("Playwright allowed tools: %s\n", printable(strings.Join(cfg.EffectiveToolsFor(uiverify.ProviderPlaywright, ""), ", ")))
+	}
 	fmt.Printf("Default mode: %s\n", printable(cfg.EffectiveDefaultMode()))
 	fmt.Printf("Record video: %t\n", cfg.EffectiveRecordVideo())
 	fmt.Printf("Limits: max_video=%d MiB, max_screenshot=%d MiB, max_screenshots=%d, timeout=%s\n",
@@ -56,10 +71,11 @@ func verifierStatusCmd(args []string) (int, error) {
 
 func verifierSetCmd(args []string) (int, error) {
 	fs, e := newFlags("verifier set")
-	mcpServer := fs.String("mcp-server", "", "registered agy MCP server name for UI verification (default maestro)")
+	provider := fs.String("provider", "", "target provider to configure (maestro|playwright; default maestro)")
+	mcpServer := fs.String("mcp-server", "", "registered agy MCP server name for the selected provider")
 	var tools wordList
 	fs.Var(&tools, "tool", "allowlisted MCP tool name (bare tool or SERVER/TOOL); once per tool, replacing defaults")
-	defaultTools := fs.Bool("default-tools", false, "reset allowed_tools back to the built-in safe Maestro local tools")
+	defaultTools := fs.Bool("default-tools", false, "reset allowed_tools back to the selected provider's built-in safe tools")
 	recordVideo := fs.Bool("record-video", true, "record harness-owned MP4 video by default")
 	defaultMode := fs.String("default-mode", "", "default verification mode when a repo enables ui_verify (gate|advisory|off)")
 	maxVideoMB := fs.Int64("max-video-mb", 0, "maximum retained video size in MiB (1..256)")
@@ -74,11 +90,17 @@ func verifierSetCmd(args []string) (int, error) {
 	}
 	set := map[string]bool{}
 	fs.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
-	if len(set) == 0 {
+	if len(set) == 0 || (len(set) == 1 && set["provider"]) {
 		return 1, errors.New("give a setting to change; " + verifierUsage)
 	}
 	if set["tool"] && *defaultTools {
 		return 1, errors.New("--tool and --default-tools together say two things; give one")
+	}
+	targetProv := strings.ToLower(strings.TrimSpace(*provider))
+	if targetProv != "" {
+		if _, ok := uiverify.LookupProviderSpec(targetProv); !ok {
+			return 1, errors.New("unknown verifier provider (want maestro or playwright)")
+		}
 	}
 	var updated uiverify.GlobalConfig
 	err := e.editConfig(func(m map[string]json.RawMessage) error {
@@ -87,14 +109,52 @@ func verifierSetCmd(args []string) (int, error) {
 				return fmt.Errorf("verifier: %w", err)
 			}
 		}
-		if set["mcp-server"] {
-			updated.MCPServer = strings.TrimSpace(*mcpServer)
-		}
-		if set["tool"] {
-			updated.AllowedTools = slices.Clone(tools)
-		}
-		if *defaultTools {
-			updated.AllowedTools = nil
+		if targetProv != "" && targetProv != uiverify.ProviderMaestro {
+			if updated.Providers == nil {
+				updated.Providers = map[string]uiverify.ProviderConfig{}
+			}
+			pc := updated.Providers[targetProv]
+			if set["mcp-server"] {
+				pc.MCPServer = strings.TrimSpace(*mcpServer)
+			}
+			if set["tool"] {
+				pc.AllowedTools = slices.Clone(tools)
+			}
+			if *defaultTools {
+				pc.AllowedTools = nil
+			}
+			if pc.MCPServer == "" && len(pc.AllowedTools) == 0 {
+				delete(updated.Providers, targetProv)
+				if len(updated.Providers) == 0 {
+					updated.Providers = nil
+				}
+			} else {
+				updated.Providers[targetProv] = pc
+			}
+		} else {
+			if set["mcp-server"] {
+				updated.MCPServer = strings.TrimSpace(*mcpServer)
+			}
+			if set["tool"] {
+				updated.AllowedTools = slices.Clone(tools)
+			}
+			if *defaultTools {
+				updated.AllowedTools = nil
+			}
+			if updated.Providers != nil {
+				if pc, exists := updated.Providers[uiverify.ProviderMaestro]; exists {
+					if set["mcp-server"] {
+						pc.MCPServer = strings.TrimSpace(*mcpServer)
+					}
+					if set["tool"] {
+						pc.AllowedTools = slices.Clone(tools)
+					}
+					if *defaultTools {
+						pc.AllowedTools = nil
+					}
+					updated.Providers[uiverify.ProviderMaestro] = pc
+				}
+			}
 		}
 		if set["record-video"] {
 			v := *recordVideo
@@ -134,8 +194,12 @@ func verifierSetCmd(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	fmt.Printf("Saved verifier settings (mcp_server=%s, default_mode=%s, record_video=%t).\n",
-		printable(updated.EffectiveMCPServer()), printable(updated.EffectiveDefaultMode()), updated.EffectiveRecordVideo())
+	effProv := targetProv
+	if effProv == "" {
+		effProv = uiverify.ProviderMaestro
+	}
+	fmt.Printf("Saved verifier settings (provider=%s, mcp_server=%s, default_mode=%s, record_video=%t).\n",
+		printable(effProv), printable(updated.EffectiveMCPServerFor(effProv)), printable(updated.EffectiveDefaultMode()), updated.EffectiveRecordVideo())
 	return 0, nil
 }
 
@@ -158,7 +222,10 @@ func repoVerifyCmd(args []string) (int, error) {
 	mode := fs.String("mode", "", "verification mode (gate|advisory|off)")
 	platform := fs.String("platform", "", "target platform (ios|android|web)")
 	appID := fs.String("app-id", "", "iOS bundle identifier or Android package name")
-	targetURL := fs.String("url", "", "target web URL (required for platform web)")
+	targetURL := fs.String("url", "", "target web URL (required for platform web; supports $AGY_TARGET_PORT or :0)")
+	var allowedOrigins wordList
+	fs.Var(&allowedOrigins, "allowed-origin", "extra allowed web origin (e.g. http://127.0.0.1:4000); once per origin, replacing previous")
+	viewport := fs.String("viewport", "", "web browser viewport WxH (e.g. 1440x900)")
 	device := fs.String("device", "", "optional simulator/emulator name or UDID")
 	mcpServer := fs.String("mcp-server", "", "optional per-repo MCP server override")
 	var buildCmds, installCmds, startCmds, readyCmds, teardownCmds commandList
@@ -169,7 +236,7 @@ func repoVerifyCmd(args []string) (int, error) {
 	fs.Var(&teardownCmds, "teardown", "target teardown command (argv split on spaces); once per command, replacing previous")
 	recordVideo := fs.Bool("record-video", true, "override video recording for this repository")
 	strictDev := fs.Bool("strict-deviations", false, "hold PR as draft whenever a verification criterion passes with deviation")
-	reproBugs := fs.Bool("reproduce-bugs", false, "run pre-planning Maestro bug reproduction on clean base_branch for bugfix tickets (default false)")
+	reproBugs := fs.Bool("reproduce-bugs", false, "run pre-planning bug reproduction on clean base_branch for bugfix tickets (default false)")
 	maxFixes := fs.Int("max-verify-fixes", repoconfig.DefaultVerifyFixes, fmt.Sprintf("fix rounds triggered by failed UI verification (%d..%d; default %d)", repoconfig.MinVerifyFixes, repoconfig.MaxVerifyFixes, repoconfig.DefaultVerifyFixes))
 	timeout := fs.Duration("timeout", 0, "per-repo verification session timeout (1m..45m)")
 	model := fs.String("model", "", "optional verifier model override for this repository")
@@ -219,6 +286,12 @@ func repoVerifyCmd(args []string) (int, error) {
 		}
 		if set["url"] {
 			uv.URL = strings.TrimSpace(*targetURL)
+		}
+		if set["allowed-origin"] {
+			uv.AllowedOrigins = slices.Clone(allowedOrigins)
+		}
+		if set["viewport"] {
+			uv.Viewport = strings.TrimSpace(*viewport)
 		}
 		if set["device"] {
 			uv.Device = strings.TrimSpace(*device)
@@ -301,6 +374,12 @@ func (e *env) printRepoVerify(repo string) (int, error) {
 	}
 	if uv.URL != "" {
 		fmt.Printf("  url: %s\n", printable(uv.URL))
+	}
+	if len(uv.AllowedOrigins) > 0 {
+		fmt.Printf("  allowed_origins: %s\n", printable(strings.Join(uv.AllowedOrigins, ", ")))
+	}
+	if uv.Viewport != "" {
+		fmt.Printf("  viewport: %s\n", printable(uv.Viewport))
 	}
 	if uv.Device != "" {
 		fmt.Printf("  device: %s\n", printable(uv.Device))

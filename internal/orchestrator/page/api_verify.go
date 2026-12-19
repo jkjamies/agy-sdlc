@@ -16,19 +16,42 @@ import (
 )
 
 const (
-	maxVerifyJSONBytes = 1 << 20
-	maxVerifyYAMLBytes = 1 << 20
-	maxVerifyTextRunes = 2000
+	maxVerifyJSONBytes  = 1 << 20
+	maxVerifyYAMLBytes  = 1 << 20
+	maxVerifyPWFlowByte = uiverify.MaxPlaywrightFlowBytes
+	maxVerifyDiagBytes  = 256 << 10
+	maxVerifyTextRunes  = 2000
 )
 
-// VerifierState holds the global UI verifier and Maestro MCP driver settings
-// shown on the Setup page.
+// VerifierProviderState holds one UI verification provider's MCP server and
+// allowlist settings shown on the Setup page.
+type VerifierProviderState struct {
+	Name              string
+	Label             string
+	MCPServer         string
+	DefaultMCPServer  string
+	AllowedTools      string
+	DefaultTools      []string
+	UsingDefaultTools bool
+}
+
+// VerifierProviderForm is what the owner submits to update one provider's MCP
+// server and tool allowlist on the Setup page.
+type VerifierProviderForm struct {
+	MCPServer    string
+	AllowedTools string
+	DefaultTools bool
+}
+
+// VerifierState holds the global UI verifier and multi-provider MCP driver
+// settings shown on the Setup page.
 type VerifierState struct {
 	MCPServer           string
 	DefaultMCPServer    string
 	AllowedTools        string
 	DefaultTools        []string
 	UsingDefaultTools   bool
+	Providers           map[string]VerifierProviderState
 	RecordVideo         bool
 	DefaultMode         string
 	MaxVideoMB          string
@@ -46,6 +69,7 @@ type VerifierForm struct {
 	MCPServer       string
 	AllowedTools    string
 	DefaultTools    bool
+	Providers       map[string]VerifierProviderForm
 	RecordVideo     bool
 	DefaultMode     string
 	MaxVideoMB      string
@@ -63,6 +87,8 @@ type RepoUIVerifyState struct {
 	Mode             string
 	AppID            string
 	URL              string
+	AllowedOrigins   string
+	Viewport         string
 	Device           string
 	MCPServer        string
 	Build            string
@@ -88,6 +114,8 @@ type RepoUIVerifyForm struct {
 	Mode             string
 	AppID            string
 	URL              string
+	AllowedOrigins   string
+	Viewport         string
 	Device           string
 	MCPServer        string
 	Build            string
@@ -103,22 +131,33 @@ type RepoUIVerifyForm struct {
 	Model            string
 }
 
+type apiVerifierProviderState struct {
+	Name              string   `json:"name"`
+	Label             string   `json:"label"`
+	MCPServer         string   `json:"mcpServer"`
+	DefaultMCPServer  string   `json:"defaultMcpServer"`
+	AllowedTools      string   `json:"allowedTools"`
+	DefaultTools      []string `json:"defaultTools"`
+	UsingDefaultTools bool     `json:"usingDefaultTools"`
+}
+
 type apiVerifierState struct {
-	MCPServer           string   `json:"mcpServer"`
-	DefaultMCPServer    string   `json:"defaultMcpServer"`
-	AllowedTools        string   `json:"allowedTools"`
-	DefaultTools        []string `json:"defaultTools"`
-	UsingDefaultTools   bool     `json:"usingDefaultTools"`
-	RecordVideo         bool     `json:"recordVideo"`
-	DefaultMode         string   `json:"defaultMode"`
-	MaxVideoMB          string   `json:"maxVideoMb"`
-	MaxScreenshotMB     string   `json:"maxScreenshotMb"`
-	MaxScreenshots      string   `json:"maxScreenshots"`
-	DefaultTimeout      string   `json:"defaultTimeout"`
-	DefaultMaxVideoMB   int64    `json:"defaultMaxVideoMb"`
-	DefaultMaxShotMB    int64    `json:"defaultMaxShotMb"`
-	DefaultMaxShots     int      `json:"defaultMaxShots"`
-	DefaultTimeoutLabel string   `json:"defaultTimeoutLabel"`
+	MCPServer           string                              `json:"mcpServer"`
+	DefaultMCPServer    string                              `json:"defaultMcpServer"`
+	AllowedTools        string                              `json:"allowedTools"`
+	DefaultTools        []string                            `json:"defaultTools"`
+	UsingDefaultTools   bool                                `json:"usingDefaultTools"`
+	Providers           map[string]apiVerifierProviderState `json:"providers,omitempty"`
+	RecordVideo         bool                                `json:"recordVideo"`
+	DefaultMode         string                              `json:"defaultMode"`
+	MaxVideoMB          string                              `json:"maxVideoMb"`
+	MaxScreenshotMB     string                              `json:"maxScreenshotMb"`
+	MaxScreenshots      string                              `json:"maxScreenshots"`
+	DefaultTimeout      string                              `json:"defaultTimeout"`
+	DefaultMaxVideoMB   int64                               `json:"defaultMaxVideoMb"`
+	DefaultMaxShotMB    int64                               `json:"defaultMaxShotMb"`
+	DefaultMaxShots     int                                 `json:"defaultMaxShots"`
+	DefaultTimeoutLabel string                              `json:"defaultTimeoutLabel"`
 }
 
 type apiRepoUIVerify struct {
@@ -128,6 +167,8 @@ type apiRepoUIVerify struct {
 	Mode             string `json:"mode"`
 	AppID            string `json:"appId"`
 	URL              string `json:"url"`
+	AllowedOrigins   string `json:"allowedOrigins"`
+	Viewport         string `json:"viewport"`
 	Device           string `json:"device"`
 	MCPServer        string `json:"mcpServer"`
 	Build            string `json:"build"`
@@ -208,12 +249,32 @@ func toAPIVerifierState(v VerifierState) apiVerifierState {
 	for i, t := range v.DefaultTools {
 		defs[i] = plain(t)
 	}
+	var providers map[string]apiVerifierProviderState
+	if len(v.Providers) > 0 {
+		providers = make(map[string]apiVerifierProviderState, len(v.Providers))
+		for k, p := range v.Providers {
+			pDefs := make([]string, len(p.DefaultTools))
+			for i, t := range p.DefaultTools {
+				pDefs[i] = plain(t)
+			}
+			providers[plain(k)] = apiVerifierProviderState{
+				Name:              plain(p.Name),
+				Label:             plain(p.Label),
+				MCPServer:         plain(p.MCPServer),
+				DefaultMCPServer:  plain(p.DefaultMCPServer),
+				AllowedTools:      plain(p.AllowedTools),
+				DefaultTools:      pDefs,
+				UsingDefaultTools: p.UsingDefaultTools,
+			}
+		}
+	}
 	return apiVerifierState{
 		MCPServer:           plain(v.MCPServer),
 		DefaultMCPServer:    plain(v.DefaultMCPServer),
 		AllowedTools:        plain(v.AllowedTools),
 		DefaultTools:        defs,
 		UsingDefaultTools:   v.UsingDefaultTools,
+		Providers:           providers,
 		RecordVideo:         v.RecordVideo,
 		DefaultMode:         plain(v.DefaultMode),
 		MaxVideoMB:          plain(v.MaxVideoMB),
@@ -235,6 +296,8 @@ func toAPIRepoUIVerify(v RepoUIVerifyState) apiRepoUIVerify {
 		Mode:             plain(v.Mode),
 		AppID:            plain(v.AppID),
 		URL:              plain(v.URL),
+		AllowedOrigins:   plain(v.AllowedOrigins),
+		Viewport:         plain(v.Viewport),
 		Device:           plain(v.Device),
 		MCPServer:        plain(v.MCPServer),
 		Build:            plain(v.Build),
@@ -485,13 +548,14 @@ func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relP
 		return
 	}
 	defer cleanup()
-	if isVerifyYAML(relPath) {
+	if isVerifyTextArtifact(relPath) {
 		raw, rerr := io.ReadAll(io.LimitReader(f, maxBytes+1))
 		if rerr != nil || len(raw) == 0 || int64(len(raw)) > maxBytes || !matchesVerifyMediaMagic(relPath, raw) {
 			writeAPIError(w, http.StatusForbidden, "verification media failed content check")
 			return
 		}
-		if len(secretscan.Found(string(raw))) > 0 {
+		isJSONArtifact := isVerifyBrowserDiagnostics(relPath) || isVerifyPlaywrightFlow(relPath)
+		if len(secretscan.Found(string(raw))) > 0 || (isJSONArtifact && jsonHasSecret(raw)) {
 			writeAPIError(w, http.StatusForbidden, "verification artifact withheld: it looked like it held a credential")
 			return
 		}
@@ -509,9 +573,38 @@ func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relP
 	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
 }
 
-func isVerifyYAML(relPath string) bool {
+func isVerifyPlaywrightFlow(relPath string) bool {
+	lower := strings.ToLower(relPath)
+	base := path.Base(lower)
+	return len(base) > len(".pw.json") && strings.HasSuffix(base, ".pw.json")
+}
+
+func isVerifyBrowserDiagnostics(relPath string) bool {
+	return strings.EqualFold(relPath, "logs/browser-diagnostics.json")
+}
+
+// jsonHasSecret scans every decoded JSON string token (both object keys and
+// string values, including duplicate keys) so JSON Unicode escapes and
+// duplicate-key overrides cannot hide credentials from secretscan.
+func jsonHasSecret(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		if s, ok := tok.(string); ok && len(secretscan.Found(s)) > 0 {
+			return true
+		}
+	}
+}
+
+func isVerifyTextArtifact(relPath string) bool {
 	ext := strings.ToLower(path.Ext(relPath))
-	return ext == ".yaml" || ext == ".yml"
+	return ext == ".yaml" || ext == ".yml" || isVerifyPlaywrightFlow(relPath) || isVerifyBrowserDiagnostics(relPath)
 }
 
 func setVerifyMediaHeaders(w http.ResponseWriter, contentType string) {
@@ -523,6 +616,12 @@ func setVerifyMediaHeaders(w http.ResponseWriter, contentType string) {
 }
 
 func verifyMediaSpec(relPath string) (contentType string, maxBytes int64, ok bool) {
+	switch {
+	case isVerifyPlaywrightFlow(relPath):
+		return "application/json; charset=utf-8", maxVerifyPWFlowByte, true
+	case isVerifyBrowserDiagnostics(relPath):
+		return "application/json; charset=utf-8", maxVerifyDiagBytes, true
+	}
 	switch strings.ToLower(path.Ext(relPath)) {
 	case ".png":
 		return "image/png", 32 << 20, true
@@ -538,6 +637,12 @@ func verifyMediaSpec(relPath string) (contentType string, maxBytes int64, ok boo
 }
 
 func matchesVerifyMediaMagic(relPath string, head []byte) bool {
+	switch {
+	case isVerifyPlaywrightFlow(relPath):
+		return len(head) > 0 && utf8.Valid(head) && bytes.IndexByte(head, 0) < 0 && uiverify.ValidatePlaywrightFlow(string(head)) == nil
+	case isVerifyBrowserDiagnostics(relPath):
+		return len(head) > 0 && utf8.Valid(head) && bytes.IndexByte(head, 0) < 0 && json.Valid(head)
+	}
 	switch strings.ToLower(path.Ext(relPath)) {
 	case ".png":
 		return len(head) >= 8 && bytes.Equal(head[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
@@ -558,9 +663,14 @@ func (p *Page) apiSetupVerifierAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		MCPServer       string `json:"mcpServer"`
-		AllowedTools    string `json:"allowedTools"`
-		DefaultTools    bool   `json:"defaultTools"`
+		MCPServer    string `json:"mcpServer"`
+		AllowedTools string `json:"allowedTools"`
+		DefaultTools bool   `json:"defaultTools"`
+		Providers    map[string]struct {
+			MCPServer    string `json:"mcpServer"`
+			AllowedTools string `json:"allowedTools"`
+			DefaultTools bool   `json:"defaultTools"`
+		} `json:"providers"`
 		RecordVideo     bool   `json:"recordVideo"`
 		DefaultMode     string `json:"defaultMode"`
 		MaxVideoMB      string `json:"maxVideoMb"`
@@ -571,10 +681,22 @@ func (p *Page) apiSetupVerifierAction(w http.ResponseWriter, r *http.Request) {
 	if !p.decodeAPIJSON(w, r, maxEditForm, &req) {
 		return
 	}
+	var providers map[string]VerifierProviderForm
+	if len(req.Providers) > 0 {
+		providers = make(map[string]VerifierProviderForm, len(req.Providers))
+		for k, pf := range req.Providers {
+			providers[k] = VerifierProviderForm{
+				MCPServer:    pf.MCPServer,
+				AllowedTools: pf.AllowedTools,
+				DefaultTools: pf.DefaultTools,
+			}
+		}
+	}
 	msg, err := p.Setup.Verifier(VerifierForm{
 		MCPServer:       req.MCPServer,
 		AllowedTools:    req.AllowedTools,
 		DefaultTools:    req.DefaultTools,
+		Providers:       providers,
 		RecordVideo:     req.RecordVideo,
 		DefaultMode:     req.DefaultMode,
 		MaxVideoMB:      req.MaxVideoMB,
@@ -598,6 +720,8 @@ func (p *Page) apiSetupRepoVerifyAction(w http.ResponseWriter, r *http.Request) 
 		Mode             string `json:"mode"`
 		AppID            string `json:"appId"`
 		URL              string `json:"url"`
+		AllowedOrigins   string `json:"allowedOrigins"`
+		Viewport         string `json:"viewport"`
 		Device           string `json:"device"`
 		MCPServer        string `json:"mcpServer"`
 		Build            string `json:"build"`
@@ -623,6 +747,8 @@ func (p *Page) apiSetupRepoVerifyAction(w http.ResponseWriter, r *http.Request) 
 		Mode:             req.Mode,
 		AppID:            req.AppID,
 		URL:              req.URL,
+		AllowedOrigins:   req.AllowedOrigins,
+		Viewport:         req.Viewport,
 		Device:           req.Device,
 		MCPServer:        req.MCPServer,
 		Build:            req.Build,

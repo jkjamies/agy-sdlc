@@ -371,10 +371,26 @@ func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
 	}
 	f.withSetup(&setupFake{state: SetupState{
 		Verifier: VerifierState{
-			MCPServer:           "maestro",
-			DefaultMCPServer:    "maestro",
-			DefaultTools:        []string{"list_devices", "inspect_screen", "take_screenshot", "run"},
-			UsingDefaultTools:   true,
+			MCPServer:         "maestro",
+			DefaultMCPServer:  "maestro",
+			DefaultTools:      []string{"list_devices", "inspect_screen", "take_screenshot", "run"},
+			UsingDefaultTools: true,
+			Providers: map[string]VerifierProviderState{
+				"maestro": {
+					Name:              "maestro",
+					Label:             "Maestro (iOS / Android)",
+					DefaultMCPServer:  "maestro",
+					DefaultTools:      []string{"list_devices", "inspect_screen", "take_screenshot", "run"},
+					UsingDefaultTools: true,
+				},
+				"playwright": {
+					Name:              "playwright",
+					Label:             "Playwright (Web)",
+					DefaultMCPServer:  "playwright",
+					DefaultTools:      []string{"browser_navigate", "browser_snapshot", "browser_take_screenshot"},
+					UsingDefaultTools: true,
+				},
+			},
 			RecordVideo:         true,
 			DefaultMode:         "gate",
 			DefaultMaxVideoMB:   64,
@@ -418,8 +434,12 @@ func TestSPAVerificationTabAndSetupVerifierInChrome(t *testing.T) {
 	setupDOM := dumpDOM(t, browser, base+"setup/verifier")
 	for _, want := range []string{
 		`data-testid="setup-verifier-section"`,
+		`data-testid="verifier-provider-maestro"`,
+		`data-testid="verifier-provider-playwright"`,
 		"UI Verifier",
-		"Maestro MCP",
+		"Maestro (iOS / Android)",
+		"Playwright (Web)",
+		"browser_navigate",
 	} {
 		if !strings.Contains(setupDOM, want) {
 			t.Errorf("Setup /setup/verifier DOM missing %q", want)

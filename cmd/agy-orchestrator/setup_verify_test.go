@@ -355,3 +355,135 @@ func TestVerifyCommandLinesRoundTripAndErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
+	github := fakeRepos(t, map[string][]string{"jkjamies/NextWeb": {"package.json"}},
+		map[string]string{"jkjamies/NextWeb": `{"scripts": {"test": "echo ok"}}`})
+
+	run := func(t *testing.T, cmd func([]string) (int, error), args ...string) {
+		t.Helper()
+		if code, err := cmd(args); code != 0 || err != nil {
+			t.Fatalf("%q = %d, %v", args, code, err)
+		}
+	}
+
+	// CLI path: configure Playwright provider independently of Maestro and set web repo fields.
+	cliHome := jiraSetupHome(t, github.URL)
+	run(t, repoCmd, "issues", "nextweb", "on")
+	run(t, repoCmd, "issues", "nextweb", "off")
+	run(t, verifierCmd, "set", "--mcp-server", "maestro-ci", "--tool", "run", "--record-video=false", "--default-mode", "gate")
+	run(t, verifierCmd, "set", "--provider", "playwright", "--mcp-server", "pw-ci", "--tool", "browser_navigate", "--tool", "browser_snapshot")
+	run(t, verifierCmd, "status", "--provider", "playwright")
+	run(t, verifierCmd, "status")
+	run(t, repoCmd, "verify", "nextweb",
+		"--provider", "playwright",
+		"--platform", "web",
+		"--url", "http://127.0.0.1:$AGY_TARGET_PORT",
+		"--allowed-origin", "http://127.0.0.1:4000",
+		"--viewport", "1440x900",
+		"--start", "npx next start -p $AGY_TARGET_PORT",
+		"--reproduce-bugs=true")
+	run(t, repoCmd, "verify", "nextweb")
+
+	// Reject unknown provider on status and set.
+	if code, err := verifierCmd([]string{"status", "--provider", "bogus"}); code == 0 || err == nil {
+		t.Fatal("expected unknown provider error on status")
+	}
+	if code, err := verifierCmd([]string{"set", "--provider", "bogus", "--mcp-server", "x"}); code == 0 || err == nil {
+		t.Fatal("expected unknown provider error on set")
+	}
+	if code, err := verifierCmd([]string{"set", "--provider", "playwright"}); code == 0 || err == nil {
+		t.Fatal("expected missing setting error on set --provider playwright alone")
+	}
+
+	cliCfg, err := loadConfig(filepath.Join(cliHome, ".agy-sdlc", "orchestrator.json"))
+	if err != nil {
+		t.Fatalf("loadConfig(cli) = %v", err)
+	}
+
+	// Setup page path: apply the exact same Playwright multi-provider and web repo configuration.
+	pageHome := jiraSetupHome(t, github.URL)
+	run(t, repoCmd, "issues", "nextweb", "on")
+	run(t, repoCmd, "issues", "nextweb", "off")
+	_, e := newFlags("serve")
+	s := &setup{e: e, work: filepath.Join(pageHome, ".agy-sdlc", "work")}
+	_, err = s.Verifier(page.VerifierForm{
+		RecordVideo: false,
+		DefaultMode: "gate",
+		Providers: map[string]page.VerifierProviderForm{
+			uiverify.ProviderMaestro: {
+				MCPServer:    "maestro-ci",
+				AllowedTools: "run",
+			},
+			uiverify.ProviderPlaywright: {
+				MCPServer:    "pw-ci",
+				AllowedTools: "browser_navigate\nbrowser_snapshot",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("setup.Verifier(multi-provider) = %v", err)
+	}
+	_, err = s.RepoVerify(page.RepoUIVerifyForm{
+		Repo:           "nextweb",
+		Provider:       "playwright",
+		Platform:       "web",
+		URL:            "http://127.0.0.1:$AGY_TARGET_PORT",
+		AllowedOrigins: "http://127.0.0.1:4000",
+		Viewport:       "1440x900",
+		Start:          "npx next start -p $AGY_TARGET_PORT",
+		ReproduceBugs:  true,
+	})
+	if err != nil {
+		t.Fatalf("setup.RepoVerify(web) = %v", err)
+	}
+
+	// Verify verifierPageState exposes both maestro and playwright providers accurately.
+	st := s.State()
+	pwState, ok := st.Verifier.Providers[uiverify.ProviderPlaywright]
+	if !ok || pwState.MCPServer != "pw-ci" || pwState.UsingDefaultTools || pwState.AllowedTools != "browser_navigate\nbrowser_snapshot" {
+		t.Fatalf("Playwright VerifierState = %+v", pwState)
+	}
+
+	pageCfg, err := loadConfig(filepath.Join(pageHome, ".agy-sdlc", "orchestrator.json"))
+	if err != nil {
+		t.Fatalf("loadConfig(page) = %v", err)
+	}
+	if !reflect.DeepEqual(cliCfg.Verifier, pageCfg.Verifier) {
+		t.Fatalf("Verifier CLI vs Setup mismatch:\ncli:  %+v\npage: %+v", cliCfg.Verifier, pageCfg.Verifier)
+	}
+	if !reflect.DeepEqual(cliCfg.GitHub, pageCfg.GitHub) {
+		t.Fatalf("GitHub repos CLI vs Setup mismatch:\ncli:  %+v\npage: %+v", cliCfg.GitHub, pageCfg.GitHub)
+	}
+
+	// Submitting Playwright-only Providers preserves existing Maestro MCPServer/AllowedTools.
+	_, err = s.Verifier(page.VerifierForm{
+		RecordVideo: false,
+		DefaultMode: "gate",
+		Providers: map[string]page.VerifierProviderForm{
+			uiverify.ProviderPlaywright: {MCPServer: "pw-only"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("setup.Verifier(playwright-only) = %v", err)
+	}
+	afterOnly, err := loadConfig(filepath.Join(pageHome, ".agy-sdlc", "orchestrator.json"))
+	if err != nil {
+		t.Fatalf("loadConfig(after playwright-only) = %v", err)
+	}
+	if afterOnly.Verifier.EffectiveMCPServer() != "maestro-ci" || afterOnly.Verifier.EffectiveMCPServerFor(uiverify.ProviderPlaywright) != "pw-only" {
+		t.Fatalf("playwright-only update clobbered Maestro settings: %+v", afterOnly.Verifier)
+	}
+
+	// Reject unknown provider in VerifierForm.Providers without echoing the input value.
+	const secretProv = "secret-provider-fixture"
+	_, err = s.Verifier(page.VerifierForm{
+		Providers: map[string]page.VerifierProviderForm{secretProv: {MCPServer: "x"}},
+	})
+	if err == nil {
+		t.Fatal("unknown provider fixture: expected error, got nil")
+	}
+	if strings.Contains(err.Error(), secretProv) {
+		t.Fatal("unknown provider fixture: error leaked rejected provider input")
+	}
+}
