@@ -98,3 +98,13 @@ scripts/               install.sh (release installer) and scripts/okf/ (standalo
 examples/tasks/        hand-written tasks
 okf/                   the knowledge bundle
 ```
+
+## Security
+
+The threat model and trust boundaries are documented in
+[okf/standards/security.md](okf/standards/security.md). To report a security
+vulnerability privately, see [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
