@@ -168,4 +168,23 @@ func TestReproResultValidationAndClone(t *testing.T) {
 	if err := leakCand.Validate(false); err == nil || strings.Contains(err.Error(), fakeToken) {
 		t.Fatalf("invalid status/path validation error missing or leaked synthetic GitHub token fixture (hasErr=%v)", err != nil)
 	}
+
+	// Playwright .pw.json repro flows validate cleanly via ValidateFlowForProvider,
+	// while unknown providers fail closed without echoing the rejected provider.
+	pwRepro := ReproResult{
+		Status:             ReproStatusReproduced,
+		Summary:            "Active filter showed completed tasks.",
+		FlowPath:           "repro.pw.json",
+		FlowYAML:           `{"url":"/","viewport":"1280x720","steps":[{"action":"click","locator":{"role":"button","name":"Active"}},{"action":"expect_visible","locator":{"text":"Fix checkout totals"}}]}`,
+		ReplayConfirmedRed: true,
+	}
+	if err := pwRepro.Validate(false); err != nil {
+		t.Fatalf("valid Playwright ReproResult rejected: %v", err)
+	}
+	if err := ValidateFlowForProvider(ProviderPlaywright, `{"url":"/","steps":[{"action":"eval"}]}`, false); err == nil {
+		t.Fatal("expected unsupported Playwright action to fail ValidateFlowForProvider")
+	}
+	if err := ValidateFlowForProvider(fakeToken, pwRepro.FlowYAML, false); err == nil || strings.Contains(err.Error(), fakeToken) {
+		t.Fatalf("unknown provider validation failed or leaked fixture (hasErr=%v)", err != nil)
+	}
 }

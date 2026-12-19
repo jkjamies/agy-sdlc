@@ -86,6 +86,21 @@ func LookupProviderSpec(provider string) (ProviderSpec, bool) {
 	}
 }
 
+// ValidateFlowForProvider validates a serialized UI verification or repro flow
+// according to provider ("maestro" or empty defaults to Maestro YAML;
+// "playwright" validates pure-data Playwright JSON). Unknown providers fail
+// closed without echoing the rejected provider string.
+func ValidateFlowForProvider(provider, raw string, allowRunScript bool) error {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", ProviderMaestro:
+		return ValidateMaestroYAML(raw, allowRunScript)
+	case ProviderPlaywright:
+		return ValidatePlaywrightFlow(raw)
+	default:
+		return fmt.Errorf("unsupported verification provider (must be one of %v)", ConfigurableProviders)
+	}
+}
+
 // Clone returns a deep copy of g.
 func (g GlobalConfig) Clone() GlobalConfig {
 	cp := GlobalConfig{
