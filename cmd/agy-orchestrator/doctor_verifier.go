@@ -215,7 +215,7 @@ func parseNodeMajor(s string) (int, bool) {
 
 func checkPlaywrightReplay(ctx context.Context) doctor.Result {
 	const name = "playwright (replay)"
-	const fix = "install playwright and Chromium for deterministic .pw.json replay (npm install -g playwright && npx playwright install chromium)"
+	const fix = "install playwright and Chromium into Node's install prefix (or Homebrew prefix on macOS) for deterministic .pw.json replay (for example: npm install -g playwright && npx playwright install chromium; if npm uses a custom global prefix, pass --prefix matching your Node prefix)"
 	if _, err := verifierLookFn("node"); err != nil {
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "node unavailable; deterministic .pw.json replay unavailable", Fix: fix}
 	}
