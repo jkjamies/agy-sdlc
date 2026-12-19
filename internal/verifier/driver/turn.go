@@ -404,11 +404,7 @@ func webAllowedExecuteURLs(cfg SessionConfig, dev DeviceInfo) ([]string, error) 
 	}
 	hosts := make([]string, 0, len(origins))
 	for _, origin := range origins {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" {
-			return nil, errors.New("invalid allowed web origin host")
-		}
-		if !slices.Contains(hosts, u.Host) {
+		if u, err := url.Parse(origin); err == nil && u.Host != "" && !slices.Contains(hosts, u.Host) {
 			hosts = append(hosts, u.Host)
 		}
 	}
