@@ -74,6 +74,7 @@ func TestLookupWebPlatformAndAcquire(t *testing.T) {
 	for _, rawURL := range []string{
 		"http://127.0.0.1:$AGY_TARGET_PORT",
 		"http://127.0.0.1:${AGY_TARGET_PORT}/app",
+		"http://[::1]:${AGY_TARGET_PORT}/app",
 		"http://127.0.0.1:0/login",
 		"http://localhost:0",
 	} {
@@ -120,6 +121,8 @@ func TestWebPlatformAcquireRejectsUnsafeConfig(t *testing.T) {
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "https://example.com:$AGY_TARGET_PORT"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:${AGY_TARGET_PORT}1/login"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000/$AGY_TARGET_PORT"},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://[::1]$AGY_TARGET_PORT/app"},
+		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "127.0.0.1:$AGY_TARGET_PORT"},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", AllowedOrigins: []string{"http://169.254.169.254"}},
 		{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Viewport: "100x100"},
 		{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"},
@@ -473,4 +476,64 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 	_ = sess.Close(t.Context())
 	_ = sess2.Close(t.Context())
 	_ = sess3.Close(t.Context())
+
+	// Canceled PrepareTarget stops before launching subsequent Start commands and cleans up earlier ones.
+	cancelCtx, cancelFn := context.WithCancel(t.Context())
+	cancelFirst := newFakeBGProc()
+	launchCount := 0
+	sess4, err := OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			launchCount++
+			cancelFn()
+			return cancelFirst, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #4 = %v", err)
+	}
+	err = sess4.PrepareTarget(cancelCtx, t.TempDir(), t.TempDir(), TargetConfig{
+		Start: []repoconfig.Command{{"node", "a.js"}, {"node", "b.js"}},
+	})
+	if !errors.Is(err, context.Canceled) || launchCount != 1 || len(cancelFirst.signals) == 0 {
+		t.Fatalf("canceled start: err=%v launchCount=%d signals=%d", err, launchCount, len(cancelFirst.signals))
+	}
+	_ = sess4.Close(t.Context())
+
+	// Background process exiting while ReadyCheck succeeds still fails readiness and scrubs credentials.
+	secretTok := "ghp_" + strings.Repeat("z", 36)
+	dyingProc := newFakeBGProc()
+	var sess5 *Session
+	sess5, err = OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			return dyingProc, nil
+		},
+		Exec: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, []byte, error) {
+			dyingProc.finish(errors.New("boom " + secretTok))
+			sess5.mu.Lock()
+			done := sess5.bgProcs[0].done
+			sess5.mu.Unlock()
+			<-done
+			return []byte("ok"), nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #5 = %v", err)
+	}
+	err = sess5.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), TargetConfig{
+		Start:      []repoconfig.Command{{"node", "srv.js"}},
+		ReadyCheck: []repoconfig.Command{{"true"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "exited before becoming ready") {
+		t.Fatalf("expected early exit after ReadyCheck, got %v", err)
+	}
+	if strings.Contains(err.Error(), secretTok) {
+		t.Fatal("early exit error leaked credential fixture")
+	}
+	_ = sess5.Close(t.Context())
 }

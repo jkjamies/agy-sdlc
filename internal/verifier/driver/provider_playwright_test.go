@@ -263,19 +263,20 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatalf("exit 1 should not be infra error: %v", err)
 	}
 
-	// scrubBrowserDiagnostics handles missing files, directories, and corrupt JSON safely.
-	scrubBrowserDiagnostics(filepath.Join(dir, "nonexistent.json"))
-	scrubBrowserDiagnostics(dir)
+	// publishScrubbedBrowserDiagnostics handles missing files, directories, corrupt JSON, symlinks, and oversized payloads safely.
+	dstDiag := filepath.Join(dir, "published-diag.json")
+	publishScrubbedBrowserDiagnostics(filepath.Join(dir, "nonexistent.json"), dstDiag)
+	publishScrubbedBrowserDiagnostics(dir, dstDiag)
 	corrupt := filepath.Join(dir, "corrupt.json")
 	if err := os.WriteFile(corrupt, []byte("{not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	scrubBrowserDiagnostics(corrupt)
-	if _, err := os.Stat(corrupt); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected corrupt diagnostics file removed, stat err = %v", err)
+	publishScrubbedBrowserDiagnostics(corrupt, dstDiag)
+	if _, err := os.Stat(dstDiag); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected corrupt diagnostics not published, stat err = %v", err)
 	}
 
-	// scrubBrowserDiagnostics removes symlinks instead of following them.
+	// publishScrubbedBrowserDiagnostics refuses symlinks instead of following them.
 	targetOutside := filepath.Join(t.TempDir(), "outside.json")
 	if err := os.WriteFile(targetOutside, []byte(`{"target_url":"http://127.0.0.1:3000"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -284,12 +285,12 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	if err := os.Symlink(targetOutside, linkPath); err != nil {
 		t.Fatal(err)
 	}
-	scrubBrowserDiagnostics(linkPath)
-	if _, err := os.Lstat(linkPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("expected symlink diagnostics file removed, lstat err = %v", err)
+	publishScrubbedBrowserDiagnostics(linkPath, dstDiag)
+	if _, err := os.Lstat(dstDiag); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected symlink diagnostics not published, lstat err = %v", err)
 	}
 
-	// Oversized diagnostics shrink cleanly while staying valid JSON within limit.
+	// Oversized diagnostics shrink across every slice while staying valid JSON within limit.
 	bigDiag := browserDiagnostics{TargetURL: "http://127.0.0.1:3000"}
 	for i := 0; i < 600; i++ {
 		bigDiag.ConsoleErrors = append(bigDiag.ConsoleErrors, strings.Repeat("e", 600))
@@ -302,13 +303,45 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	if err := os.WriteFile(bigPath, bigBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	scrubBrowserDiagnostics(bigPath)
-	bounded, err := os.ReadFile(bigPath)
+	publishScrubbedBrowserDiagnostics(bigPath, dstDiag)
+	bounded, err := os.ReadFile(dstDiag)
 	if err != nil {
 		t.Fatalf("read bounded diagnostics: %v", err)
 	}
 	if len(bounded) > maxBrowserDiagnosticsBytes || !json.Valid(bounded) {
 		t.Fatalf("bounded diagnostics len=%d valid=%t", len(bounded), json.Valid(bounded))
+	}
+	tightDiag := browserDiagnostics{
+		TargetURL:       "http://127.0.0.1:3000",
+		PageErrors:      []string{strings.Repeat("p", 120), strings.Repeat("q", 120)},
+		FailedRequests:  []browserRequestDiagnostic{{URL: "http://127.0.0.1:3000/a", Method: "GET", Status: 500}},
+		BlockedRequests: []browserRequestDiagnostic{{URL: "https://evil.example/x", Method: "GET"}},
+	}
+	if out, ok := marshalBoundedDiagnostics(tightDiag, 220); !ok || len(out) > 220 || !json.Valid(out) {
+		t.Fatalf("marshalBoundedDiagnostics(220) ok=%t len=%d", ok, len(out))
+	}
+	if _, ok := marshalBoundedDiagnostics(tightDiag, 10); ok {
+		t.Fatal("expected marshalBoundedDiagnostics(10) to fail")
+	}
+
+	// NormalizeReproFlow relativizes absolute URLs matching the session's ephemeral target origin,
+	// and leaves already-relative or unparseable flows unchanged.
+	absFlow := `{"url":"http://127.0.0.1:51234/orders?tab=open","steps":[{"action":"goto","url":"http://127.0.0.1:51234/orders/1#top"},{"action":"goto","url":"http://127.0.0.1:4000/keep"}]}`
+	norm := prov.normalizeReproFlow(absFlow, SessionConfig{URL: "http://127.0.0.1:51234"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:51234"})
+	if strings.Contains(norm, "51234") || !strings.Contains(norm, `"/orders?tab=open"`) || !strings.Contains(norm, `"/orders/1#top"`) || !strings.Contains(norm, `"http://127.0.0.1:4000/keep"`) {
+		t.Fatalf("normalizeReproFlow = %s", norm)
+	}
+	if got := prov.normalizeReproFlow(validFlow, SessionConfig{}, DeviceInfo{}); got != validFlow {
+		t.Fatalf("normalizeReproFlow(empty target) changed flow: %s", got)
+	}
+	if got := prov.normalizeReproFlow("{bad", SessionConfig{URL: "http://127.0.0.1:51234"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:51234"}); got != "{bad" {
+		t.Fatalf("normalizeReproFlow(bad json) changed input: %s", got)
+	}
+	if got := (&Session{provider: maestroProvider{}}).NormalizeReproFlow("appId: x"); got != "appId: x" {
+		t.Fatalf("Maestro NormalizeReproFlow = %q", got)
+	}
+	if got := newBGProcess([]string{"node"}, nil, nil); got == nil {
+		t.Fatal("newBGProcess(nil) returned nil")
 	}
 
 	// scrubDiagURL strips queries on relative paths and handles empty strings.

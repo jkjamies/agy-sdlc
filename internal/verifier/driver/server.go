@@ -18,6 +18,7 @@ import (
 
 const (
 	bgStopGrace        = 3 * time.Second
+	bgKillGrace        = 3 * time.Second
 	httpReadyInterval  = 200 * time.Millisecond
 	httpProbeTimeout   = 3 * time.Second
 	defaultHTTPTimeout = 2 * time.Minute
@@ -77,24 +78,27 @@ func (p *bgProcess) stop(ctx context.Context) {
 	select {
 	case <-p.done:
 	case <-timer.C:
-		if p.proc != nil {
-			_ = p.proc.Kill()
-		}
-		if p.cancel != nil {
-			p.cancel()
-		}
-		<-p.done
+		p.forceKill()
 	case <-ctx.Done():
-		if p.proc != nil {
-			_ = p.proc.Kill()
-		}
-		if p.cancel != nil {
-			p.cancel()
-		}
-		<-p.done
+		p.forceKill()
 	}
 	if p.cancel != nil {
 		p.cancel()
+	}
+}
+
+func (p *bgProcess) forceKill() {
+	if p.proc != nil {
+		_ = p.proc.Kill()
+	}
+	if p.cancel != nil {
+		p.cancel()
+	}
+	killTimer := time.NewTimer(bgKillGrace)
+	defer killTimer.Stop()
+	select {
+	case <-p.done:
+	case <-killTimer.C:
 	}
 }
 
@@ -143,6 +147,10 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 	}
 
 	for i, raw := range target.Start {
+		if err := ctx.Err(); err != nil {
+			cleanup()
+			return fmt.Errorf("target start canceled before command %d: %w", i+1, err)
+		}
 		argv := expandArgv(raw, vars)
 		bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 		proc, err := s.cfg.Start(bgCtx, checkoutDir, env, argv)
@@ -153,7 +161,7 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 				writeScrubbedLog(logPath, argv, nil, []byte(err.Error()))
 			}
 			cleanup()
-			return fmt.Errorf("target start command %d (%s): %w", i+1, firstArg(argv), err)
+			return fmt.Errorf("target start command %d (%s): %s", i+1, scrubLogText(firstArg(argv)), scrubLogText(err.Error()))
 		}
 		if verifyDir != "" {
 			logPath := filepath.Join(verifyDir, "logs", fmt.Sprintf("start-%d.log", i+1))
@@ -162,6 +170,10 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 		started = append(started, newBGProcess(argv, proc, bgCancel))
 	}
 
+	if err := ctx.Err(); err != nil {
+		cleanup()
+		return fmt.Errorf("target start canceled: %w", err)
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -178,6 +190,10 @@ func (s *Session) waitTargetReady(ctx context.Context, verifyDir, checkoutDir st
 		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "ready", target.ReadyCheck); err != nil {
 			s.stopBackgroundProcs(context.Background())
 			return err
+		}
+		if exited, detail := s.anyBGProcExited(); exited {
+			s.stopBackgroundProcs(context.Background())
+			return fmt.Errorf("target server exited before becoming ready: %s", detail)
 		}
 		return nil
 	}
@@ -232,6 +248,10 @@ func (s *Session) waitHTTPReady(ctx context.Context, verifyDir, targetURL string
 			// is listening and accepting traffic (including HTTP 500 pages when
 			// reproducing a server-side rendering bug on base_branch).
 			if status >= 100 && status != http.StatusBadGateway && status != http.StatusServiceUnavailable && status != http.StatusGatewayTimeout {
+				if exited, detail := s.anyBGProcExited(); exited {
+					writeReadyProbeLog(verifyDir, targetURL, attempts, detail)
+					return fmt.Errorf("target server exited before becoming ready: %s", detail)
+				}
 				writeReadyProbeLog(verifyDir, targetURL, attempts, fmt.Sprintf("ready (HTTP %d)", status))
 				return nil
 			}
@@ -257,9 +277,9 @@ func (s *Session) anyBGProcExited() (bool, string) {
 	s.mu.Unlock()
 	for _, p := range procs {
 		if done, err := p.exited(); done {
-			cmd := firstArg(p.argv)
+			cmd := scrubLogText(firstArg(p.argv))
 			if err != nil {
-				return true, fmt.Sprintf("%s exited: %v", cmd, err)
+				return true, fmt.Sprintf("%s exited: %s", cmd, scrubLogText(err.Error()))
 			}
 			return true, fmt.Sprintf("%s exited with status 0", cmd)
 		}

@@ -29,9 +29,14 @@ const (
 
 type playwrightProvider struct{}
 
+type reproFlowNormalizer interface {
+	normalizeReproFlow(raw string, cfg SessionConfig, dev DeviceInfo) string
+}
+
 var (
 	_ Provider              = playwrightProvider{}
 	_ originScopedValidator = playwrightProvider{}
+	_ reproFlowNormalizer   = playwrightProvider{}
 )
 
 func (playwrightProvider) Name() string {
@@ -77,6 +82,65 @@ func (playwrightProvider) validateFlowForSession(raw string, cfg SessionConfig, 
 	return uiverify.ValidatePlaywrightFlowWithOrigins(raw, targetURL, cfg.AllowedOrigins)
 }
 
+func (playwrightProvider) normalizeReproFlow(raw string, cfg SessionConfig, dev DeviceInfo) string {
+	targetURL := resolvedTargetURL(dev, cfg.URL)
+	if targetURL == "" {
+		return raw
+	}
+	targetOrigin, err := uiverify.OriginFromURL(targetURL)
+	if err != nil {
+		return raw
+	}
+	flow, err := uiverify.ParsePlaywrightFlow(raw)
+	if err != nil {
+		return raw
+	}
+	changed := false
+	if rel, ok := relativizeTargetOriginURL(flow.URL, targetOrigin); ok {
+		flow.URL = rel
+		changed = true
+	}
+	for i := range flow.Steps {
+		if flow.Steps[i].Action == "goto" {
+			if rel, ok := relativizeTargetOriginURL(flow.Steps[i].URL, targetOrigin); ok {
+				flow.Steps[i].URL = rel
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(flow)
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
+
+func relativizeTargetOriginURL(rawURL, targetOrigin string) (string, bool) {
+	s := strings.TrimSpace(rawURL)
+	if s == "" || strings.HasPrefix(s, "/") {
+		return "", false
+	}
+	orig, err := uiverify.OriginFromURL(s)
+	if err != nil || orig != targetOrigin {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", false
+	}
+	rel := u.RequestURI()
+	if rel == "" {
+		rel = "/"
+	}
+	if u.Fragment != "" {
+		rel += "#" + u.Fragment
+	}
+	return rel, true
+}
+
 func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, flowRelPath string, _ bool) ([]byte, error) {
 	if !uiverify.ValidArtifactRelPath(flowRelPath) {
 		return nil, fmt.Errorf("%w: invalid Playwright flow path", ErrReplayInfra)
@@ -110,41 +174,44 @@ func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev
 
 	viewport := cmp.Or(strings.TrimSpace(flow.Viewport), strings.TrimSpace(cfg.Viewport), defaultPlaywrightViewport)
 
-	scriptFile, err := os.CreateTemp("", "agy-pw-replay-*.mjs")
+	// Stage the replay script, the exact validated flow snapshot, and raw
+	// diagnostics in a private 0700 directory so Node never reads a modified
+	// flow and unscrubbed diagnostics never land at the published log path.
+	stageDir, err := os.MkdirTemp("", "agy-pw-replay-*")
 	if err != nil {
-		return nil, fmt.Errorf("%w: create Playwright replay script: %w", ErrReplayInfra, err)
+		return nil, fmt.Errorf("%w: create Playwright replay staging dir: %w", ErrReplayInfra, err)
 	}
-	scriptPath := scriptFile.Name()
-	defer os.Remove(scriptPath)
-	if err := scriptFile.Chmod(layout.FileMode); err != nil {
-		scriptFile.Close()
-		return nil, fmt.Errorf("%w: chmod Playwright replay script: %w", ErrReplayInfra, err)
+	defer os.RemoveAll(stageDir)
+	if err := os.Chmod(stageDir, layout.DirMode); err != nil {
+		return nil, fmt.Errorf("%w: chmod Playwright replay staging dir: %w", ErrReplayInfra, err)
 	}
-	if _, err := scriptFile.WriteString(playwrightReplayScript); err != nil {
-		scriptFile.Close()
+
+	scriptPath := filepath.Join(stageDir, "playwright_replay.mjs")
+	if err := os.WriteFile(scriptPath, []byte(playwrightReplayScript), layout.FileMode); err != nil {
 		return nil, fmt.Errorf("%w: write Playwright replay script: %w", ErrReplayInfra, err)
 	}
-	if err := scriptFile.Close(); err != nil {
-		return nil, fmt.Errorf("%w: close Playwright replay script: %w", ErrReplayInfra, err)
+	flowSnapPath := filepath.Join(stageDir, filepath.Base(flowRelPath))
+	if err := os.WriteFile(flowSnapPath, data, layout.FileMode); err != nil {
+		return nil, fmt.Errorf("%w: write Playwright flow snapshot: %w", ErrReplayInfra, err)
 	}
+	stageDiagPath := filepath.Join(stageDir, "browser-diagnostics.json")
 
 	logsDir := filepath.Join(verifyDir, "logs")
 	_ = os.MkdirAll(logsDir, layout.DirMode)
 	diagPath := filepath.Join(logsDir, "browser-diagnostics.json")
 
 	nodeBin := cmp.Or(strings.TrimSpace(cfg.NodeBin), "node")
-	absFlow := filepath.Join(verifyDir, filepath.FromSlash(flowRelPath))
 	env := []string{
 		"AGY_TARGET_URL=" + targetURL,
 		"AGY_ALLOWED_ORIGINS=" + strings.Join(allowedOrigins, ","),
 		"AGY_VIEWPORT=" + viewport,
 		"AGY_VERIFY_DIR=" + verifyDir,
-		"AGY_DIAGNOSTICS_FILE=" + diagPath,
+		"AGY_DIAGNOSTICS_FILE=" + stageDiagPath,
 	}
-	stdout, stderr, err := cfg.Exec(ctx, verifyDir, env, []string{nodeBin, scriptPath, absFlow})
-	scrubBrowserDiagnostics(diagPath)
+	stdout, stderr, err := cfg.Exec(ctx, verifyDir, env, []string{nodeBin, scriptPath, flowSnapPath})
+	publishScrubbedBrowserDiagnostics(stageDiagPath, diagPath)
 
-	combined := append(append([]byte(nil), stdout...), stderr...)
+	combined := []byte(scrubLogText(string(stdout) + string(stderr)))
 	if err != nil {
 		if isPlaywrightReplayInfraErr(err) {
 			return combined, fmt.Errorf("%w: playwright replay %s: %w", ErrReplayInfra, flowRelPath, err)
@@ -189,30 +256,26 @@ type browserRequestDiagnostic struct {
 	Failure string `json:"failure,omitempty"`
 }
 
-// scrubBrowserDiagnostics reads, sanitizes, and atomically rewrites the
-// diagnostics file written by playwright_replay.mjs, stripping URL query
-// strings/userinfo and redacting any credential matches before the file can be
-// served or inspected.
-func scrubBrowserDiagnostics(path string) {
-	info, err := os.Lstat(path)
+// publishScrubbedBrowserDiagnostics reads raw diagnostics from stagePath,
+// strips URL query strings/userinfo and redacts credentials, and atomically
+// publishes the bounded JSON to dstPath only after scrubbing succeeds.
+func publishScrubbedBrowserDiagnostics(stagePath, dstPath string) {
+	info, err := os.Lstat(stagePath)
 	if err != nil || info.IsDir() {
 		return
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		_ = os.Remove(path)
+	if info.Mode()&os.ModeSymlink != 0 || info.Size() > maxBrowserDiagnosticsBytes*4 {
+		_ = os.Remove(dstPath)
 		return
 	}
-	if info.Size() > maxBrowserDiagnosticsBytes*4 {
-		_ = os.Remove(path)
-		return
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(stagePath)
 	if err != nil {
+		_ = os.Remove(dstPath)
 		return
 	}
 	var diag browserDiagnostics
 	if err := json.Unmarshal(raw, &diag); err != nil {
-		_ = os.Remove(path)
+		_ = os.Remove(dstPath)
 		return
 	}
 	diag.TargetURL = scrubDiagURL(diag.TargetURL)
@@ -232,32 +295,45 @@ func scrubBrowserDiagnostics(path string) {
 	}
 	out, ok := marshalBoundedDiagnostics(diag, maxBrowserDiagnosticsBytes)
 	if !ok {
-		_ = os.Remove(path)
+		_ = os.Remove(dstPath)
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".browser-diagnostics-*.tmp")
+	if dstInfo, lerr := os.Lstat(dstPath); lerr == nil && dstInfo.Mode()&os.ModeSymlink != 0 {
+		_ = os.Remove(dstPath)
+	}
+	if err := writeFileAtomicPrivate(dstPath, out); err != nil {
+		_ = os.Remove(dstPath)
+	}
+}
+
+func writeFileAtomicPrivate(dstPath string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dstPath), ".browser-diagnostics-*.tmp")
 	if err != nil {
-		_ = os.Remove(path)
-		return
+		return err
 	}
 	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if err := tmp.Chmod(layout.FileMode); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
+		_ = tmp.Close()
+		return err
 	}
-	if _, err := tmp.Write(out); err != nil {
-		tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return
+		return err
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
 	}
+	cleanup = false
+	return nil
 }
 
 func marshalBoundedDiagnostics(diag browserDiagnostics, limit int) ([]byte, bool) {
@@ -320,7 +396,7 @@ func (playwrightProvider) PromptHints() PromptHints {
 		ReproEvidence:    `navigate to ` + "`{{TARGET_URL}}`" + ` via ` + "`browser_navigate`" + `, capture ` + "`repro-bug.png`" + ` via ` + "`browser_take_screenshot`" + `, visually inspect it with ` + "`read_file`" + `, and check ` + "`browser_console_messages`" + ` and ` + "`browser_network_requests`" + ` for errors.`,
 		ReproFlowRules: `Produce a deterministic, pure-data Playwright JSON flow in ` + "`flow_yaml`" + ` (saved as ` + "`repro.pw.json`" + `—NOT JavaScript) that asserts the EXPECTED (fixed) behavior:
    - Schema: ` + "`{\"url\": \"/\", \"viewport\": \"1280x720\", \"steps\": [...]}`" + ` using only actions ` + "`goto`" + `, ` + "`click`" + `, ` + "`fill`" + `, ` + "`type`" + `, ` + "`press`" + `, ` + "`select`" + `, ` + "`check`" + `, ` + "`uncheck`" + `, ` + "`hover`" + `, ` + "`wait_for`" + `, ` + "`expect_visible`" + `, ` + "`expect_hidden`" + `, ` + "`expect_text`" + `, ` + "`expect_url`" + `, ` + "`expect_no_console_errors`" + `, ` + "`expect_no_failed_requests`" + `, or ` + "`screenshot`" + ` (using ` + "`path`" + `).
-   - Prefer semantic locators (` + "`{\"role\": \"button\", \"name\": \"Submit\"}`" + `, ` + "`{\"label\": \"Email\"}`" + `, ` + "`{\"placeholder\": \"...\"}`" + `, ` + "`{\"text\": \"...\"}`" + `, ` + "`{\"test_id\": \"...\"}`" + `) over brittle CSS selectors.
+   - Prefer semantic locators (` + "`{\"role\": \"button\", \"name\": \"Submit\"}`" + `, ` + "`{\"label\": \"Email\"}`" + `, ` + "`{\"placeholder\": \"...\"}`" + `, ` + "`{\"text\": \"...\"}`" + `, ` + "`{\"test_id\": \"...\"}`" + `) over brittle CSS selectors, and use target-relative URLs (for example ` + "`\"/dashboard\"`" + `) instead of hardcoding an ephemeral localhost port.
    - When the bug is present on unpatched ` + "`base_branch`" + `, replaying ` + "`repro.pw.json`" + ` MUST FAIL (exit 1 / Red). Once fixed, the same ` + "`repro.pw.json`" + ` should PASS (exit 0 / Green).
    - NEVER emit JavaScript code, ` + "`page.evaluate`" + `, or URLs outside allowed origins.`,
 		ReproTargetNote: `Target web app URL is ` + "`{{TARGET_URL}}`" + `. Navigate there using ` + "`browser_navigate`" + ` and stay strictly within the configured allowed origins.`,
