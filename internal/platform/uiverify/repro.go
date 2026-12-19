@@ -203,9 +203,13 @@ func (r ReproResult) Validate(allowRunScript bool) error {
 		errs = append(errs, errors.New("repro flow_path is not a clean relative path"))
 	}
 	if r.FlowYAML != "" {
+		provider := ProviderMaestro
+		if strings.HasSuffix(strings.ToLower(strings.TrimSpace(r.FlowPath)), ".pw.json") {
+			provider = ProviderPlaywright
+		}
 		if len(r.FlowYAML) > MaxReproFlowBytes {
 			errs = append(errs, fmt.Errorf("repro flow_yaml is %d bytes; at most %d", len(r.FlowYAML), MaxReproFlowBytes))
-		} else if err := ValidateMaestroYAML(r.FlowYAML, allowRunScript); err != nil {
+		} else if err := ValidateFlowForProvider(provider, r.FlowYAML, allowRunScript); err != nil {
 			errs = append(errs, fmt.Errorf("repro flow_yaml: %w", err))
 		} else if rules := secretscan.Found(r.FlowYAML); len(rules) > 0 {
 			errs = append(errs, fmt.Errorf("repro flow_yaml matched credential rule %s", rules[0]))

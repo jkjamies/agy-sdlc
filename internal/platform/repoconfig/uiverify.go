@@ -35,8 +35,15 @@ type UIVerifyConfig struct {
 	// AppID is the iOS bundle identifier or Android package name (required for
 	// mobile platforms).
 	AppID string `json:"app_id,omitempty"`
-	// URL is the target web URL (required for web platform).
+	// URL is the target web URL (required for web platform). Use port 0
+	// (for example http://127.0.0.1:0) to allocate a free ephemeral loopback
+	// port per verification session ($AGY_TARGET_PORT / $AGY_TARGET_URL).
 	URL string `json:"url,omitempty"`
+	// AllowedOrigins lists additional http(s) origins permitted during web
+	// verification beyond URL's own origin (SSRF defense).
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
+	// Viewport optionally sets the web browser viewport ("WxH", e.g. "1280x720").
+	Viewport string `json:"viewport,omitempty"`
 	// Device optionally names the iOS Simulator (name or UDID) or Android
 	// AVD/serial to use or boot. Empty reuses the first booted device.
 	Device string `json:"device,omitempty"`
@@ -125,6 +132,7 @@ func (u *UIVerifyConfig) Clone() *UIVerifyConfig {
 		return nil
 	}
 	cp := *u
+	cp.AllowedOrigins = slices.Clone(u.AllowedOrigins)
 	cp.Build = cloneCommands(u.Build)
 	cp.Install = cloneCommands(u.Install)
 	cp.Start = cloneCommands(u.Start)
@@ -173,6 +181,27 @@ func (u *UIVerifyConfig) Validate() error {
 	if u.Device != "" && (len(u.Device) > 128 || strings.ContainsFunc(u.Device, unicode.IsControl)) {
 		errs = append(errs, errors.New("device must be at most 128 printable characters"))
 	}
+	if u.Viewport != "" {
+		if _, _, ok := uiverify.ValidViewport(u.Viewport); !ok {
+			errs = append(errs, fmt.Errorf("viewport must be WxH between %dx%d and %dx%d", uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
+		}
+	}
+	if len(u.AllowedOrigins) > uiverify.MaxAllowedOrigins {
+		errs = append(errs, fmt.Errorf("allowed_origins has %d entries; at most %d", len(u.AllowedOrigins), uiverify.MaxAllowedOrigins))
+	} else {
+		seen := make(map[string]bool, len(u.AllowedOrigins))
+		for i, raw := range u.AllowedOrigins {
+			norm, err := uiverify.NormalizeOrigin(raw)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("allowed_origins[%d]: %w", i, err))
+				continue
+			}
+			if seen[norm] {
+				errs = append(errs, fmt.Errorf("allowed_origins[%d] duplicates an earlier entry", i))
+			}
+			seen[norm] = true
+		}
+	}
 	if u.MaxVerifyFixes != nil {
 		if n := *u.MaxVerifyFixes; n < MinVerifyFixes || n > MaxVerifyFixes {
 			errs = append(errs, fmt.Errorf("max_verify_fixes %d must be between %d and %d", n, MinVerifyFixes, MaxVerifyFixes))
@@ -205,6 +234,9 @@ func (u *UIVerifyConfig) Validate() error {
 		if u.Provider == uiverify.ProviderPlaywright && u.Platform != "" && u.Platform != uiverify.PlatformWeb {
 			errs = append(errs, fmt.Errorf("provider %q only supports platform %q", uiverify.ProviderPlaywright, uiverify.PlatformWeb))
 		}
+		if u.Provider == uiverify.ProviderMaestro && u.Platform == uiverify.PlatformWeb {
+			errs = append(errs, fmt.Errorf("provider %q only supports mobile platforms (ios, android)", uiverify.ProviderMaestro))
+		}
 		switch u.Platform {
 		case uiverify.PlatformIOS, uiverify.PlatformAndroid:
 			if strings.TrimSpace(u.AppID) == "" {
@@ -231,7 +263,15 @@ func validateVerifyURL(raw string) error {
 	if CredentialedURL(raw) {
 		return errors.New("must hold no credentials or userinfo")
 	}
-	parsed, err := url.Parse(raw)
+	// Normalize $AGY_TARGET_PORT / ${AGY_TARGET_PORT} placeholder only when it
+	// occupies the entire authority port token, so config like
+	// "http://127.0.0.1:$AGY_TARGET_PORT" validates while partial port tokens
+	// like "${AGY_TARGET_PORT}1" are rejected.
+	check, err := substitutePortPlaceholder(raw)
+	if err != nil {
+		return err
+	}
+	parsed, err := url.Parse(check)
 	if err != nil {
 		return errors.New("must be a valid URL")
 	}
@@ -241,5 +281,51 @@ func validateVerifyURL(raw string) error {
 	if parsed.Host == "" {
 		return errors.New("host is required")
 	}
+	if _, err := uiverify.OriginFromURL(check); err != nil {
+		return err
+	}
 	return nil
+}
+
+func hasPortPlaceholder(s string) bool {
+	return strings.Contains(s, "$AGY_TARGET_PORT") || strings.Contains(s, "${AGY_TARGET_PORT}")
+}
+
+func substitutePortPlaceholder(raw string) (string, error) {
+	if !hasPortPlaceholder(raw) {
+		return raw, nil
+	}
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "", errors.New("must be a valid URL")
+	}
+	authority := rest
+	suffix := ""
+	if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+		authority = rest[:idx]
+		suffix = rest[idx:]
+	}
+	var host, port string
+	if strings.HasPrefix(authority, "[") {
+		end := strings.Index(authority, "]")
+		if end < 0 || end+1 >= len(authority) || authority[end+1] != ':' {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:end+1]
+		port = authority[end+2:]
+	} else {
+		colon := strings.LastIndex(authority, ":")
+		if colon <= 0 {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:colon]
+		port = authority[colon+1:]
+	}
+	if port != "$AGY_TARGET_PORT" && port != "${AGY_TARGET_PORT}" {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	if hasPortPlaceholder(host) || hasPortPlaceholder(suffix) {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	return scheme + "://" + host + ":0" + suffix, nil
 }

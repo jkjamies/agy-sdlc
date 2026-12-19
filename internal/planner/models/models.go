@@ -199,6 +199,10 @@ var _ model.LLM = Ollama{}
 
 func (o Ollama) Name() string { return o.Model }
 
+// Capabilities reports Ollama's resolved ADK capabilities (zero value: Ollama
+// does not accept native output schemas together with tool declarations).
+func (o Ollama) Capabilities() model.Capabilities { return model.Capabilities{} }
+
 // maxAnswer caps what a model may say, so a runaway answer can't fill
 // memory. Errors are read and quoted only in part: they end up in records
 // and logs.

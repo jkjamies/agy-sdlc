@@ -27,7 +27,8 @@ type fakeLLM struct {
 	requests []*model.LLMRequest
 }
 
-func (f *fakeLLM) Name() string { return "fake" }
+func (f *fakeLLM) Name() string                     { return "fake" }
+func (f *fakeLLM) Capabilities() model.Capabilities { return model.Capabilities{} }
 func (f *fakeLLM) GenerateContent(_ context.Context, req *model.LLMRequest, _ bool) iter.Seq2[*model.LLMResponse, error] {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
