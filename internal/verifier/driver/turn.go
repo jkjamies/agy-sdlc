@@ -164,7 +164,8 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 	}
 	var syncWarnings []string
 	if ephemeralDir != "" {
-		syncWarnings = syncEphemeralArtifactsWithVideo(ephemeralDir, req.VerifyDir, s.cfg.Limits, req.AllowRunScript, req.SyncVideo, s.providerOrDefault())
+		syncVideo := req.SyncVideo && !s.hasHarnessRecording()
+		syncWarnings = syncEphemeralArtifactsWithVideo(ephemeralDir, req.VerifyDir, s.cfg.Limits, req.AllowRunScript, syncVideo, s.providerOrDefault())
 	}
 	elapsed := s.cfg.Now().Sub(start)
 	if elapsed < 0 {
@@ -382,10 +383,6 @@ func syncEphemeralArtifactsWithVideo(srcDir, dstDir string, limits uiverify.Limi
 }
 
 func syncEphemeralVideo(srcRoot, dstRoot *os.Root, candidates []string, maxVideoBytes int64) []string {
-	// Never clobber a harness-owned Maestro recording.mp4 already in dstRoot.
-	if _, err := dstRoot.Stat(defaultRecordingFile); err == nil {
-		return nil
-	}
 	slices.SortFunc(candidates, func(a, b string) int {
 		pa := isPreferredRecordingName(a)
 		pb := isPreferredRecordingName(b)
@@ -405,6 +402,11 @@ func syncEphemeralVideo(srcRoot, dstRoot *os.Root, candidates []string, maxVideo
 			warnings = append(warnings, fmt.Sprintf("skipped syncing video %s: %v", rel, err))
 			continue
 		}
+		peer := "recording.mp4"
+		if dstRel == "recording.mp4" {
+			peer = "recording.webm"
+		}
+		_ = dstRoot.Remove(peer)
 		return warnings
 	}
 	return warnings

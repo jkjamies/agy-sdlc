@@ -90,7 +90,14 @@ func (s *Session) StartRecording(ctx context.Context, verifyDir string) error {
 		return err
 	}
 	s.recording = rec
+	s.harnessRecorded = true
 	return nil
+}
+
+func (s *Session) hasHarnessRecording() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.harnessRecorded || s.recording != nil
 }
 
 func (iosPlatform) StartRecording(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, localPath string) (Recording, error) {

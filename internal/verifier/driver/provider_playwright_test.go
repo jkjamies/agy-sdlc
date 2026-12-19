@@ -501,13 +501,25 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatal("recording.webm must not sync when syncVideo=false")
 	}
 
-	// Never clobber an existing harness-owned recording.mp4 in dstDir.
+	// Later MCP retry replaces an earlier MCP recording.mp4 with fresh recording.webm and removes the stale peer.
 	dst3 := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dst3, "recording.mp4"), validMP4, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_ = syncEphemeralArtifactsWithVideo(src2, dst3, uiverify.Limits{}, false, true, playwrightProvider{})
-	if _, err := os.Stat(filepath.Join(dst3, "recording.webm")); !os.IsNotExist(err) {
-		t.Fatal("ephemeral recording.webm must not sync when harness recording.mp4 already exists")
+	if _, err := os.Stat(filepath.Join(dst3, "recording.webm")); err != nil {
+		t.Fatalf("expected retry MCP recording.webm to replace earlier MCP recording.mp4: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst3, "recording.mp4")); !os.IsNotExist(err) {
+		t.Fatal("expected stale earlier MCP recording.mp4 to be removed after recording.webm replaced it")
+	}
+
+	// Harness-owned recording on Session suppresses ephemeral video syncing even if SyncVideo=true.
+	harnessSess := &Session{harnessRecorded: true}
+	if !harnessSess.hasHarnessRecording() {
+		t.Fatal("expected hasHarnessRecording() = true when harnessRecorded is set")
+	}
+	if (&Session{}).hasHarnessRecording() {
+		t.Fatal("expected hasHarnessRecording() = false on fresh session")
 	}
 }

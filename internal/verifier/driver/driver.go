@@ -135,21 +135,22 @@ type TurnResult struct {
 // harness-started runtimes and background servers are shut down cleanly and
 // any device lock is released.
 type Session struct {
-	cfg           SessionConfig
-	provider      Provider
-	platform      Platform
-	device        DeviceInfo
-	emuProc       RunningProc
-	bgProcs       []*bgProcess
-	releaseLock   func()
-	prepareMu     sync.Mutex
-	mu            sync.Mutex
-	closed        bool
-	warmed        bool
-	recording     Recording
-	lastTarget    *TargetConfig
-	lastCheckout  string
-	lastVerifyDir string
+	cfg             SessionConfig
+	provider        Provider
+	platform        Platform
+	device          DeviceInfo
+	emuProc         RunningProc
+	bgProcs         []*bgProcess
+	releaseLock     func()
+	prepareMu       sync.Mutex
+	mu              sync.Mutex
+	closed          bool
+	warmed          bool
+	harnessRecorded bool
+	recording       Recording
+	lastTarget      *TargetConfig
+	lastCheckout    string
+	lastVerifyDir   string
 }
 
 // OpenSession resolves the Provider and Platform implementations, acquires a
