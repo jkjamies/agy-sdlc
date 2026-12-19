@@ -111,6 +111,7 @@ type TurnRequest struct {
 	ReadOnlyDirs     []string
 	AllowReadWorkDir bool
 	AllowRunScript   bool
+	SyncVideo        bool
 	StateRoot        string
 	WorkRoot         string
 	Timeout          time.Duration

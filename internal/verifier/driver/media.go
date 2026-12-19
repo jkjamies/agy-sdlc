@@ -410,11 +410,12 @@ func CollectArtifactsWithProvider(verifyDir string, limits uiverify.Limits, allo
 			} else if warn != "" {
 				warnings = append(warnings, warn)
 			}
-		case ext == ".mp4":
-			if manifest.Video != "" {
+		case ext == ".mp4" || ext == ".webm":
+			isPreferred := rel == defaultRecordingFile || rel == "recording.webm"
+			if manifest.Video != "" && !isPreferred {
 				continue
 			}
-			if size, ok, warn := validateVideoFile(root, rel, maxVideoBytes); ok {
+			if size, ok, warn := validateVideoFile(root, rel, ext, maxVideoBytes); ok {
 				manifest.Video = rel
 				manifest.VideoBytes = size
 			} else if warn != "" {
@@ -472,7 +473,7 @@ func validateImageFile(root *os.Root, rel, ext string, maxBytes int64) (int64, b
 	return info.Size(), true, ""
 }
 
-func validateVideoFile(root *os.Root, rel string, maxBytes int64) (int64, bool, string) {
+func validateVideoFile(root *os.Root, rel, ext string, maxBytes int64) (int64, bool, string) {
 	info, err := root.Stat(rel)
 	if err != nil {
 		return 0, false, fmt.Sprintf("skipped %s: %v", rel, err)
@@ -484,10 +485,21 @@ func validateVideoFile(root *os.Root, rel string, maxBytes int64) (int64, bool, 
 	if err != nil {
 		return 0, false, fmt.Sprintf("skipped %s: %v", rel, err)
 	}
-	if len(header) < 8 || !bytes.Equal(header[4:8], []byte("ftyp")) {
-		return 0, false, fmt.Sprintf("skipped %s: invalid mp4 header", rel)
+	if !hasVideoMagic(header, ext) {
+		return 0, false, fmt.Sprintf("skipped %s: invalid %s header", rel, strings.TrimPrefix(ext, "."))
 	}
 	return info.Size(), true, ""
+}
+
+func hasVideoMagic(data []byte, ext string) bool {
+	switch ext {
+	case ".mp4":
+		return len(data) >= 8 && bytes.Equal(data[4:8], []byte("ftyp"))
+	case ".webm":
+		return len(data) >= 4 && data[0] == 0x1a && data[1] == 0x45 && data[2] == 0xdf && data[3] == 0xa3
+	default:
+		return false
+	}
 }
 
 func validateFlowFile(root *os.Root, rel string, allowRunScript bool, prov Provider) (bool, string) {

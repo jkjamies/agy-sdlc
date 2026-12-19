@@ -511,9 +511,10 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 }
 
 // apiVerifyMedia streams a single verified local UI verification artifact
-// (.png, .jpg/.jpeg, .mp4, .yaml/.yml) from the record's confined verify/
-// directory via os.OpenRoot, enforcing magic-byte validation, size limits,
-// nosniff/CSP headers, and HTTP Range support via http.ServeContent.
+// (.png, .jpg/.jpeg, .mp4, .webm, .yaml/.yml, .pw.json, or
+// logs/browser-diagnostics.json) from the record's confined verify/ directory
+// via os.OpenRoot, enforcing magic-byte validation, size limits, nosniff/CSP
+// headers, and HTTP Range support via http.ServeContent.
 func (p *Page) apiVerifyMedia(w http.ResponseWriter, r *http.Request, id, relPath string) {
 	if p.VerifyDir == nil {
 		writeAPIError(w, http.StatusNotFound, "verification media is not available")
@@ -629,6 +630,8 @@ func verifyMediaSpec(relPath string) (contentType string, maxBytes int64, ok boo
 		return "image/jpeg", 32 << 20, true
 	case ".mp4":
 		return "video/mp4", 256 << 20, true
+	case ".webm":
+		return "video/webm", 256 << 20, true
 	case ".yaml", ".yml":
 		return "text/plain; charset=utf-8", maxVerifyYAMLBytes, true
 	default:
@@ -650,6 +653,8 @@ func matchesVerifyMediaMagic(relPath string, head []byte) bool {
 		return len(head) >= 3 && head[0] == 0xff && head[1] == 0xd8 && head[2] == 0xff
 	case ".mp4":
 		return len(head) >= 8 && string(head[4:8]) == "ftyp"
+	case ".webm":
+		return len(head) >= 4 && head[0] == 0x1a && head[1] == 0x45 && head[2] == 0xdf && head[3] == 0xa3
 	case ".yaml", ".yml":
 		return len(head) > 0 && utf8.Valid(head) && bytes.IndexByte(head, 0) < 0
 	default:
