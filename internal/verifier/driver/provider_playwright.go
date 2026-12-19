@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -214,6 +215,9 @@ func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev
 
 	combined := []byte(scrubLogText(string(stdout) + string(stderr)))
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return combined, fmt.Errorf("playwright replay %s canceled: %w", flowRelPath, ctxErr)
+		}
 		if isPlaywrightReplayInfraErr(err) {
 			return combined, fmt.Errorf("%w: playwright replay %s: %w", ErrReplayInfra, flowRelPath, err)
 		}
@@ -281,18 +285,18 @@ func publishScrubbedBrowserDiagnostics(stagePath, dstPath string) {
 	}
 	diag.TargetURL = scrubDiagURL(diag.TargetURL)
 	for i := range diag.ConsoleErrors {
-		diag.ConsoleErrors[i] = scrubLogText(diag.ConsoleErrors[i])
+		diag.ConsoleErrors[i] = scrubDiagText(diag.ConsoleErrors[i])
 	}
 	for i := range diag.PageErrors {
-		diag.PageErrors[i] = scrubLogText(diag.PageErrors[i])
+		diag.PageErrors[i] = scrubDiagText(diag.PageErrors[i])
 	}
 	for i := range diag.FailedRequests {
 		diag.FailedRequests[i].URL = scrubDiagURL(diag.FailedRequests[i].URL)
-		diag.FailedRequests[i].Failure = scrubLogText(diag.FailedRequests[i].Failure)
+		diag.FailedRequests[i].Failure = scrubDiagText(diag.FailedRequests[i].Failure)
 	}
 	for i := range diag.BlockedRequests {
 		diag.BlockedRequests[i].URL = scrubDiagURL(diag.BlockedRequests[i].URL)
-		diag.BlockedRequests[i].Failure = scrubLogText(diag.BlockedRequests[i].Failure)
+		diag.BlockedRequests[i].Failure = scrubDiagText(diag.BlockedRequests[i].Failure)
 	}
 	out, ok := marshalBoundedDiagnostics(diag, maxBrowserDiagnosticsBytes)
 	if !ok {
@@ -369,6 +373,13 @@ func marshalBoundedDiagnostics(diag browserDiagnostics, limit int) ([]byte, bool
 		}
 	}
 	return out, true
+}
+
+var embeddedURLRE = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+func scrubDiagText(raw string) string {
+	stripped := embeddedURLRE.ReplaceAllStringFunc(raw, scrubDiagURL)
+	return scrubLogText(stripped)
 }
 
 func scrubDiagURL(raw string) string {

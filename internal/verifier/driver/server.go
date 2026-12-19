@@ -77,6 +77,9 @@ func (p *bgProcess) stop(ctx context.Context) {
 	defer timer.Stop()
 	select {
 	case <-p.done:
+		if p.proc != nil {
+			_ = p.proc.Kill()
+		}
 	case <-timer.C:
 		p.forceKill()
 	case <-ctx.Done():

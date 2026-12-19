@@ -6,12 +6,20 @@
 //   2 = harness/infrastructure error (missing playwright/chromium, bad env, setup/crash)
 
 import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
+class ReplayInfraError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ReplayInfraError";
+  }
+}
 
 const EXIT_OK = 0;
 const EXIT_RED = 1;
@@ -196,7 +204,102 @@ function createDiagnosticsRecorder(targetURL) {
   };
 }
 
-function startOriginProxy(allowedOrigins, diag, policyMarker) {
+function isAllowedDestinationIP(rawIP) {
+  const ip = String(rawIP || "").trim().toLowerCase().split("%")[0];
+  if (!ip) return false;
+  if (net.isIPv4(ip)) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false;
+    }
+    const [a, b] = parts;
+    // Reject unspecified (0.0.0.0/8), link-local/IMDS (169.254.0.0/16), multicast/reserved (224.0.0.0/4+).
+    if (a === 0 || (a === 169 && b === 254) || a >= 224) {
+      return false;
+    }
+    return true;
+  }
+  if (net.isIPv6(ip)) {
+    if (ip.startsWith("::ffff:")) {
+      const mapped = ip.slice("::ffff:".length);
+      if (net.isIPv4(mapped)) {
+        return isAllowedDestinationIP(mapped);
+      }
+      // Hex IPv4-mapped form (e.g., ::ffff:a9fe:a9fe or ::ffff:0:0).
+      const hexParts = mapped.split(":");
+      if (hexParts.length === 2) {
+        const hi = parseInt(hexParts[0], 16);
+        const lo = parseInt(hexParts[1], 16);
+        if (Number.isInteger(hi) && Number.isInteger(lo)) {
+          return isAllowedDestinationIP(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+        }
+      }
+      return false;
+    }
+    // Expand compressed IPv6 to 8 16-bit groups for exact range checks.
+    const halves = ip.split("::");
+    if (halves.length > 2) return false;
+    const left = halves[0] ? halves[0].split(":") : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+    const missing = 8 - (left.length + right.length);
+    if (missing < 0 || (halves.length === 1 && missing !== 0)) return false;
+    const groups = [...left, ...Array(missing).fill("0"), ...right].map((g) => parseInt(g, 16));
+    if (groups.length !== 8 || groups.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff)) {
+      return false;
+    }
+    // Unspecified (::)
+    if (groups.every((g) => g === 0)) return false;
+    // Link-local fe80::/10 or multicast ff00::/8
+    if ((groups[0] & 0xffc0) === 0xfe80 || (groups[0] & 0xff00) === 0xff00) return false;
+    // AWS IMDSv6 fd00:ec2::254
+    if (
+      groups[0] === 0xfd00 &&
+      groups[1] === 0x0ec2 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0 &&
+      groups[6] === 0 &&
+      groups[7] === 0x0254
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function validatedLookup(hostname, options, callback) {
+  let opts = options;
+  let cb = callback;
+  if (typeof opts === "function") {
+    cb = opts;
+    opts = {};
+  }
+  const cleanHost = String(hostname || "").replace(/^\[|\]$/g, "");
+  const wantAll = Boolean(opts && opts.all);
+  dns.lookup(cleanHost, { ...(opts || {}), all: true }, (err, addrs) => {
+    if (err) {
+      cb(err);
+      return;
+    }
+    const list = Array.isArray(addrs) ? addrs : [];
+    const allowed = list.filter((entry) => entry && isAllowedDestinationIP(entry.address));
+    if (allowed.length === 0 || allowed.length !== list.length) {
+      const blockedErr = new Error("destination IP blocked by origin policy");
+      blockedErr.code = "EAGY_IP_BLOCKED";
+      cb(blockedErr);
+      return;
+    }
+    if (wantAll) {
+      cb(null, allowed);
+    } else {
+      cb(null, allowed[0].address, allowed[0].family);
+    }
+  });
+}
+
+function startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((clientReq, clientRes) => {
       let targetStr = clientReq.url || "";
@@ -238,6 +341,7 @@ function startOriginProxy(allowedOrigins, diag, policyMarker) {
         {
           method: clientReq.method,
           headers,
+          lookup: validatedLookup,
         },
         (upstreamRes) => {
           const status = upstreamRes.statusCode || 502;
@@ -264,11 +368,25 @@ function startOriginProxy(allowedOrigins, diag, policyMarker) {
         }
       );
 
-      upstreamReq.on("error", () => {
+      upstreamReq.on("error", (err) => {
         if (!clientRes.headersSent) {
-          clientRes.writeHead(502);
+          if (err && err.code === "EAGY_IP_BLOCKED") {
+            diag.addBlockedRequest(targetStr, clientReq.method);
+            clientRes.writeHead(403, {
+              "content-type": "text/plain",
+              "x-agy-policy-blocked": policyMarker,
+            });
+            clientRes.end("destination IP blocked by origin policy");
+          } else {
+            clientRes.writeHead(502, {
+              "content-type": "text/plain",
+              "x-agy-proxy-error": proxyErrMarker,
+            });
+            clientRes.end("proxy upstream connection failed");
+          }
+        } else {
+          clientRes.end();
         }
-        clientRes.end();
       });
       clientReq.on("aborted", () => upstreamReq.destroy());
       clientReq.pipe(upstreamReq);
@@ -300,7 +418,7 @@ function startOriginProxy(allowedOrigins, diag, policyMarker) {
       }
       const host = targetURL.hostname.replace(/^\[|\]$/g, "");
       const port = Number(targetURL.port) || 80;
-      const upstream = net.connect(port, host, () => {
+      const upstream = net.connect({ host, port, lookup: validatedLookup }, () => {
         const reqPath = targetURL.pathname + targetURL.search;
         let rawReq = `${req.method || "GET"} ${reqPath} HTTP/1.1\r\n`;
         for (let i = 0; i < req.rawHeaders.length; i += 2) {
@@ -329,7 +447,7 @@ function startOriginProxy(allowedOrigins, diag, policyMarker) {
         clientSocket.destroy();
         return;
       }
-      const upstream = net.connect(parsed.port, parsed.host, () => {
+      const upstream = net.connect({ host: parsed.host, port: parsed.port, lookup: validatedLookup }, () => {
         clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head && head.length > 0) {
           upstream.write(head);
@@ -509,13 +627,16 @@ async function loadPlaywright() {
   return null;
 }
 
-async function navigateChecked(page, fullURL, timeout, allowedOrigins, policyMarker) {
+async function navigateChecked(page, fullURL, timeout, allowedOrigins, policyMarker, proxyErrMarker) {
   if (!isOriginAllowed(fullURL, allowedOrigins)) {
-    throw new Error(`origin not allowed: ${stripURLSecrets(fullURL)}`);
+    throw new ReplayInfraError(`origin not allowed: ${stripURLSecrets(fullURL)}`);
   }
   const res = await page.goto(fullURL, { waitUntil: "domcontentloaded", timeout });
   if (res && res.headers()["x-agy-policy-blocked"] === policyMarker) {
-    throw new Error(`navigation blocked by origin policy: ${stripURLSecrets(fullURL)}`);
+    throw new ReplayInfraError(`navigation blocked by origin policy: ${stripURLSecrets(fullURL)}`);
+  }
+  if (res && res.headers()["x-agy-proxy-error"] === proxyErrMarker) {
+    throw new ReplayInfraError(`proxy upstream connection failed: ${stripURLSecrets(fullURL)}`);
   }
 }
 
@@ -547,6 +668,7 @@ async function main() {
   }
 
   const policyMarker = crypto.randomBytes(16).toString("hex");
+  const proxyErrMarker = crypto.randomBytes(16).toString("hex");
   const diag = createDiagnosticsRecorder(targetURL);
 
   let proxy = null;
@@ -560,10 +682,13 @@ async function main() {
     // Infrastructure setup phase: any failure here exits EXIT_INFRA (2) so
     // browser/proxy crashes are never misclassified as Red bug reproductions.
     try {
-      proxy = await startOriginProxy(allowedOrigins, diag, policyMarker);
+      proxy = await startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker);
       browser = await pw.chromium.launch({
         headless: true,
-        args: ["--proxy-bypass-list=<-loopback>"],
+        args: [
+          "--proxy-bypass-list=<-loopback>",
+          "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ],
       });
       browser.on("disconnected", () => {
         if (!closingBrowser) {
@@ -640,7 +765,7 @@ async function main() {
       try {
         if (flow.url) {
           const fullStart = resolveStepURL(flow.url, targetURL);
-          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker);
+          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker, proxyErrMarker);
         }
 
         const steps = Array.isArray(flow.steps) ? flow.steps : [];
@@ -652,7 +777,7 @@ async function main() {
             switch (step.action) {
               case "goto": {
                 const full = resolveStepURL(step.url, targetURL);
-                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker);
+                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker, proxyErrMarker);
                 break;
               }
               case "click":
@@ -766,12 +891,18 @@ async function main() {
                 throw new Error(`unsupported action ${JSON.stringify(step.action)}`);
             }
           } catch (err) {
+            if (err instanceof ReplayInfraError) {
+              throw new ReplayInfraError(`${label}: ${err.message}`);
+            }
             throw new Error(`${label}: ${err.message}`);
           }
         }
         console.log(`playwright replay passed (${steps.length} step(s))`);
       } catch (err) {
-        if (browserCrashed || (browser && !browser.isConnected())) {
+        if (err instanceof ReplayInfraError) {
+          console.error(`playwright replay infra error: ${err.message}`);
+          exitCode = EXIT_INFRA;
+        } else if (browserCrashed || (browser && !browser.isConnected())) {
           console.error(`playwright replay infra error: browser crashed during replay: ${err.message}`);
           exitCode = EXIT_INFRA;
         } else {

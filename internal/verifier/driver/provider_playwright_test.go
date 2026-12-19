@@ -205,6 +205,14 @@ func TestPlaywrightProviderValidateAndReplayFlow(t *testing.T) {
 		}
 	}
 
+	// 3b. Canceled context takes precedence even if subprocess exited 1.
+	canceledCtx, cancelFn := context.WithCancel(t.Context())
+	cancelFn()
+	execErr = fakeExitError{code: 1}
+	if _, err := sess.ReplayFlow(canceledCtx, verifyDir, "repro.pw.json", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReplayFlow(canceled ctx + exit 1) = %v, want context.Canceled", err)
+	}
+
 	// 4. Missing node binary -> ErrReplayInfra.
 	execErr = exec.ErrNotFound
 	if _, err := sess.ReplayFlow(t.Context(), verifyDir, "repro.pw.json", false); !errors.Is(err, ErrReplayInfra) {
@@ -356,8 +364,11 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatal("newBGProcess(nil) returned nil")
 	}
 
-	// scrubDiagURL strips queries on relative paths and handles empty strings.
+	// scrubDiagURL strips queries on relative paths and handles empty strings; scrubDiagText strips embedded URL queries.
 	if scrubDiagURL("") != "" || scrubDiagURL("/api/orders?secret=123#frag") != "/api/orders" {
 		t.Fatalf("unexpected scrubDiagURL results: %q", scrubDiagURL("/api/orders?secret=123#frag"))
+	}
+	if got := scrubDiagText("GET http://127.0.0.1:3000/cb?code=opaque123 failed"); strings.Contains(got, "opaque123") || !strings.Contains(got, "http://127.0.0.1:3000/cb") {
+		t.Fatalf("scrubDiagText leaked query: %q", got)
 	}
 }
