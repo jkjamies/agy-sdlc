@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -82,7 +83,16 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 		readOnlyDirs = append(readOnlyDirs, ephemeralDir)
 	}
 
-	settings, err := agy.VerifySettingsWithDirs(req.AllowedTools, req.StateRoot, req.WorkRoot, readOnlyDirs...)
+	execURLs, err := webAllowedExecuteURLs(s.cfg, s.device)
+	if err != nil {
+		return TurnResult{}, fmt.Errorf("resolve allowed web origins: %w", err)
+	}
+	settings, err := agy.VerifySettingsWithOptions(req.AllowedTools, agy.VerifyOptions{
+		StateRoot:          req.StateRoot,
+		WorkRoot:           req.WorkRoot,
+		ReadOnlyDirs:       readOnlyDirs,
+		AllowedExecuteURLs: execURLs,
+	})
 	if err != nil {
 		return TurnResult{}, fmt.Errorf("build verifier settings: %w", err)
 	}
@@ -378,4 +388,29 @@ func writeFileAtomicRoot(root *os.Root, rel string, data []byte) error {
 // active provider's deterministic replay runner.
 func (s *Session) ReplayFlow(ctx context.Context, verifyDir, flowRelPath string, allowRunScript bool) ([]byte, error) {
 	return s.providerOrDefault().ReplayFlow(ctx, s.cfg, s.device, verifyDir, flowRelPath, allowRunScript)
+}
+
+func webAllowedExecuteURLs(cfg SessionConfig, dev DeviceInfo) ([]string, error) {
+	if dev.Platform != uiverify.PlatformWeb && cfg.Platform != uiverify.PlatformWeb {
+		return nil, nil
+	}
+	targetURL := resolvedTargetURL(dev, cfg.URL)
+	if targetURL == "" {
+		return nil, nil
+	}
+	origins, err := uiverify.EffectiveAllowedOrigins(targetURL, cfg.AllowedOrigins)
+	if err != nil {
+		return nil, err
+	}
+	hosts := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return nil, errors.New("invalid allowed web origin host")
+		}
+		if !slices.Contains(hosts, u.Host) {
+			hosts = append(hosts, u.Host)
+		}
+	}
+	return hosts, nil
 }

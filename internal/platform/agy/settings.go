@@ -3,6 +3,7 @@ package agy
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,6 +112,21 @@ func VerifySettings(allowedMCPTools []string) (string, error) {
 	return VerifySettingsWithDirs(allowedMCPTools, "", "")
 }
 
+// VerifyOptions configures inline --settings JSON for a headless blind UI
+// verifier or reproducer turn.
+type VerifyOptions struct {
+	StateRoot    string
+	WorkRoot     string
+	ReadOnlyDirs []string
+	// AllowedExecuteURLs lists exact host or host:port targets (such as
+	// "127.0.0.1:49886") permitted for execute_url(...) when a web verifier
+	// calls Playwright MCP navigation tools. When non-empty, exact
+	// execute_url(<target>) allow rules are emitted and execute_url(*) is
+	// omitted from Deny while toolPermission="request-review" keeps every other
+	// host auto-denied in headless mode.
+	AllowedExecuteURLs []string
+}
+
 // VerifySettingsWithDirs returns inline --settings JSON for a headless blind
 // UI verifier or reproducer turn. When readOnlyDirs is empty it denies
 // read_file(*) completely; when validated readOnlyDirs (such as a 0400 staged
@@ -119,37 +135,48 @@ func VerifySettings(allowedMCPTools []string) (string, error) {
 // toolPermission at request-review and denying write_file(*), command(*), URL
 // tools, and secret-shaped paths.
 func VerifySettingsWithDirs(allowedMCPTools []string, stateRoot, workRoot string, readOnlyDirs ...string) (string, error) {
+	return VerifySettingsWithOptions(allowedMCPTools, VerifyOptions{
+		StateRoot:    stateRoot,
+		WorkRoot:     workRoot,
+		ReadOnlyDirs: readOnlyDirs,
+	})
+}
+
+// VerifySettingsWithOptions returns inline --settings JSON for a headless blind
+// UI verifier or reproducer turn, optionally scoping read_file to validated
+// readOnlyDirs and execute_url to exact host[:port] web target origins.
+func VerifySettingsWithOptions(allowedMCPTools []string, opts VerifyOptions) (string, error) {
 	allow, seenAllow, err := parseExactMCPAllow("verifier", allowedMCPTools)
 	if err != nil {
 		return "", err
 	}
-	var deny []string
-	if len(readOnlyDirs) == 0 {
-		deny = []string{
-			"write_file(*)",
-			"command(*)",
-			"read_file(*)",
-			"read_url(*)",
-			"execute_url(*)",
-			"download_url(*)",
-		}
-	} else {
-		deny = []string{
-			"write_file(*)",
-			"command(*)",
-			"read_url(*)",
-			"execute_url(*)",
-			"download_url(*)",
-		}
-		states, err := cleanOptionalRoot("state root", stateRoot)
+	execAllow, err := parseAllowedExecuteURLs(opts.AllowedExecuteURLs)
+	if err != nil {
+		return "", err
+	}
+	allow = appendUniqueRules(allow, seenAllow, execAllow...)
+	deny := []string{
+		"write_file(*)",
+		"command(*)",
+	}
+	if len(opts.ReadOnlyDirs) == 0 {
+		deny = append(deny, "read_file(*)")
+	}
+	deny = append(deny, "read_url(*)")
+	if len(execAllow) == 0 {
+		deny = append(deny, "execute_url(*)")
+	}
+	deny = append(deny, "download_url(*)")
+	if len(opts.ReadOnlyDirs) > 0 {
+		states, err := cleanOptionalRoot("state root", opts.StateRoot)
 		if err != nil {
 			return "", err
 		}
-		works, err := cleanOptionalRoot("work root", workRoot)
+		works, err := cleanOptionalRoot("work root", opts.WorkRoot)
 		if err != nil {
 			return "", err
 		}
-		roAllow, roDeny, err := readOnlyDirRules(readOnlyDirs, states, works)
+		roAllow, roDeny, err := readOnlyDirRules(opts.ReadOnlyDirs, states, works)
 		if err != nil {
 			return "", err
 		}
@@ -171,6 +198,31 @@ func VerifySettingsWithDirs(allowedMCPTools []string, stateRoot, workRoot string
 		},
 	})
 	return string(b), nil
+}
+
+func parseAllowedExecuteURLs(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	rules := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, entry := range raw {
+		host := strings.ToLower(strings.TrimSpace(entry))
+		if host == "" || strings.ContainsAny(host, " \t\r\n*?()/\\@#%") {
+			return nil, fmt.Errorf("verifier: invalid execute_url host target")
+		}
+		u, err := url.Parse("http://" + host)
+		if err != nil || u.Host != host || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, fmt.Errorf("verifier: invalid execute_url host target")
+		}
+		rule := "execute_url(" + host + ")"
+		if !seen[rule] {
+			seen[rule] = true
+			rules = append(rules, rule)
+		}
+	}
+	slices.Sort(rules)
+	return rules, nil
 }
 
 // HydratorSettingsWithScope returns inline --settings JSON for a headless
