@@ -50,12 +50,25 @@ type runnerUIVerifier struct {
 	sess *driver.Session
 }
 
+func (u *runnerUIVerifier) setOutDir(dir string) {
+	u.mu.Lock()
+	u.outDir = dir
+	u.mu.Unlock()
+}
+
+func (u *runnerUIVerifier) currentOutDir() string {
+	u.mu.Lock()
+	dir := u.outDir
+	u.mu.Unlock()
+	return dir
+}
+
 func (u *runnerUIVerifier) verifyDir() string {
-	return filepath.Join(u.outDir, "verify")
+	return filepath.Join(u.currentOutDir(), "verify")
 }
 
 func (u *runnerUIVerifier) reproDir() string {
-	return filepath.Join(u.outDir, "repro")
+	return filepath.Join(u.currentOutDir(), "repro")
 }
 
 func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyRequest) (validator.UIVerifyResponse, error) {
@@ -81,7 +94,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 	_ = os.MkdirAll(vdir, layout.DirMode)
 
 	var stepsWriter io.Writer
-	logsDir := filepath.Join(u.outDir, layout.LogsDir)
+	logsDir := filepath.Join(u.currentOutDir(), layout.LogsDir)
 	_ = os.MkdirAll(logsDir, layout.DirMode)
 	stepLogPath := filepath.Join(logsDir, fmt.Sprintf("verify-%d.steps.log", max(req.Attempt, 1)))
 	if f, ferr := os.OpenFile(stepLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode); ferr == nil {

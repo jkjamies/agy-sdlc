@@ -322,4 +322,14 @@ func TestRunnerUIVerifierPlaywrightToolsAndWebTarget(t *testing.T) {
 	if gotReq.Target.Viewport != "1440x900" || len(gotReq.Target.AllowedOrigins) != 1 {
 		t.Fatalf("Target = %+v", gotReq.Target)
 	}
+
+	// setOutDir retargets verifyDir and reproDir to the active resume stage directory.
+	stageOut := t.TempDir()
+	u.setOutDir(stageOut)
+	if got := u.verifyDir(); got != filepath.Join(stageOut, "verify") {
+		t.Fatalf("verifyDir() after setOutDir = %q, want %q", got, filepath.Join(stageOut, "verify"))
+	}
+	if got := u.reproDir(); got != filepath.Join(stageOut, "repro") {
+		t.Fatalf("reproDir() after setOutDir = %q, want %q", got, filepath.Join(stageOut, "repro"))
+	}
 }

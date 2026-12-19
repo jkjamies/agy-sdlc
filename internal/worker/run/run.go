@@ -201,6 +201,7 @@ type runner struct {
 	activeReason      string
 	activeAddressing  []task.ProgressItem
 	uiCloser          func(context.Context)
+	uiVerifier        *runnerUIVerifier
 	reproducer        UIReproducer
 	stagedReproShots  []string
 	verifyTokensAdded int64
@@ -256,6 +257,7 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 	needReproducer := r.reproducer == nil && t.Kind == task.KindRepro
 	if (needVerifier || needReproducer) && cfg.UIVerify != nil && cfg.UIVerify.Enabled() {
 		rv := newRunnerUIVerifier(t, cfg, p, d)
+		r.uiVerifier = rv
 		if needVerifier {
 			uiVerifier = rv
 		}
@@ -356,6 +358,9 @@ func (r *runner) prepareDirs(p layout.Paths) (task.Result, bool, error) {
 		r.ws.Paths.Out = stageOut
 		r.p.Out = stageOut
 		r.turns.OutDir = stageOut
+		if r.uiVerifier != nil {
+			r.uiVerifier.setOutDir(stageOut)
+		}
 		return task.Result{}, false, nil
 	}
 	if err := workspace.PrepareCleanDirs(p); err != nil {

@@ -404,7 +404,8 @@ func scrubDiagURL(raw string) string {
 func (playwrightProvider) PromptHints() PromptHints {
 	return PromptHints{
 		VerifyEvidence: `- Use Playwright MCP ` + "`browser_snapshot`" + ` to inspect the accessibility tree, ` + "`browser_take_screenshot`" + ` to save PNG evidence files inside your working directory (for example ` + "`v1-home.png`" + `), and cite those exact relative filenames in ` + "`evidence_files`" + `.
-   - Call ` + "`read_file`" + ` on your saved ` + "`.png`" + ` files to visually inspect layout, alignment, colors, and responsive rendering, and inspect ` + "`browser_console_messages`" + ` and ` + "`browser_network_requests`" + ` to catch runtime errors or 5xx API failures.`,
+   - Call ` + "`read_file`" + ` on your saved ` + "`.png`" + ` files to visually inspect layout, alignment, colors, and responsive rendering, and inspect ` + "`browser_console_messages`" + ` and ` + "`browser_network_requests`" + ` to catch runtime errors or 5xx API failures.
+   - Only invoke tools explicitly listed in your allowed MCP tools; never call ` + "`browser_evaluate`" + `, ` + "`browser_run_code`" + `, ` + "`browser_file_upload`" + `, or any unlisted MCP tool.`,
 		VerifyTargetNote: `Navigate to ` + "`{{TARGET_URL}}`" + ` using ` + "`browser_navigate`" + `. Stay strictly within the configured allowed origins and never navigate to external sites or cloud metadata endpoints.`,
 		ReproEvidence:    `navigate to ` + "`{{TARGET_URL}}`" + ` via ` + "`browser_navigate`" + `, capture ` + "`repro-bug.png`" + ` via ` + "`browser_take_screenshot`" + `, visually inspect it with ` + "`read_file`" + `, and check ` + "`browser_console_messages`" + ` and ` + "`browser_network_requests`" + ` for errors.`,
 		ReproFlowRules: `Produce a deterministic, pure-data Playwright JSON flow in ` + "`flow_yaml`" + ` (saved as ` + "`repro.pw.json`" + `—NOT JavaScript) that asserts the EXPECTED (fixed) behavior:

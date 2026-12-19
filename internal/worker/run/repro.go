@@ -55,7 +55,7 @@ func (u *runnerUIVerifier) ReproduceUI(ctx context.Context, baseSHA string) (UIR
 	timeout := uv.EffectiveTimeout(defTimeout)
 
 	var stepsWriter io.Writer
-	logsDir := filepath.Join(u.outDir, layout.LogsDir)
+	logsDir := filepath.Join(u.currentOutDir(), layout.LogsDir)
 	_ = os.MkdirAll(logsDir, layout.DirMode)
 	if f, ferr := os.OpenFile(filepath.Join(logsDir, "repro.steps.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, layout.FileMode); ferr == nil {
 		defer f.Close()
