@@ -356,7 +356,7 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 
 	// 1. Pre-planning Reproduce: deterministic Red replay (exit 1) writes repro.pw.json and confirms Red.
-	replayExitErr = errors.New("exit status 1")
+	replayExitErr = stubExitCodeError(1)
 	vRepro := Verifier{
 		SessionConfig: driver.SessionConfig{
 			Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
@@ -489,3 +489,8 @@ func (p *stubRunningProc) Signal(os.Signal) error {
 }
 func (p *stubRunningProc) Wait() error { return <-p.done }
 func (p *stubRunningProc) Kill() error { return p.Signal(os.Kill) }
+
+type stubExitCodeError int
+
+func (e stubExitCodeError) Error() string { return "exit status" }
+func (e stubExitCodeError) ExitCode() int { return int(e) }

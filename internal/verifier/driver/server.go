@@ -185,15 +185,79 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 	return nil
 }
 
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+func (s *Session) watchBGProcExit(ctx context.Context) (context.Context, func(), func() (bool, string)) {
+	s.mu.Lock()
+	procs := append([]*bgProcess(nil), s.bgProcs...)
+	s.mu.Unlock()
+	watchCtx, cancel := context.WithCancel(ctx)
+	if len(procs) == 0 {
+		return watchCtx, cancel, func() (bool, string) { return false, "" }
+	}
+	var mu sync.Mutex
+	var exited bool
+	var detail string
+	var wg sync.WaitGroup
+	for _, p := range procs {
+		wg.Add(1)
+		go func(proc *bgProcess) {
+			defer wg.Done()
+			select {
+			case <-proc.done:
+				_, err := proc.exited()
+				cmd := scrubLogText(firstArg(proc.argv))
+				msg := fmt.Sprintf("%s exited with status 0", cmd)
+				if err != nil {
+					msg = fmt.Sprintf("%s exited: %s", cmd, scrubLogText(err.Error()))
+				}
+				mu.Lock()
+				if !exited {
+					exited = true
+					detail = msg
+				}
+				mu.Unlock()
+				cancel()
+			case <-watchCtx.Done():
+			}
+		}(p)
+	}
+	stop := func() {
+		cancel()
+		wg.Wait()
+	}
+	status := func() (bool, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return exited, detail
+	}
+	return watchCtx, stop, status
+}
+
 func (s *Session) waitTargetReady(ctx context.Context, verifyDir, checkoutDir string, target TargetConfig) error {
+	watchCtx, stopWatch, bgExited := s.watchBGProcExit(ctx)
+	defer stopWatch()
+
 	if len(target.ReadyCheck) > 0 {
-		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "ready", target.ReadyCheck); err != nil {
+		if err := s.runTargetStage(watchCtx, verifyDir, checkoutDir, target, "ready", target.ReadyCheck); err != nil {
+			if exited, detail := bgExited(); exited {
+				s.stopBackgroundProcs(context.Background())
+				return fmt.Errorf("target server exited before becoming ready: %s", detail)
+			}
 			s.stopBackgroundProcs(context.Background())
 			return err
 		}
 		if exited, detail := s.anyBGProcExited(); exited {
 			s.stopBackgroundProcs(context.Background())
 			return fmt.Errorf("target server exited before becoming ready: %s", detail)
+		}
+		if s.isClosed() {
+			s.stopBackgroundProcs(context.Background())
+			return errors.New("session is closed")
 		}
 		return nil
 	}
@@ -205,18 +269,25 @@ func (s *Session) waitTargetReady(ctx context.Context, verifyDir, checkoutDir st
 	if timeout <= 0 {
 		timeout = defaultHTTPTimeout
 	}
-	if err := s.waitHTTPReady(ctx, verifyDir, targetURL, timeout); err != nil {
+	if err := s.waitHTTPReady(watchCtx, verifyDir, targetURL, timeout, bgExited); err != nil {
 		s.stopBackgroundProcs(context.Background())
 		return err
+	}
+	if s.isClosed() {
+		s.stopBackgroundProcs(context.Background())
+		return errors.New("session is closed")
 	}
 	return nil
 }
 
-func (s *Session) waitHTTPReady(ctx context.Context, verifyDir, targetURL string, timeout time.Duration) error {
+func (s *Session) waitHTTPReady(ctx context.Context, verifyDir, targetURL string, timeout time.Duration, bgExited func() (bool, string)) error {
 	client := s.cfg.HTTPClient
 	if client == nil {
+		tr := &http.Transport{Proxy: nil}
+		defer tr.CloseIdleConnections()
 		client = &http.Client{
-			Timeout: httpProbeTimeout,
+			Timeout:   httpProbeTimeout,
+			Transport: tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -257,10 +328,18 @@ func (s *Session) waitHTTPReady(ctx context.Context, verifyDir, targetURL string
 			}
 			lastErr = fmt.Sprintf("HTTP %d", status)
 		} else {
+			if exited, detail := bgExited(); exited {
+				writeReadyProbeLog(verifyDir, targetURL, attempts, detail)
+				return fmt.Errorf("target server exited before becoming ready: %s", detail)
+			}
 			lastErr = err.Error()
 		}
 
 		if err := s.sleep(probeCtx, httpReadyInterval); err != nil {
+			if exited, detail := bgExited(); exited {
+				writeReadyProbeLog(verifyDir, targetURL, attempts, detail)
+				return fmt.Errorf("target server exited before becoming ready: %s", detail)
+			}
 			detail := lastErr
 			if detail == "" {
 				detail = err.Error()

@@ -22,9 +22,9 @@ import (
 var playwrightReplayScript string
 
 const (
-	playwrightReplayInfraExitCode = 2
-	maxBrowserDiagnosticsBytes    = 256 << 10
-	defaultPlaywrightViewport     = "1280x720"
+	playwrightReplayRedExitCode = 1
+	maxBrowserDiagnosticsBytes  = 256 << 10
+	defaultPlaywrightViewport   = "1280x720"
 )
 
 type playwrightProvider struct{}
@@ -101,7 +101,8 @@ func (playwrightProvider) normalizeReproFlow(raw string, cfg SessionConfig, dev 
 		changed = true
 	}
 	for i := range flow.Steps {
-		if flow.Steps[i].Action == "goto" {
+		switch flow.Steps[i].Action {
+		case "goto", "expect_url", "wait_for":
 			if rel, ok := relativizeTargetOriginURL(flow.Steps[i].URL, targetOrigin); ok {
 				flow.Steps[i].URL = rel
 				changed = true
@@ -222,23 +223,23 @@ func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev
 }
 
 func isPlaywrightReplayInfraErr(err error) bool {
-	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
-		return true
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		code := exitErr.ExitCode()
-		return code == playwrightReplayInfraExitCode || code < 0
+		return exitErr.ExitCode() != playwrightReplayRedExitCode
 	}
 	type exitCoder interface {
 		ExitCode() int
 	}
 	var coded exitCoder
 	if errors.As(err, &coded) {
-		code := coded.ExitCode()
-		return code == playwrightReplayInfraExitCode || code < 0
+		return coded.ExitCode() != playwrightReplayRedExitCode
 	}
-	return false
+	// Any uncoded execution error (ErrNotFound, permission, spawn failure) is
+	// classified as an infrastructure error rather than a Red assertion failure.
+	return true
 }
 
 type browserDiagnostics struct {

@@ -536,4 +536,86 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 		t.Fatal("early exit error leaked credential fixture")
 	}
 	_ = sess5.Close(t.Context())
+
+	// Background process exiting while ReadyCheck is blocked cancels ReadyCheck immediately.
+	crashProc := newFakeBGProc()
+	sess6, err := OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			return crashProc, nil
+		},
+		Exec: func(ctx context.Context, _ string, _ []string, _ []string) ([]byte, []byte, error) {
+			crashProc.finish(errors.New("crashed mid-ready"))
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #6 = %v", err)
+	}
+	err = sess6.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), TargetConfig{
+		Start:      []repoconfig.Command{{"node", "srv.js"}},
+		ReadyCheck: []repoconfig.Command{{"wait"}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "exited before becoming ready") {
+		t.Fatalf("expected early exit during blocked ReadyCheck, got %v", err)
+	}
+	_ = sess6.Close(t.Context())
+
+	// Session closed during Build aborts before Install/Start; HTTP probe also aborts on mid-probe exit.
+	var sess7 *Session
+	installRan := false
+	sess7, err = OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
+			if argv[0] == "build-then-close" {
+				_ = sess7.Close(t.Context())
+				return nil, nil, nil
+			}
+			installRan = true
+			return nil, nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #7 = %v", err)
+	}
+	err = sess7.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), TargetConfig{
+		Build:   []repoconfig.Command{{"build-then-close"}},
+		Install: []repoconfig.Command{{"install-should-not-run"}},
+	})
+	if err == nil || installRan {
+		t.Fatalf("expected closed-mid-build error without running install: err=%v installRan=%t", err, installRan)
+	}
+
+	midHTTPProc := newFakeBGProc()
+	sess8, err := OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			return midHTTPProc, nil
+		},
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				midHTTPProc.finish(errors.New("crashed mid-http"))
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #8 = %v", err)
+	}
+	err = sess8.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), TargetConfig{
+		Start:   []repoconfig.Command{{"node", "srv.js"}},
+		Timeout: 2 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "exited before becoming ready") {
+		t.Fatalf("expected early exit during HTTP probe, got %v", err)
+	}
+	_ = sess8.Close(t.Context())
 }

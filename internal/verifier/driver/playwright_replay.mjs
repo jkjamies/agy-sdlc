@@ -3,8 +3,9 @@
 // Exit codes:
 //   0 = flow passed (Green)
 //   1 = deterministic assertion/interaction failure (Red)
-//   2 = harness/infrastructure error (missing playwright/chromium, bad env, setup failure)
+//   2 = harness/infrastructure error (missing playwright/chromium, bad env, setup/crash)
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -15,6 +16,10 @@ import { pathToFileURL } from "node:url";
 const EXIT_OK = 0;
 const EXIT_RED = 1;
 const EXIT_INFRA = 2;
+
+const MAX_DIAG_ENTRIES = 100;
+const MAX_DIAG_ITEM_CHARS = 2048;
+const MAX_DIAG_TOTAL_BYTES = 192 * 1024;
 
 function stripURLSecrets(raw) {
   try {
@@ -127,7 +132,71 @@ function isConnectTargetAllowed(host, port, allowedSet) {
   return false;
 }
 
-function startOriginProxy(allowedOrigins, diagnostics) {
+function createDiagnosticsRecorder(targetURL) {
+  const data = {
+    target_url: stripURLSecrets(targetURL),
+    console_errors: [],
+    page_errors: [],
+    failed_requests: [],
+    blocked_requests: [],
+  };
+  const counts = {
+    consoleErrors: 0,
+    pageErrors: 0,
+    failedRequests: 0,
+    blockedRequests: 0,
+  };
+  let retainedBytes = 0;
+
+  function clipText(val) {
+    const s = String(val ?? "");
+    return s.length > MAX_DIAG_ITEM_CHARS ? s.slice(0, MAX_DIAG_ITEM_CHARS) : s;
+  }
+
+  function appendBounded(list, item) {
+    if (list.length >= MAX_DIAG_ENTRIES || retainedBytes >= MAX_DIAG_TOTAL_BYTES) {
+      return;
+    }
+    const size = Buffer.byteLength(JSON.stringify(item), "utf8");
+    if (retainedBytes + size > MAX_DIAG_TOTAL_BYTES) {
+      return;
+    }
+    retainedBytes += size;
+    list.push(item);
+  }
+
+  return {
+    data,
+    counts,
+    addConsoleError(text) {
+      counts.consoleErrors++;
+      appendBounded(data.console_errors, clipText(text));
+    },
+    addPageError(text) {
+      counts.pageErrors++;
+      appendBounded(data.page_errors, clipText(text));
+    },
+    addFailedRequest(entry) {
+      counts.failedRequests++;
+      const clean = {
+        url: clipText(stripURLSecrets(entry.url)),
+        method: clipText(entry.method || "GET"),
+      };
+      if (entry.status) clean.status = entry.status;
+      if (entry.failure) clean.failure = clipText(entry.failure);
+      appendBounded(data.failed_requests, clean);
+    },
+    addBlockedRequest(url, method) {
+      counts.blockedRequests++;
+      appendBounded(data.blocked_requests, {
+        url: clipText(stripURLSecrets(url)),
+        method: clipText(method || "GET"),
+      });
+    },
+  };
+}
+
+function startOriginProxy(allowedOrigins, diag, policyMarker) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((clientReq, clientRes) => {
       let targetStr = clientReq.url || "";
@@ -136,11 +205,11 @@ function startOriginProxy(allowedOrigins, diagnostics) {
         targetStr = hostHdr ? `http://${hostHdr}${targetStr}` : "";
       }
       if (!isOriginAllowed(targetStr, allowedOrigins)) {
-        diagnostics.blocked_requests.push({
-          url: stripURLSecrets(targetStr),
-          method: clientReq.method || "GET",
+        diag.addBlockedRequest(targetStr, clientReq.method);
+        clientRes.writeHead(403, {
+          "content-type": "text/plain",
+          "x-agy-policy-blocked": policyMarker,
         });
-        clientRes.writeHead(403, { "content-type": "text/plain" });
         clientRes.end("blocked by origin policy");
         return;
       }
@@ -154,20 +223,20 @@ function startOriginProxy(allowedOrigins, diagnostics) {
         return;
       }
       if (targetURL.protocol !== "http:") {
-        clientRes.writeHead(403);
-        clientRes.end();
+        clientRes.writeHead(403, {
+          "content-type": "text/plain",
+          "x-agy-policy-blocked": policyMarker,
+        });
+        clientRes.end("blocked by origin policy");
         return;
       }
 
       const headers = { ...clientReq.headers };
       delete headers["proxy-connection"];
       const upstreamReq = http.request(
+        targetURL,
         {
-          protocol: targetURL.protocol,
-          hostname: targetURL.hostname,
-          port: targetURL.port || 80,
           method: clientReq.method,
-          path: targetURL.pathname + targetURL.search,
           headers,
         },
         (upstreamRes) => {
@@ -180,12 +249,12 @@ function startOriginProxy(allowedOrigins, diagnostics) {
               dest = "";
             }
             if (!dest || !isOriginAllowed(dest, allowedOrigins)) {
-              diagnostics.blocked_requests.push({
-                url: stripURLSecrets(dest || upstreamRes.headers.location),
-                method: clientReq.method || "GET",
-              });
+              diag.addBlockedRequest(dest || upstreamRes.headers.location, clientReq.method);
               upstreamRes.destroy();
-              clientRes.writeHead(403, { "content-type": "text/plain" });
+              clientRes.writeHead(403, {
+                "content-type": "text/plain",
+                "x-agy-policy-blocked": policyMarker,
+              });
               clientRes.end("redirect blocked by origin policy");
               return;
             }
@@ -205,13 +274,57 @@ function startOriginProxy(allowedOrigins, diagnostics) {
       clientReq.pipe(upstreamReq);
     });
 
+    server.on("upgrade", (req, clientSocket, head) => {
+      let targetStr = req.url || "";
+      if (!targetStr.startsWith("http://") && !targetStr.startsWith("https://")) {
+        const hostHdr = req.headers.host || "";
+        targetStr = hostHdr ? `http://${hostHdr}${targetStr}` : "";
+      }
+      if (!isOriginAllowed(targetStr, allowedOrigins)) {
+        diag.addBlockedRequest(targetStr, "UPGRADE");
+        clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+      let targetURL;
+      try {
+        targetURL = new URL(targetStr);
+      } catch {
+        clientSocket.destroy();
+        return;
+      }
+      if (targetURL.protocol !== "http:") {
+        clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+      const host = targetURL.hostname.replace(/^\[|\]$/g, "");
+      const port = Number(targetURL.port) || 80;
+      const upstream = net.connect(port, host, () => {
+        const reqPath = targetURL.pathname + targetURL.search;
+        let rawReq = `${req.method || "GET"} ${reqPath} HTTP/1.1\r\n`;
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          const k = req.rawHeaders[i];
+          const v = req.rawHeaders[i + 1];
+          if (k.toLowerCase() === "proxy-connection") continue;
+          rawReq += `${k}: ${v}\r\n`;
+        }
+        rawReq += "\r\n";
+        upstream.write(rawReq);
+        if (head && head.length > 0) {
+          upstream.write(head);
+        }
+        upstream.pipe(clientSocket);
+        clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+
     server.on("connect", (req, clientSocket, head) => {
       const parsed = parseConnectAuthority(req.url);
       if (!parsed || !isConnectTargetAllowed(parsed.host, parsed.port, allowedOrigins)) {
-        diagnostics.blocked_requests.push({
-          url: stripURLSecrets(`https://${req.url || ""}`),
-          method: "CONNECT",
-        });
+        diag.addBlockedRequest(`https://${req.url || ""}`, "CONNECT");
         clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         clientSocket.destroy();
         return;
@@ -363,22 +476,26 @@ function writeDiagnostics(diagFile, diagnostics) {
 }
 
 async function loadPlaywright() {
-  // Resolve only from Node's default search paths and the trusted Node
-  // installation prefix — never from process.cwd() / verifyDir.
-  const trustedPrefix = path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules");
+  // Resolve Playwright strictly from the administrator-controlled Node
+  // installation prefix and verify the resolved realpath stays inside it
+  // so ancestor directories around temp staging paths are never searched.
+  const rawPrefix = path.resolve(path.dirname(process.execPath), "..", "lib", "node_modules");
+  let trustedRoot;
+  try {
+    trustedRoot = fs.realpathSync(rawPrefix);
+  } catch {
+    return null;
+  }
+  const req = createRequire(path.join(trustedRoot, "__agy_resolve__.cjs"));
   for (const modName of ["playwright", "playwright-core"]) {
     try {
-      const mod = await import(modName);
-      if (mod?.chromium) {
-        return mod;
+      const resolved = req.resolve(modName, { paths: [trustedRoot] });
+      const realMod = fs.realpathSync(resolved);
+      const rel = path.relative(trustedRoot, realMod);
+      if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+        continue;
       }
-    } catch {
-      // try trusted Node installation prefix below
-    }
-    try {
-      const req = createRequire(path.join(trustedPrefix, "__agy_resolve__.cjs"));
-      const resolved = req.resolve(modName);
-      const mod = await import(pathToFileURL(resolved).href);
+      const mod = await import(pathToFileURL(realMod).href);
       if (mod?.chromium) {
         return mod;
       }
@@ -390,6 +507,16 @@ async function loadPlaywright() {
     }
   }
   return null;
+}
+
+async function navigateChecked(page, fullURL, timeout, allowedOrigins, policyMarker) {
+  if (!isOriginAllowed(fullURL, allowedOrigins)) {
+    throw new Error(`origin not allowed: ${stripURLSecrets(fullURL)}`);
+  }
+  const res = await page.goto(fullURL, { waitUntil: "domcontentloaded", timeout });
+  if (res && res.headers()["x-agy-policy-blocked"] === policyMarker) {
+    throw new Error(`navigation blocked by origin policy: ${stripURLSecrets(fullURL)}`);
+  }
 }
 
 async function main() {
@@ -415,32 +542,35 @@ async function main() {
 
   const pw = await loadPlaywright();
   if (!pw) {
-    console.error("playwright replay infra error: neither 'playwright' nor 'playwright-core' Node package is installed");
+    console.error("playwright replay infra error: neither 'playwright' nor 'playwright-core' is installed in the trusted Node module prefix");
     process.exit(EXIT_INFRA);
   }
 
-  const diagnostics = {
-    target_url: stripURLSecrets(targetURL),
-    console_errors: [],
-    page_errors: [],
-    failed_requests: [],
-    blocked_requests: [],
-  };
+  const policyMarker = crypto.randomBytes(16).toString("hex");
+  const diag = createDiagnosticsRecorder(targetURL);
 
   let proxy = null;
   let browser = null;
   let page = null;
   let exitCode = EXIT_OK;
+  let closingBrowser = false;
+  let browserCrashed = false;
 
   try {
     // Infrastructure setup phase: any failure here exits EXIT_INFRA (2) so
     // browser/proxy crashes are never misclassified as Red bug reproductions.
     try {
-      proxy = await startOriginProxy(allowedOrigins, diagnostics);
+      proxy = await startOriginProxy(allowedOrigins, diag, policyMarker);
       browser = await pw.chromium.launch({
         headless: true,
         args: ["--proxy-bypass-list=<-loopback>"],
       });
+      browser.on("disconnected", () => {
+        if (!closingBrowser) {
+          browserCrashed = true;
+        }
+      });
+
       const context = await browser.newContext({
         viewport: parseViewport(flow.viewport || `${viewport.width}x${viewport.height}`),
         proxy: { server: proxy.url },
@@ -450,10 +580,7 @@ async function main() {
       await context.route("**/*", (route) => {
         const reqURL = route.request().url();
         if (!isOriginAllowed(reqURL, allowedOrigins)) {
-          diagnostics.blocked_requests.push({
-            url: stripURLSecrets(reqURL),
-            method: route.request().method(),
-          });
+          diag.addBlockedRequest(reqURL, route.request().method());
           return route.abort("blockedbyclient");
         }
         return route.continue();
@@ -462,10 +589,7 @@ async function main() {
       if (typeof context.routeWebSocket === "function") {
         await context.routeWebSocket(/.*/, (ws) => {
           if (!isWebSocketOriginAllowed(ws.url(), allowedOrigins)) {
-            diagnostics.blocked_requests.push({
-              url: stripURLSecrets(ws.url()),
-              method: "WEBSOCKET",
-            });
+            diag.addBlockedRequest(ws.url(), "WEBSOCKET");
             ws.close({ code: 1008, reason: "origin not allowed" });
             return;
           }
@@ -474,19 +598,21 @@ async function main() {
       }
 
       page = await context.newPage();
-
+      page.on("crash", () => {
+        browserCrashed = true;
+      });
       page.on("console", (msg) => {
         if (msg.type() === "error") {
-          diagnostics.console_errors.push(msg.text());
+          diag.addConsoleError(msg.text());
         }
       });
       page.on("pageerror", (err) => {
-        diagnostics.page_errors.push(String(err?.message || err));
+        diag.addPageError(String(err?.message || err));
       });
       page.on("response", (res) => {
         if (res.status() >= 500) {
-          diagnostics.failed_requests.push({
-            url: stripURLSecrets(res.url()),
+          diag.addFailedRequest({
+            url: res.url(),
             method: res.request().method(),
             status: res.status(),
           });
@@ -497,8 +623,8 @@ async function main() {
         if (failure.includes("ERR_BLOCKED_BY_CLIENT")) {
           return;
         }
-        diagnostics.failed_requests.push({
-          url: stripURLSecrets(req.url()),
+        diag.addFailedRequest({
+          url: req.url(),
           method: req.method(),
           failure,
         });
@@ -506,155 +632,160 @@ async function main() {
     } catch (err) {
       console.error(`playwright replay infra error: browser setup failed: ${err?.message || err}`);
       exitCode = EXIT_INFRA;
-      return;
     }
 
-    // Flow execution phase: deterministic step/assertion failures exit EXIT_RED (1).
-    try {
-      if (flow.url) {
-        const fullStart = resolveStepURL(flow.url, targetURL);
-        if (!isOriginAllowed(fullStart, allowedOrigins)) {
-          throw new Error(`flow url origin not allowed: ${stripURLSecrets(fullStart)}`);
+    // Flow execution phase: deterministic step/assertion failures exit EXIT_RED (1),
+    // while browser disconnects or page crashes exit EXIT_INFRA (2).
+    if (exitCode === EXIT_OK) {
+      try {
+        if (flow.url) {
+          const fullStart = resolveStepURL(flow.url, targetURL);
+          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker);
         }
-        await page.goto(fullStart, { waitUntil: "domcontentloaded", timeout: 15000 });
-      }
 
-      const steps = Array.isArray(flow.steps) ? flow.steps : [];
-      for (let i = 0; i < steps.length; i++) {
-        const step = steps[i];
-        const timeout = Number(step.timeout_ms) > 0 ? Number(step.timeout_ms) : 5000;
-        const label = `step[${i}] (${step.action})`;
-        try {
-          switch (step.action) {
-            case "goto": {
-              const full = resolveStepURL(step.url, targetURL);
-              if (!isOriginAllowed(full, allowedOrigins)) {
-                throw new Error(`origin not allowed: ${stripURLSecrets(full)}`);
+        const steps = Array.isArray(flow.steps) ? flow.steps : [];
+        for (let i = 0; i < steps.length; i++) {
+          const step = steps[i];
+          const timeout = Number(step.timeout_ms) > 0 ? Number(step.timeout_ms) : 5000;
+          const label = `step[${i}] (${step.action})`;
+          try {
+            switch (step.action) {
+              case "goto": {
+                const full = resolveStepURL(step.url, targetURL);
+                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker);
+                break;
               }
-              await page.goto(full, { waitUntil: "domcontentloaded", timeout });
-              break;
-            }
-            case "click":
-              await resolveLocator(page, step.locator).first().click({ timeout });
-              break;
-            case "fill":
-              await resolveLocator(page, step.locator).first().fill(String(step.value ?? ""), { timeout });
-              break;
-            case "type":
-              await resolveLocator(page, step.locator).first().pressSequentially(String(step.value ?? ""), { timeout });
-              break;
-            case "press":
-              if (step.locator) {
-                await resolveLocator(page, step.locator).first().press(String(step.key), { timeout });
-              } else {
-                await page.keyboard.press(String(step.key));
-              }
-              break;
-            case "select":
-              await resolveLocator(page, step.locator).first().selectOption(String(step.value ?? ""), { timeout });
-              break;
-            case "check":
-              await resolveLocator(page, step.locator).first().check({ timeout });
-              break;
-            case "uncheck":
-              await resolveLocator(page, step.locator).first().uncheck({ timeout });
-              break;
-            case "hover":
-              await resolveLocator(page, step.locator).first().hover({ timeout });
-              break;
-            case "wait_for":
-              if (step.locator) {
+              case "click":
+                await resolveLocator(page, step.locator).first().click({ timeout });
+                break;
+              case "fill":
+                await resolveLocator(page, step.locator).first().fill(String(step.value ?? ""), { timeout });
+                break;
+              case "type":
+                await resolveLocator(page, step.locator).first().pressSequentially(String(step.value ?? ""), { timeout });
+                break;
+              case "press":
+                if (step.locator) {
+                  await resolveLocator(page, step.locator).first().press(String(step.key), { timeout });
+                } else {
+                  await page.keyboard.press(String(step.key));
+                }
+                break;
+              case "select":
+                await resolveLocator(page, step.locator).first().selectOption(String(step.value ?? ""), { timeout });
+                break;
+              case "check":
+                await resolveLocator(page, step.locator).first().check({ timeout });
+                break;
+              case "uncheck":
+                await resolveLocator(page, step.locator).first().uncheck({ timeout });
+                break;
+              case "hover":
+                await resolveLocator(page, step.locator).first().hover({ timeout });
+                break;
+              case "wait_for":
+                if (step.locator) {
+                  await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
+                }
+                if (step.text) {
+                  await page.getByText(String(step.text)).first().waitFor({ state: "visible", timeout });
+                }
+                if (step.url) {
+                  const wantRaw = String(step.url);
+                  await pollUntil(async () => {
+                    const cur = page.url();
+                    if (!urlMatches(cur, wantRaw, targetURL)) {
+                      throw new Error(`timed out waiting for URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+                    }
+                  }, timeout);
+                }
+                if (!step.locator && !step.text && !step.url) {
+                  await page.waitForTimeout(Math.min(timeout, 5000));
+                }
+                break;
+              case "expect_visible":
                 await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
+                break;
+              case "expect_hidden":
+                await resolveLocator(page, step.locator).first().waitFor({ state: "hidden", timeout });
+                break;
+              case "expect_text": {
+                const want = String(step.text ?? "");
+                if (!step.locator) {
+                  await page.getByText(want).first().waitFor({ state: "visible", timeout });
+                  break;
+                }
+                const exact = Boolean(step.locator?.exact);
+                const loc = resolveLocator(page, step.locator).first();
+                await pollUntil(async () => {
+                  await loc.waitFor({ state: "visible", timeout: Math.min(timeout, 1000) });
+                  const actual = (await loc.innerText()) || "";
+                  const ok = exact ? actual.trim() === want.trim() : actual.includes(want);
+                  if (!ok) {
+                    throw new Error(`expected text ${JSON.stringify(want)}, got ${JSON.stringify(actual.slice(0, 200))}`);
+                  }
+                }, timeout);
+                break;
               }
-              if (step.text) {
-                await page.getByText(String(step.text)).first().waitFor({ state: "visible", timeout });
-              }
-              if (step.url) {
-                const wantRaw = String(step.url);
+              case "expect_url": {
+                const wantRaw = String(step.url ?? "");
                 await pollUntil(async () => {
                   const cur = page.url();
                   if (!urlMatches(cur, wantRaw, targetURL)) {
-                    throw new Error(`timed out waiting for URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+                    throw new Error(`expected URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
                   }
                 }, timeout);
-              }
-              if (!step.locator && !step.text && !step.url) {
-                await page.waitForTimeout(Math.min(timeout, 5000));
-              }
-              break;
-            case "expect_visible":
-              await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
-              break;
-            case "expect_hidden":
-              await resolveLocator(page, step.locator).first().waitFor({ state: "hidden", timeout });
-              break;
-            case "expect_text": {
-              const want = String(step.text ?? "");
-              if (!step.locator) {
-                await page.getByText(want).first().waitFor({ state: "visible", timeout });
                 break;
               }
-              const exact = Boolean(step.locator?.exact);
-              const loc = resolveLocator(page, step.locator).first();
-              await pollUntil(async () => {
-                await loc.waitFor({ state: "visible", timeout: Math.min(timeout, 1000) });
-                const actual = (await loc.innerText()) || "";
-                const ok = exact ? actual.trim() === want.trim() : actual.includes(want);
-                if (!ok) {
-                  throw new Error(`expected text ${JSON.stringify(want)}, got ${JSON.stringify(actual.slice(0, 200))}`);
+              case "expect_no_console_errors": {
+                const total = diag.counts.consoleErrors + diag.counts.pageErrors;
+                if (total > 0) {
+                  const first = diag.data.console_errors.concat(diag.data.page_errors)[0] || "console/page error";
+                  throw new Error(`observed ${total} console/page error(s): ${first}`);
                 }
-              }, timeout);
-              break;
-            }
-            case "expect_url": {
-              const wantRaw = String(step.url ?? "");
-              await pollUntil(async () => {
-                const cur = page.url();
-                if (!urlMatches(cur, wantRaw, targetURL)) {
-                  throw new Error(`expected URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+                break;
+              }
+              case "expect_no_failed_requests": {
+                const total = diag.counts.failedRequests;
+                if (total > 0) {
+                  const first = diag.data.failed_requests[0];
+                  const detail = first ? `${first.method} ${first.url} (${first.status || first.failure})` : "failed request";
+                  throw new Error(`observed ${total} failed request(s): ${detail}`);
                 }
-              }, timeout);
-              break;
-            }
-            case "expect_no_console_errors": {
-              const total = diagnostics.console_errors.length + diagnostics.page_errors.length;
-              if (total > 0) {
-                throw new Error(`observed ${total} console/page error(s): ${diagnostics.console_errors.concat(diagnostics.page_errors)[0]}`);
+                break;
               }
-              break;
-            }
-            case "expect_no_failed_requests": {
-              if (diagnostics.failed_requests.length > 0) {
-                const first = diagnostics.failed_requests[0];
-                throw new Error(`observed ${diagnostics.failed_requests.length} failed request(s): ${first.method} ${first.url} (${first.status || first.failure})`);
+              case "screenshot": {
+                if (!verifyDir) {
+                  throw new Error("AGY_VERIFY_DIR is not set");
+                }
+                const dst = safeScreenshotPath(verifyDir, step.path);
+                await page.screenshot({ path: dst, fullPage: true });
+                break;
               }
-              break;
+              default:
+                throw new Error(`unsupported action ${JSON.stringify(step.action)}`);
             }
-            case "screenshot": {
-              if (!verifyDir) {
-                throw new Error("AGY_VERIFY_DIR is not set");
-              }
-              const dst = safeScreenshotPath(verifyDir, step.path);
-              await page.screenshot({ path: dst, fullPage: true });
-              break;
-            }
-            default:
-              throw new Error(`unsupported action ${JSON.stringify(step.action)}`);
+          } catch (err) {
+            throw new Error(`${label}: ${err.message}`);
           }
-        } catch (err) {
-          throw new Error(`${label}: ${err.message}`);
+        }
+        console.log(`playwright replay passed (${steps.length} step(s))`);
+      } catch (err) {
+        if (browserCrashed || (browser && !browser.isConnected())) {
+          console.error(`playwright replay infra error: browser crashed during replay: ${err.message}`);
+          exitCode = EXIT_INFRA;
+        } else {
+          console.error(`playwright replay failed: ${err.message}`);
+          exitCode = EXIT_RED;
         }
       }
-      console.log(`playwright replay passed (${steps.length} step(s))`);
-    } catch (err) {
-      console.error(`playwright replay failed: ${err.message}`);
-      exitCode = EXIT_RED;
     }
   } finally {
     if (page !== null) {
-      writeDiagnostics(diagFile, diagnostics);
+      writeDiagnostics(diagFile, diag.data);
     }
     if (browser) {
+      closingBrowser = true;
       await browser.close().catch(() => {});
     }
     if (proxy?.server) {

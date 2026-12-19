@@ -48,8 +48,14 @@ func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir stri
 		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "build", target.Build); err != nil {
 			return err
 		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
+		}
 		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "install", target.Install); err != nil {
 			return err
+		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
 		}
 		if err := s.startTargetBackground(ctx, verifyDir, checkoutDir, target); err != nil {
 			return err

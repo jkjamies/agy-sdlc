@@ -187,10 +187,22 @@ func TestPlaywrightProviderValidateAndReplayFlow(t *testing.T) {
 		t.Fatalf("ReplayFlow(exit 1) = %v, want non-infra failure", err)
 	}
 
-	// 3. Infra error (exit 2 -> ErrReplayInfra).
-	execErr = fakeExitError{code: 2}
-	if _, err := sess.ReplayFlow(t.Context(), verifyDir, "repro.pw.json", false); !errors.Is(err, ErrReplayInfra) {
-		t.Fatalf("ReplayFlow(exit 2) = %v, want ErrReplayInfra", err)
+	// 3. Infra errors (exit 2, exit 3, uncoded spawn error -> ErrReplayInfra; canceled -> not ErrReplayInfra).
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"exit 2", fakeExitError{code: 2}, true},
+		{"exit 3", fakeExitError{code: 3}, true},
+		{"uncoded error", errors.New("launcher boom"), true},
+		{"canceled", context.Canceled, false},
+	} {
+		execErr = tc.err
+		_, gotErr := sess.ReplayFlow(t.Context(), verifyDir, "repro.pw.json", false)
+		if errors.Is(gotErr, ErrReplayInfra) != tc.want {
+			t.Fatalf("ReplayFlow(%s) = %v, want ErrReplayInfra=%t", tc.name, gotErr, tc.want)
+		}
 	}
 
 	// 4. Missing node binary -> ErrReplayInfra.
@@ -324,11 +336,11 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 		t.Fatal("expected marshalBoundedDiagnostics(10) to fail")
 	}
 
-	// NormalizeReproFlow relativizes absolute URLs matching the session's ephemeral target origin,
-	// and leaves already-relative or unparseable flows unchanged.
-	absFlow := `{"url":"http://127.0.0.1:51234/orders?tab=open","steps":[{"action":"goto","url":"http://127.0.0.1:51234/orders/1#top"},{"action":"goto","url":"http://127.0.0.1:4000/keep"}]}`
+	// NormalizeReproFlow relativizes absolute URLs matching the session's ephemeral target origin
+	// across flow.url, goto, expect_url, and wait_for, while leaving non-target origins unchanged.
+	absFlow := `{"url":"http://127.0.0.1:51234/orders?tab=open","steps":[{"action":"goto","url":"http://127.0.0.1:51234/orders/1#top"},{"action":"wait_for","url":"http://127.0.0.1:51234/orders/1"},{"action":"expect_url","url":"http://127.0.0.1:51234/orders/1?ok=1"},{"action":"goto","url":"http://127.0.0.1:4000/keep"}]}`
 	norm := prov.normalizeReproFlow(absFlow, SessionConfig{URL: "http://127.0.0.1:51234"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:51234"})
-	if strings.Contains(norm, "51234") || !strings.Contains(norm, `"/orders?tab=open"`) || !strings.Contains(norm, `"/orders/1#top"`) || !strings.Contains(norm, `"http://127.0.0.1:4000/keep"`) {
+	if strings.Contains(norm, "51234") || !strings.Contains(norm, `"/orders?tab=open"`) || !strings.Contains(norm, `"/orders/1#top"`) || !strings.Contains(norm, `"/orders/1?ok=1"`) || !strings.Contains(norm, `"http://127.0.0.1:4000/keep"`) {
 		t.Fatalf("normalizeReproFlow = %s", norm)
 	}
 	if got := prov.normalizeReproFlow(validFlow, SessionConfig{}, DeviceInfo{}); got != validFlow {
