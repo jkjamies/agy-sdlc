@@ -193,7 +193,7 @@ fails, and never staging when MCP is disabled or fingerprint-skipped):
   present while denying `write_file(*)`, `command(*)`, URL tools, secret globs,
   and non-checkout `<state>`/`<work>`/`<own>` paths) for `--settings` and
   passes `--sandbox` when enabled, and invokes `agy.Runner` under
-  `proc.CleanEnv` with `task.DefaultHydratorModel` (`gemini-4-hydrogen-high`
+  `proc.CleanEnv` with `task.DefaultHydratorModel` (`gemini-helium-high`
   unless overridden by `agent_model.hydrator`), `2m` inactivity timeout, `5m`
   max duration, and a live mid-turn token ceiling (`hydrator.limits.max_tokens`,
   default `500,000`) enforced via `OnProgress` child-context cancellation

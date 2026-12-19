@@ -224,6 +224,8 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	if len(allowedTools) == 0 {
 		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
 	}
+	allowedTools = uiverify.FilterVideoTools(provider, allowedTools, req.RecordVideo)
+	mcpVideoEnabled := req.RecordVideo && uiverify.HasPlaywrightVideoTools(allowedTools) && strings.TrimSpace(sess.PromptHints().VideoRecordingNote) != ""
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.VerifyDir, req.CheckoutDir, req.Target); err != nil {
@@ -278,7 +280,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput)
+	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput, mcpVideoEnabled)
 	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 		VerifyDir:        req.VerifyDir,
 		Prompt:           prompt,
@@ -287,6 +289,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		AllowedTools:     allowedTools,
 		AllowReadWorkDir: true,
 		AllowRunScript:   req.AllowRunScript,
+		SyncVideo:        mcpVideoEnabled,
 		StateRoot:        req.StateRoot,
 		WorkRoot:         req.WorkRoot,
 		Timeout:          req.Timeout,
@@ -501,7 +504,7 @@ func (v Verifier) infraFailure(req Request, provider, platform string, attempt i
 	return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}
 }
 
-func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Session, attempt int, replayStatus, replaySummary, replayOutput string) string {
+func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Session, attempt int, replayStatus, replaySummary, replayOutput string, includeVideoNote bool) string {
 	dev := sess.Device()
 	hints := sess.PromptHints()
 	safeAppID := scrubLine(req.Target.AppID)
@@ -520,6 +523,9 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 		"{{ATTEMPT}}", strconv.Itoa(attempt),
 	)
 	evidence := cmp.Or(strings.TrimSpace(hints.VerifyEvidence), "Save any screenshots or evidence artifacts inside your working directory and cite their exact relative filenames in `evidence_files`.")
+	if includeVideoNote && strings.TrimSpace(hints.VideoRecordingNote) != "" {
+		evidence += "\n   " + strings.TrimSpace(hints.VideoRecordingNote)
+	}
 	targetNote := strings.TrimSpace(tokenReplacer.Replace(hints.VerifyTargetNote))
 	targetInfo := formatTargetInfo(dev.Platform, safeAppID, safeURL, safeDevID, attempt)
 

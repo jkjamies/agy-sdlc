@@ -86,7 +86,8 @@ order:
    and a non-blocking `playwright`/`playwright-core` Node package check for
    deterministic `.pw.json` replay; and for every configured provider MCP server
    (`GlobalConfig.EffectiveMCPServerFor`), verifies the server name appears in
-   `agy mcp list` without ever echoing raw `agy mcp list` output;
+   `agy mcp list` without ever echoing raw `agy mcp list` output (recommending
+   `--headless --caps=devtools` for Playwright MCP video recording support);
 2. the work root, resolved as `serve` resolves it, links and all, and
    apart from all the orchestrator trusts, as `serve --shared-user` wants
    it: no overlap with the state, the worker's results or the queue; not

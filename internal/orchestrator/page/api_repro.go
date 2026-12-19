@@ -186,9 +186,10 @@ func (p *Page) buildAPIRepro(row Row, left *RunLeft) *apiReproView {
 }
 
 // apiReproMedia streams a single verified local bug reproduction artifact
-// (.png, .jpg/.jpeg, .mp4, .yaml/.yml) from the record's confined repro/
-// directory via os.OpenRoot, reusing the same magic-byte, size-cap, CSP,
-// nosniff, and HTTP Range protections as apiVerifyMedia.
+// (.png, .jpg/.jpeg, .mp4, .webm, .yaml/.yml, .pw.json, or
+// logs/browser-diagnostics.json) from the record's confined repro/ directory
+// via os.OpenRoot, reusing the same magic-byte, size-cap, CSP, nosniff, and
+// HTTP Range protections as apiVerifyMedia.
 func (p *Page) apiReproMedia(w http.ResponseWriter, r *http.Request, id, relPath string) {
 	if p.ReproDir == nil {
 		writeAPIError(w, http.StatusNotFound, "reproduction media is not available")

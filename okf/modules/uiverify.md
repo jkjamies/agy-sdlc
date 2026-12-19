@@ -51,7 +51,10 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   preserving fallback from legacy top-level `mcp_server`/`allowed_tools` for
   Maestro alone). Defaults: Maestro (`"maestro"`, `DefaultMaestroTools`) and
   Playwright (`"playwright"`, `DefaultPlaywrightTools` — read/interact/inspect
-  tools only, excluding arbitrary JS evaluation and host file upload).
+  and native `--caps=devtools` video-recording tools `browser_start_video` /
+  `browser_stop_video`, excluding arbitrary JS evaluation and host file upload;
+  `FilterVideoTools` strips the video tools whenever `record_video` is `false`,
+  and `HasPlaywrightVideoTools` checks whether both are allowlisted).
 - **`Result`, `CriterionVerdict`, and `ArtifactManifest`:** structured verdict
   contract (`passed`, `passed_with_deviation`, `failed`, `unverifiable`)
   requiring explicit `Deviation` explanations for `passed_with_deviation`,

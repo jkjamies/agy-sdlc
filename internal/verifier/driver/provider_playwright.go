@@ -413,6 +413,7 @@ func (playwrightProvider) PromptHints() PromptHints {
    - Prefer semantic locators (` + "`{\"role\": \"button\", \"name\": \"Submit\"}`" + `, ` + "`{\"label\": \"Email\"}`" + `, ` + "`{\"placeholder\": \"...\"}`" + `, ` + "`{\"text\": \"...\"}`" + `, ` + "`{\"test_id\": \"...\"}`" + `) over brittle CSS selectors, and use target-relative URLs (for example ` + "`\"/dashboard\"`" + `) instead of hardcoding an ephemeral localhost port.
    - When the bug is present on unpatched ` + "`base_branch`" + `, replaying ` + "`repro.pw.json`" + ` MUST FAIL (exit 1 / Red). Once fixed, the same ` + "`repro.pw.json`" + ` should PASS (exit 0 / Green).
    - NEVER emit JavaScript code, ` + "`page.evaluate`" + `, or URLs outside allowed origins.`,
-		ReproTargetNote: `Target web app URL is ` + "`{{TARGET_URL}}`" + `. Navigate there using ` + "`browser_navigate`" + ` and stay strictly within the configured allowed origins.`,
+		ReproTargetNote:    `Target web app URL is ` + "`{{TARGET_URL}}`" + `. Navigate there using ` + "`browser_navigate`" + ` and stay strictly within the configured allowed origins.`,
+		VideoRecordingNote: `- Record a video of your browser session: right after opening ` + "`{{TARGET_URL}}`" + `, call ` + "`browser_start_video`" + ` with ` + "`{\"filename\": \"recording.webm\"}`" + `, perform your test steps, and call ` + "`browser_stop_video`" + ` before calling ` + "`browser_close`" + ` and returning your final verdict.`,
 	}
 }

@@ -241,7 +241,7 @@ func checkAgyMCPServerFor(ctx context.Context, serverName, provider string) doct
 	name := "verifier mcp (" + serverName + ")"
 	fix := fmt.Sprintf("register the Maestro MCP server in agy (for example: agy mcp add %s -- maestro mcp)", serverName)
 	if strings.EqualFold(strings.TrimSpace(provider), uiverify.ProviderPlaywright) {
-		fix = fmt.Sprintf("register the Playwright MCP server in agy (for example: agy mcp add %s -- npx -y @playwright/mcp@latest --headless)", serverName)
+		fix = fmt.Sprintf("register the Playwright MCP server in agy (for example: agy mcp add %s -- npx -y @playwright/mcp@latest --headless --caps=devtools)", serverName)
 	}
 	out, err := verifierProbeFn(ctx, "agy", "mcp", "list")
 	if err != nil {

@@ -476,6 +476,62 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 	if !strings.Contains(capturedVerifySettings, "playwright/browser_take_screenshot") {
 		t.Fatalf("expected default Playwright tools in verify settings, got %s", capturedVerifySettings)
 	}
+	// RecordVideo=false on vVerify above must omit video tools and video prompt instructions.
+	if strings.Contains(capturedVerifySettings, "browser_start_video") || strings.Contains(capturedVerifyPrompt, "browser_start_video") {
+		t.Fatalf("RecordVideo=false unexpectedly included Playwright video tools or prompt note")
+	}
+
+	// RecordVideo=true enables browser_start_video/browser_stop_video, injects VideoRecordingNote,
+	// and syncs ephemeral recording.webm into verifyDir -> Artifacts.Video.
+	validWebM := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, make([]byte, 32)...)
+	var recPrompt, recSettings string
+	vVerifyRec := Verifier{
+		SessionConfig: driver.SessionConfig{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
+			URL:      "http://127.0.0.1:0",
+			Exec: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, []byte, error) {
+				return []byte("ok\n"), nil, nil
+			},
+			Start: func(_ context.Context, _ string, _ []string, _ []string) (driver.RunningProc, error) {
+				return &stubRunningProc{done: make(chan error, 1)}, nil
+			},
+			RunAgy: func(_ context.Context, r agy.Runner, workDir, prompt string) (agy.Run, error) {
+				recPrompt = prompt
+				recSettings = r.Settings
+				_ = os.WriteFile(filepath.Join(workDir, "recording.webm"), validWebM, 0o600)
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(`{
+					"status": "passed",
+					"summary": "All checks passed with video",
+					"criteria": [{"id": "V1", "status": "passed", "observed": "ok"}]
+				}`)}}, nil
+			},
+		},
+	}
+	recRes, err := vVerifyRec.Verify(t.Context(), Request{
+		TicketKey:   "WEB-102",
+		TicketTitle: "Verify video recording",
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		RecordVideo: true,
+		Target: driver.TargetConfig{
+			URL:        "http://127.0.0.1:0",
+			ReadyCheck: []repoconfig.Command{{"true"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Verify(playwright/web RecordVideo=true) = %v", err)
+	}
+	if !strings.Contains(recSettings, "playwright/browser_start_video") || !strings.Contains(recSettings, "playwright/browser_stop_video") {
+		t.Fatalf("RecordVideo=true missing video tools in settings: %s", recSettings)
+	}
+	if !strings.Contains(recPrompt, "browser_start_video") || !strings.Contains(recPrompt, "recording.webm") {
+		t.Fatalf("RecordVideo=true missing video recording instructions in prompt:\n%s", recPrompt)
+	}
+	if recRes.Result.Artifacts.Video != "recording.webm" || recRes.Result.Artifacts.VideoBytes != int64(len(validWebM)) {
+		t.Fatalf("expected recording.webm in manifest, got %+v", recRes.Result.Artifacts)
+	}
 }
 
 type stubRunningProc struct{ done chan error }
