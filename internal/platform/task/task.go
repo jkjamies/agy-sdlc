@@ -544,9 +544,13 @@ func (t Task) Validate() error {
 	}
 	if t.ReproFlow != "" {
 		allowScript := t.RepoConfig.UIVerify != nil && t.RepoConfig.UIVerify.AllowRunScript
+		provider := ""
+		if t.RepoConfig.UIVerify != nil {
+			provider = t.RepoConfig.UIVerify.Provider
+		}
 		if len(t.ReproFlow) > uiverify.MaxReproFlowBytes {
 			errs = append(errs, fmt.Errorf("repro_flow is %d bytes; at most %d", len(t.ReproFlow), uiverify.MaxReproFlowBytes))
-		} else if err := uiverify.ValidateMaestroYAML(t.ReproFlow, allowScript); err != nil {
+		} else if err := uiverify.ValidateFlowForProvider(provider, t.ReproFlow, allowScript); err != nil {
 			errs = append(errs, fmt.Errorf("repro_flow: %w", err))
 		} else if rules := secretscan.Found(t.ReproFlow); len(rules) > 0 {
 			errs = append(errs, fmt.Errorf("repro_flow matched credential rule %s", rules[0]))
