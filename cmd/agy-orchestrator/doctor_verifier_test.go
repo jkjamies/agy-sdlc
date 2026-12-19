@@ -62,7 +62,7 @@ func TestVerifierDoctorChecksReadyAndFailuresAndNeverLeaksMCPOutput(t *testing.T
 
 	okRes := verifierChecks(t.Context(), nil, repos)
 	if doctor.Failed(okRes) {
-		t.Fatalf("expected all ready, got %+v", okRes)
+		t.Fatalf("maestro ready fixture: expected all checks OK, got failure (count=%d)", len(okRes))
 	}
 	for _, r := range okRes {
 		if strings.Contains(r.Detail, "super-secret-value") || strings.Contains(r.Fix, "super-secret-value") {
@@ -170,7 +170,7 @@ func TestVerifierDoctorPlaywrightChecks(t *testing.T) {
 
 	okRes := verifierChecks(t.Context(), global, repos)
 	if doctor.Failed(okRes) {
-		t.Fatalf("expected Playwright doctor OK, got %+v", okRes)
+		t.Fatalf("playwright ready fixture: expected all checks OK, got failure (count=%d)", len(okRes))
 	}
 	var names []string
 	for _, r := range okRes {
@@ -211,7 +211,7 @@ func TestVerifierDoctorPlaywrightChecks(t *testing.T) {
 
 	badRes := verifierChecks(t.Context(), global, repos)
 	if !doctor.Failed(badRes) {
-		t.Fatalf("expected Playwright doctor failures, got %+v", badRes)
+		t.Fatalf("playwright failure fixture: expected at least one failing check (count=%d)", len(badRes))
 	}
 	var sawNodeFail, sawReplayWarn, sawPlaywrightMCPHint bool
 	for _, r := range badRes {
@@ -225,7 +225,7 @@ func TestVerifierDoctorPlaywrightChecks(t *testing.T) {
 		}
 	}
 	if !sawNodeFail || !sawReplayWarn || !sawPlaywrightMCPHint {
-		t.Fatalf("unexpected bad Playwright doctor results: %+v", badRes)
+		t.Fatalf("playwright failure fixture: sawNodeFail=%v sawReplayWarn=%v sawPlaywrightMCPHint=%v", sawNodeFail, sawReplayWarn, sawPlaywrightMCPHint)
 	}
 
 	// 3. Cover missing node, node --version error, unparseable node version.

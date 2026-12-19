@@ -360,7 +360,7 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 	github := fakeRepos(t, map[string][]string{"jkjamies/NextWeb": {"package.json"}},
 		map[string]string{"jkjamies/NextWeb": `{"scripts": {"test": "echo ok"}}`})
 
-	run := func(cmd func([]string) (int, error), args ...string) {
+	run := func(t *testing.T, cmd func([]string) (int, error), args ...string) {
 		t.Helper()
 		if code, err := cmd(args); code != 0 || err != nil {
 			t.Fatalf("%q = %d, %v", args, code, err)
@@ -369,13 +369,13 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 
 	// CLI path: configure Playwright provider independently of Maestro and set web repo fields.
 	cliHome := jiraSetupHome(t, github.URL)
-	run(repoCmd, "issues", "nextweb", "on")
-	run(repoCmd, "issues", "nextweb", "off")
-	run(verifierCmd, "set", "--mcp-server", "maestro-ci", "--tool", "run", "--record-video=false", "--default-mode", "gate")
-	run(verifierCmd, "set", "--provider", "playwright", "--mcp-server", "pw-ci", "--tool", "browser_navigate", "--tool", "browser_snapshot")
-	run(verifierCmd, "status", "--provider", "playwright")
-	run(verifierCmd, "status")
-	run(repoCmd, "verify", "nextweb",
+	run(t, repoCmd, "issues", "nextweb", "on")
+	run(t, repoCmd, "issues", "nextweb", "off")
+	run(t, verifierCmd, "set", "--mcp-server", "maestro-ci", "--tool", "run", "--record-video=false", "--default-mode", "gate")
+	run(t, verifierCmd, "set", "--provider", "playwright", "--mcp-server", "pw-ci", "--tool", "browser_navigate", "--tool", "browser_snapshot")
+	run(t, verifierCmd, "status", "--provider", "playwright")
+	run(t, verifierCmd, "status")
+	run(t, repoCmd, "verify", "nextweb",
 		"--provider", "playwright",
 		"--platform", "web",
 		"--url", "http://127.0.0.1:$AGY_TARGET_PORT",
@@ -383,7 +383,7 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 		"--viewport", "1440x900",
 		"--start", "npx next start -p $AGY_TARGET_PORT",
 		"--reproduce-bugs=true")
-	run(repoCmd, "verify", "nextweb")
+	run(t, repoCmd, "verify", "nextweb")
 
 	// Reject unknown provider on status and set.
 	if code, err := verifierCmd([]string{"status", "--provider", "bogus"}); code == 0 || err == nil {
@@ -403,8 +403,8 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 
 	// Setup page path: apply the exact same Playwright multi-provider and web repo configuration.
 	pageHome := jiraSetupHome(t, github.URL)
-	run(repoCmd, "issues", "nextweb", "on")
-	run(repoCmd, "issues", "nextweb", "off")
+	run(t, repoCmd, "issues", "nextweb", "on")
+	run(t, repoCmd, "issues", "nextweb", "off")
 	_, e := newFlags("serve")
 	s := &setup{e: e, work: filepath.Join(pageHome, ".agy-sdlc", "work")}
 	_, err = s.Verifier(page.VerifierForm{

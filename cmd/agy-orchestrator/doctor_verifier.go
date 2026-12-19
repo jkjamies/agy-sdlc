@@ -219,7 +219,7 @@ func checkPlaywrightReplay(ctx context.Context) doctor.Result {
 	if _, err := verifierLookFn("node"); err != nil {
 		return doctor.Result{Name: name, Status: doctor.Warn, Detail: "node unavailable; deterministic .pw.json replay unavailable", Fix: fix}
 	}
-	const probeScript = `const fs=require("node:fs"),path=require("node:path"),{createRequire}=require("node:module");const root=fs.realpathSync(path.resolve(path.dirname(process.execPath),"..","lib","node_modules"));const req=createRequire(path.join(root,"__agy_probe__.cjs"));for(const m of ["playwright","playwright-core"]){try{const p=fs.realpathSync(req.resolve(m,{paths:[root]}));const rel=path.relative(root,p);if(rel&&!rel.startsWith("..")&&!path.isAbsolute(rel))process.exit(0);}catch{}}process.exit(1);`
+	const probeScript = `const fs=require("node:fs"),path=require("node:path"),{createRequire}=require("node:module");const dirs=[path.resolve(path.dirname(process.execPath),"..","lib","node_modules")];const cm=/^(.*)\/Cellar\/node(?:@[^/]+)?\/[^/]+\/bin\/node$/.exec(process.execPath);if(cm&&cm[1])dirs.push(path.resolve(cm[1],"lib","node_modules"));for(const d of dirs){let root;try{root=fs.realpathSync(d);}catch{continue;}const req=createRequire(path.join(root,"__agy_probe__.cjs"));for(const m of ["playwright","playwright-core"]){try{const p=fs.realpathSync(req.resolve(m,{paths:[root]}));const rel=path.relative(root,p);if(rel&&!rel.startsWith("..")&&!path.isAbsolute(rel))process.exit(0);}catch{}}}process.exit(1);`
 	if _, err := verifierProbeFn(ctx, "node", "-e", probeScript); err != nil {
 		return doctor.Result{
 			Name:   name,

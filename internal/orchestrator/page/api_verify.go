@@ -554,7 +554,8 @@ func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relP
 			writeAPIError(w, http.StatusForbidden, "verification media failed content check")
 			return
 		}
-		if len(secretscan.Found(string(raw))) > 0 || (isVerifyBrowserDiagnostics(relPath) && jsonHasSecret(raw)) {
+		isJSONArtifact := isVerifyBrowserDiagnostics(relPath) || isVerifyPlaywrightFlow(relPath)
+		if len(secretscan.Found(string(raw))) > 0 || (isJSONArtifact && jsonHasSecret(raw)) {
 			writeAPIError(w, http.StatusForbidden, "verification artifact withheld: it looked like it held a credential")
 			return
 		}
@@ -582,32 +583,23 @@ func isVerifyBrowserDiagnostics(relPath string) bool {
 	return strings.EqualFold(relPath, "logs/browser-diagnostics.json")
 }
 
+// jsonHasSecret scans every decoded JSON string token (both object keys and
+// string values, including duplicate keys) so JSON Unicode escapes and
+// duplicate-key overrides cannot hide credentials from secretscan.
 func jsonHasSecret(raw []byte) bool {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return true
-	}
-	return anyHasSecret(v)
-}
-
-func anyHasSecret(v any) bool {
-	switch x := v.(type) {
-	case string:
-		return len(secretscan.Found(x)) > 0
-	case []any:
-		for _, item := range x {
-			if anyHasSecret(item) {
-				return true
-			}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return false
 		}
-	case map[string]any:
-		for k, val := range x {
-			if len(secretscan.Found(k)) > 0 || anyHasSecret(val) {
-				return true
-			}
+		if err != nil {
+			return true
+		}
+		if s, ok := tok.(string); ok && len(secretscan.Found(s)) > 0 {
+			return true
 		}
 	}
-	return false
 }
 
 func isVerifyTextArtifact(relPath string) bool {

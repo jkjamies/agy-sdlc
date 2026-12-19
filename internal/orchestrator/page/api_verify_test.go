@@ -925,17 +925,30 @@ func TestAPIPlaywrightMediaAndSetupActions(t *testing.T) {
 		t.Fatalf("GET verification.json = %d, want 404", wOther.Code)
 	}
 
-	// 5. Credential-bearing diagnostics file (plaintext or JSON Unicode-escaped) is withheld (403).
+	// 5. Credential-bearing diagnostics and .pw.json files (plaintext, JSON Unicode-escaped, or duplicate-key) are withheld (403).
 	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(leakedDiag))
 	wLeak := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
 	if wLeak.Code != http.StatusForbidden || strings.Contains(wLeak.Body.String(), leakTok) {
 		t.Fatalf("GET leaked diagnostics = %d, want 403 without token", wLeak.Code)
 	}
-	escapedDiag := `{"console_errors":["\u0067\u0068\u0070\u005f` + strings.Repeat("b", 36) + `"]}`
+	escTok := `\u0067\u0068\u0070\u005f` + strings.Repeat("b", 36)
+	escapedDiag := `{"console_errors":["` + escTok + `"]}`
 	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(escapedDiag))
 	wEsc := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
 	if wEsc.Code != http.StatusForbidden {
 		t.Fatalf("GET unicode-escaped leaked diagnostics = %d, want 403", wEsc.Code)
+	}
+	dupKeyDiag := `{"console_errors":["` + escTok + `"],"console_errors":["ok"]}`
+	writeVerifyFile(t, verifyDir, "logs/browser-diagnostics.json", []byte(dupKeyDiag))
+	wDupDiag := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/logs/browser-diagnostics.json")
+	if wDupDiag.Code != http.StatusForbidden {
+		t.Fatalf("GET duplicate-key leaked diagnostics = %d, want 403", wDupDiag.Code)
+	}
+	dupKeyFlow := `{"url":"/login","steps":[{"action":"fill","locator":{"label":"Token"},"value":"` + escTok + `","value":"ok"}]}`
+	writeVerifyFile(t, verifyDir, "dup-secret.pw.json", []byte(dupKeyFlow))
+	wDupFlow := f.get(t, "/"+testKey+"/api/records/WEB-1/verify-media/dup-secret.pw.json")
+	if wDupFlow.Code != http.StatusForbidden {
+		t.Fatalf("GET duplicate-key leaked .pw.json = %d, want 403", wDupFlow.Code)
 	}
 	if !jsonHasSecret([]byte("{bad")) || !jsonHasSecret([]byte(`{"`+leakTok+`":1}`)) {
 		t.Fatal("jsonHasSecret should reject malformed JSON and secret keys")
