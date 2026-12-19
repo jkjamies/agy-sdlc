@@ -33,6 +33,9 @@ const KNOWN_TOOL_DESCRIPTIONS: Record<string, string> = {
   browser_network_requests: "Inspect network requests and detect 4xx/5xx API errors.",
   browser_resize: "Resize the browser viewport for responsive checks.",
   browser_tabs: "Inspect or switch open browser tabs.",
+  browser_handle_dialog: "Accept or dismiss browser alert, confirm, and prompt dialogs.",
+  browser_drag: "Drag an element onto another element.",
+  browser_close: "Close the browser session cleanly when verification finishes.",
 };
 
 interface ProviderDraft {
