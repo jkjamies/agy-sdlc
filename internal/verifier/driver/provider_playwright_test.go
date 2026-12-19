@@ -390,4 +390,22 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 			t.Fatalf("scrubDiagText(%s): missing scrubbed base URL %q", tc.name, tc.want)
 		}
 	}
+
+	// webAllowedExecuteURLs derives exact host[:port] targets from web target + allowed origins, and nil for mobile.
+	hosts, err := webAllowedExecuteURLs(
+		SessionConfig{Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:49886", AllowedOrigins: []string{"http://127.0.0.1:4000", "http://127.0.0.1:49886"}},
+		DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://127.0.0.1:49886"},
+	)
+	if err != nil || len(hosts) != 2 || hosts[0] != "127.0.0.1:49886" || hosts[1] != "127.0.0.1:4000" {
+		t.Fatalf("webAllowedExecuteURLs = %v, %v", hosts, err)
+	}
+	if mobileHosts, err := webAllowedExecuteURLs(SessionConfig{Platform: uiverify.PlatformIOS}, DeviceInfo{Platform: uiverify.PlatformIOS}); err != nil || len(mobileHosts) != 0 {
+		t.Fatalf("mobile webAllowedExecuteURLs = %v, %v", mobileHosts, err)
+	}
+	if emptyHosts, err := webAllowedExecuteURLs(SessionConfig{Platform: uiverify.PlatformWeb}, DeviceInfo{Platform: uiverify.PlatformWeb}); err != nil || len(emptyHosts) != 0 {
+		t.Fatalf("empty target webAllowedExecuteURLs = %v, %v", emptyHosts, err)
+	}
+	if _, err := webAllowedExecuteURLs(SessionConfig{Platform: uiverify.PlatformWeb, URL: "http://169.254.169.254"}, DeviceInfo{Platform: uiverify.PlatformWeb, ID: "http://169.254.169.254"}); err == nil {
+		t.Fatal("expected metadata host to fail webAllowedExecuteURLs")
+	}
 }

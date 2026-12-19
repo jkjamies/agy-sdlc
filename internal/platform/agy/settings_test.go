@@ -1017,3 +1017,60 @@ func TestVerifySettingsWithDirs(t *testing.T) {
 		t.Error("expected error for readOnlyDir overlapping stateRoot")
 	}
 }
+
+func TestVerifySettingsWithOptionsAllowedExecuteURLs(t *testing.T) {
+	raw, err := VerifySettingsWithOptions(
+		[]string{"playwright/browser_navigate", "playwright/browser_snapshot"},
+		VerifyOptions{
+			AllowedExecuteURLs: []string{"127.0.0.1:49886", "LOCALHOST:3000", "127.0.0.1:49886", "[::1]:4000", "example.com"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("VerifySettingsWithOptions = %v", err)
+	}
+	var got inlineSettings
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ToolPermission != "request-review" {
+		t.Fatalf("toolPermission = %q, want request-review", got.ToolPermission)
+	}
+	for _, want := range []string{
+		"mcp(playwright/browser_navigate)",
+		"mcp(playwright/browser_snapshot)",
+		"execute_url(127.0.0.1:49886)",
+		"execute_url([::1]:4000)",
+		"execute_url(example.com)",
+		"execute_url(localhost:3000)",
+	} {
+		if !slices.Contains(got.Permissions.Allow, want) {
+			t.Errorf("allow missing %q: %q", want, got.Permissions.Allow)
+		}
+	}
+	if slices.Contains(got.Permissions.Deny, "execute_url(*)") {
+		t.Fatalf("deny must omit execute_url(*) when AllowedExecuteURLs is non-empty: %q", got.Permissions.Deny)
+	}
+	for _, want := range []string{"write_file(*)", "command(*)", "read_file(*)", "read_url(*)", "download_url(*)"} {
+		if !slices.Contains(got.Permissions.Deny, want) {
+			t.Errorf("deny missing %q: %q", want, got.Permissions.Deny)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"*",
+		"127.0.0.1:*",
+		"http://127.0.0.1:3000",
+		"127.0.0.1:3000/path",
+		"user@127.0.0.1:3000",
+		"127.0.0.1:3000?a=1",
+		"127.0.0.1:3000#frag",
+		"127.0.0.1:3000)",
+		"127.0.0.1 3000",
+	} {
+		opts := VerifyOptions{AllowedExecuteURLs: []string{bad}}
+		if _, err := VerifySettingsWithOptions([]string{"playwright/browser_navigate"}, opts); err == nil {
+			t.Errorf("VerifySettingsWithOptions(bad execute_url=%q) succeeded, want error", bad)
+		}
+	}
+}
