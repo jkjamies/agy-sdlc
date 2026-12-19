@@ -70,9 +70,9 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   `ctxbundle.MaxInlineJSONBytes` (`64 KiB`) and validated by `Task.Validate`.
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
-  repo config, then `DefaultModel`, `gemini-4-hydrogen-high` (while
+  repo config, then `DefaultModel`, `gemini-helium-high` (while
   `DefaultPlanModel`, `gemini-4-neon-high`, `DefaultHydratorModel`,
-  `gemini-4-hydrogen-high`, and `DefaultVerifyModel`, `gemini-4-hydrogen-high`,
+  `gemini-helium-high`, and `DefaultVerifyModel`, `gemini-helium-high`,
   serve as built-in planning, hydrator, and UI verifier defaults).
   A model's name is letters, digits, `.`, `_` and `-`, starting with a letter
   or a digit, so agy can't read it as a flag: `ValidModel` says whether one is.
