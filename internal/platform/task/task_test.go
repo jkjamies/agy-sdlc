@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -845,5 +847,46 @@ func TestValidateContext(t *testing.T) {
 	}
 	if err := oversized.Validate(); err == nil {
 		t.Fatal("oversized Context accepted")
+	}
+}
+
+func TestValidatePlaywrightReproFlow(t *testing.T) {
+	t.Parallel()
+	pwFlow := "{\n  \"url\": \"/\",\n  \"viewport\": \"1280x720\",\n  \"steps\": [\n    {\"action\": \"click\", \"locator\": {\"role\": \"button\", \"name\": \"Active\"}},\n    {\"action\": \"expect_visible\", \"locator\": {\"text\": \"Fix checkout totals\"}}\n  ]\n}"
+	base := Task{
+		ID:        "T-PW-1",
+		Kind:      KindNew,
+		Repo:      "web",
+		BaseRef:   "main",
+		Ticket:    Ticket{Title: "Fix Active filter"},
+		ReproFlow: pwFlow,
+		RepoConfig: repoconfig.Config{
+			Name: "web",
+			UIVerify: &repoconfig.UIVerifyConfig{
+				Provider: uiverify.ProviderPlaywright,
+				Platform: uiverify.PlatformWeb,
+				URL:      "http://127.0.0.1:$AGY_TARGET_PORT",
+			},
+		},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid Playwright ReproFlow rejected: %v", err)
+	}
+
+	badAction := base
+	badAction.ReproFlow = `{"url":"/","steps":[{"action":"eval"}]}`
+	if err := badAction.Validate(); err == nil {
+		t.Fatal("invalid Playwright ReproFlow action accepted")
+	}
+
+	// Maestro-configured task must still reject Playwright JSON in ReproFlow.
+	maestroTask := base
+	maestroTask.RepoConfig.UIVerify = &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro,
+		Platform: uiverify.PlatformIOS,
+		AppID:    "com.example.app",
+	}
+	if err := maestroTask.Validate(); err == nil {
+		t.Fatal("Maestro task unexpectedly accepted Playwright JSON ReproFlow")
 	}
 }

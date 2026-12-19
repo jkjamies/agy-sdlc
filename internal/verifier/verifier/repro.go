@@ -116,10 +116,6 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 
 	provider := cmp.Or(strings.TrimSpace(req.Provider), uiverify.ProviderMaestro)
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
-	allowedTools := req.AllowedTools
-	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveTools("")
-	}
 
 	started := v.now()
 	sess := req.Session
@@ -138,6 +134,12 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		if scfg.URL == "" {
 			scfg.URL = req.Target.URL
 		}
+		if len(scfg.AllowedOrigins) == 0 && len(req.Target.AllowedOrigins) > 0 {
+			scfg.AllowedOrigins = slices.Clone(req.Target.AllowedOrigins)
+		}
+		if strings.TrimSpace(scfg.Viewport) == "" {
+			scfg.Viewport = req.Target.Viewport
+		}
 		scfg.Limits = req.Limits
 		var err error
 		sess, err = driver.OpenSession(ctx, scfg)
@@ -148,6 +150,12 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
 	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
+	allowedTools := req.AllowedTools
+	if len(allowedTools) == 0 {
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
+	}
+	allowedTools = uiverify.FilterVideoTools(provider, allowedTools, req.RecordVideo)
+	mcpVideoEnabled := req.RecordVideo && uiverify.HasPlaywrightVideoTools(allowedTools) && strings.TrimSpace(sess.PromptHints().VideoRecordingNote) != ""
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.ReproDir, req.CheckoutDir, req.Target); err != nil {
@@ -179,7 +187,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 
 	for attempt := 1; attempt <= maxReproAttempts; attempt++ {
 		attempts = attempt
-		prompt := v.buildReproPrompt(req, sess, attempt, retryFeedback)
+		prompt := v.buildReproPrompt(req, sess, attempt, retryFeedback, mcpVideoEnabled)
 		turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 			VerifyDir:        req.ReproDir,
 			Prompt:           prompt,
@@ -189,6 +197,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 			ReadOnlyDirs:     readOnlyDirs,
 			AllowReadWorkDir: true,
 			AllowRunScript:   req.AllowRunScript,
+			SyncVideo:        mcpVideoEnabled,
 			StateRoot:        req.StateRoot,
 			WorkRoot:         req.WorkRoot,
 			Timeout:          req.Timeout,
@@ -337,6 +346,12 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
 	}
+	if norm, ok := sess.(interface{ NormalizeReproFlow(string) string }); ok {
+		normalized := norm.NormalizeReproFlow(flowYAML)
+		if normalized != flowYAML && len(normalized) <= uiverify.MaxReproFlowBytes && sess.ValidateFlow(normalized, req.AllowRunScript) == nil {
+			flowYAML = normalized
+		}
+	}
 	if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 		return base, fmt.Sprintf("flow_yaml matched credential rule %s; remove any credentials or tokens from the flow", rules[0])
 	}
@@ -428,11 +443,15 @@ func (v Verifier) reproInfraFailure(req ReproRequest, provider, platform string,
 	return resp, nil
 }
 
-func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, retryFeedback string) string {
+func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, retryFeedback string, includeVideoNote bool) string {
 	dev := sess.Device()
 	hints := sess.PromptHints()
 	safeAppID := scrubLine(req.Target.AppID)
-	safeURL := scrubLine(req.Target.URL)
+	rawURL := req.Target.URL
+	if dev.Platform == uiverify.PlatformWeb && strings.TrimSpace(dev.ID) != "" {
+		rawURL = dev.ID
+	}
+	safeURL := scrubLine(rawURL)
 	safeDevID := scrubLine(dev.ID)
 	tokenReplacer := strings.NewReplacer(
 		"{{REPRO_DIR}}", req.ReproDir,
@@ -444,6 +463,9 @@ func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, 
 		"{{ATTEMPT}}", strconv.Itoa(attempt),
 	)
 	evidence := cmp.Or(strings.TrimSpace(hints.ReproEvidence), "capture and visually inspect any relevant evidence files inside your working directory.")
+	if includeVideoNote && strings.TrimSpace(hints.VideoRecordingNote) != "" {
+		evidence += "\n   " + strings.TrimSpace(hints.VideoRecordingNote)
+	}
 	flowRules := cmp.Or(strings.TrimSpace(hints.ReproFlowRules), "Record exact minimal reproduction steps in `steps_tried` and clear observed behavior in `observed`.")
 	targetNote := strings.TrimSpace(tokenReplacer.Replace(hints.ReproTargetNote))
 	targetInfo := formatTargetInfo(dev.Platform, safeAppID, safeURL, safeDevID, 0)

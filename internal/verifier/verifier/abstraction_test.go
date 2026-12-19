@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/verifier/driver"
 )
@@ -333,3 +334,219 @@ func TestVerifyAndReproduceWithHeadlessBFFProvider(t *testing.T) {
 		t.Fatalf("expected [REDACTED:...] marker in rendered prompts")
 	}
 }
+
+func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
+	t.Parallel()
+
+	var capturedVerifySettings, capturedReproSettings string
+	var capturedVerifyPrompt, capturedReproPrompt string
+	replayCalls := 0
+	var replayExitErr error
+
+	// Use built-in LookupProvider("playwright") and LookupPlatform("web") with :0 ephemeral port.
+	verifyFlow := `{"url":"/dashboard","steps":[{"action":"expect_visible","locator":{"role":"heading","name":"Orders"}}]}`
+	reproReply := `{
+		"status": "reproduced",
+		"summary": "Orders heading missing on /dashboard",
+		"observed": "Blank error state rendered",
+		"steps_tried": ["Navigate to /dashboard", "Check Orders heading"],
+		"flow_yaml": "{\"url\":\"/dashboard\",\"steps\":[{\"action\":\"expect_visible\",\"locator\":{\"role\":\"heading\",\"name\":\"Orders\"}}]}"
+	}`
+
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+
+	// 1. Pre-planning Reproduce: deterministic Red replay (exit 1) writes repro.pw.json and confirms Red.
+	replayExitErr = stubExitCodeError(1)
+	vRepro := Verifier{
+		SessionConfig: driver.SessionConfig{
+			Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
+				if len(argv) >= 2 && strings.HasSuffix(argv[1], ".mjs") {
+					replayCalls++
+					return nil, []byte("step[0] expect_visible failed\n"), replayExitErr
+				}
+				return []byte("ok\n"), nil, nil
+			},
+			Start: func(_ context.Context, _ string, _ []string, _ []string) (driver.RunningProc, error) {
+				return &stubRunningProc{done: make(chan error, 1)}, nil
+			},
+			RunAgy: func(_ context.Context, r agy.Runner, dir, prompt string) (agy.Run, error) {
+				capturedReproSettings = r.Settings
+				capturedReproPrompt = prompt
+				_ = os.WriteFile(filepath.Join(dir, "repro-bug.png"), pngHeader, 0o600)
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(reproReply)}}, nil
+			},
+		},
+	}
+
+	reproDir := t.TempDir()
+	reproRes, err := vRepro.Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "WEB-101",
+		TicketTitle: "Dashboard Orders heading missing",
+		BaseSHA:     "deadbeef",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    reproDir,
+		Provider:    uiverify.ProviderPlaywright,
+		Platform:    uiverify.PlatformWeb,
+		Target: driver.TargetConfig{
+			URL:            "http://127.0.0.1:$AGY_TARGET_PORT",
+			AllowedOrigins: []string{"http://127.0.0.1:4000"},
+			Viewport:       "1440x900",
+			ReadyCheck:     []repoconfig.Command{{"true"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(playwright/web) = %v", err)
+	}
+	if reproRes.Result.Status != uiverify.ReproStatusReproduced || !reproRes.Result.ReplayConfirmedRed || reproRes.Result.FlowPath != "repro.pw.json" {
+		t.Fatalf("unexpected web repro result: %+v", reproRes.Result)
+	}
+	if replayCalls != 1 {
+		t.Fatalf("replayCalls = %d, want 1", replayCalls)
+	}
+	if strings.Contains(capturedReproPrompt, "$AGY_TARGET_PORT") || !strings.Contains(capturedReproPrompt, "http://127.0.0.1:") {
+		t.Fatalf("repro prompt should contain resolved loopback URL, not placeholder:\n%s", capturedReproPrompt)
+	}
+	if !strings.Contains(capturedReproSettings, "playwright/browser_navigate") {
+		t.Fatalf("expected default Playwright tools in repro settings, got %s", capturedReproSettings)
+	}
+
+	// 2. Post-edit Verify: deterministic Green replay (exit 0), default tools resolved
+	// from SessionConfig.Provider when req.Provider is empty, and multi-dot executed_flow retained.
+	replayExitErr = nil
+	verifyReplyWithFlow := `{
+		"status": "passed",
+		"summary": "Dashboard Orders heading rendered cleanly.",
+		"criteria": [
+			{"id": "V1", "status": "passed", "observed": "Orders heading visible", "evidence_files": ["v1-dashboard.png"], "executed_flow": "checkout.pw.json"},
+			{"id": "V2", "status": "passed", "observed": "No console or 5xx errors"}
+		]
+	}`
+	vVerify := Verifier{
+		SessionConfig: driver.SessionConfig{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
+			Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
+				if len(argv) >= 2 && strings.HasSuffix(argv[1], ".mjs") {
+					replayCalls++
+					return []byte("playwright replay passed (1 step(s))\n"), nil, nil
+				}
+				return []byte("ok\n"), nil, nil
+			},
+			RunAgy: func(_ context.Context, r agy.Runner, dir, prompt string) (agy.Run, error) {
+				capturedVerifySettings = r.Settings
+				capturedVerifyPrompt = prompt
+				_ = os.WriteFile(filepath.Join(dir, "v1-dashboard.png"), pngHeader, 0o600)
+				_ = os.WriteFile(filepath.Join(dir, "checkout.pw.json"), []byte(verifyFlow), 0o600)
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(verifyReplyWithFlow)}}, nil
+			},
+		},
+	}
+
+	verifyDir := t.TempDir()
+	verifyRes, err := vVerify.Verify(t.Context(), Request{
+		TicketKey:   "WEB-101",
+		TicketTitle: "Dashboard Orders heading missing",
+		Plan:        samplePlan(),
+		ReproFlow:   reproRes.Result.FlowYAML,
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   verifyDir,
+		Target: driver.TargetConfig{
+			URL:        "http://127.0.0.1:0",
+			ReadyCheck: []repoconfig.Command{{"true"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Verify(playwright/web) = %v", err)
+	}
+	if verifyRes.Result.Status != uiverify.StatusPassed || verifyRes.Result.ReproReplayStatus != uiverify.ReplayStatusPassed {
+		t.Fatalf("unexpected web verify result: %+v", verifyRes.Result)
+	}
+	if len(verifyRes.Result.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings for Playwright web verify, got %q", verifyRes.Result.Warnings)
+	}
+	if !slices.Contains(verifyRes.Result.Artifacts.Flows, "repro.pw.json") || !slices.Contains(verifyRes.Result.Artifacts.Flows, "checkout.pw.json") {
+		t.Fatalf("expected repro.pw.json and checkout.pw.json in manifest flows, got %v", verifyRes.Result.Artifacts.Flows)
+	}
+	if len(verifyRes.Result.Criteria) == 0 || verifyRes.Result.Criteria[0].ExecutedFlow != "checkout.pw.json" {
+		t.Fatalf("expected executed_flow checkout.pw.json retained, got %+v", verifyRes.Result.Criteria)
+	}
+	if !strings.Contains(capturedVerifyPrompt, "Replayed repro.pw.json:") || strings.Contains(capturedVerifyPrompt, ":0") {
+		t.Fatalf("unexpected verify prompt:\n%s", capturedVerifyPrompt)
+	}
+	if !strings.Contains(capturedVerifySettings, "playwright/browser_take_screenshot") {
+		t.Fatalf("expected default Playwright tools in verify settings, got %s", capturedVerifySettings)
+	}
+	// RecordVideo=false on vVerify above must omit video tools and video prompt instructions.
+	if strings.Contains(capturedVerifySettings, "browser_start_video") || strings.Contains(capturedVerifyPrompt, "browser_start_video") {
+		t.Fatalf("RecordVideo=false unexpectedly included Playwright video tools or prompt note")
+	}
+
+	// RecordVideo=true enables browser_start_video/browser_stop_video, injects VideoRecordingNote,
+	// and syncs ephemeral recording.webm into verifyDir -> Artifacts.Video.
+	validWebM := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, make([]byte, 32)...)
+	var recPrompt, recSettings string
+	vVerifyRec := Verifier{
+		SessionConfig: driver.SessionConfig{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
+			URL:      "http://127.0.0.1:0",
+			Exec: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, []byte, error) {
+				return []byte("ok\n"), nil, nil
+			},
+			Start: func(_ context.Context, _ string, _ []string, _ []string) (driver.RunningProc, error) {
+				return &stubRunningProc{done: make(chan error, 1)}, nil
+			},
+			RunAgy: func(_ context.Context, r agy.Runner, workDir, prompt string) (agy.Run, error) {
+				recPrompt = prompt
+				recSettings = r.Settings
+				_ = os.WriteFile(filepath.Join(workDir, "recording.webm"), validWebM, 0o600)
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(`{
+					"status": "passed",
+					"summary": "All checks passed with video",
+					"criteria": [{"id": "V1", "status": "passed", "observed": "ok"}]
+				}`)}}, nil
+			},
+		},
+	}
+	recRes, err := vVerifyRec.Verify(t.Context(), Request{
+		TicketKey:   "WEB-102",
+		TicketTitle: "Verify video recording",
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		RecordVideo: true,
+		Target: driver.TargetConfig{
+			URL:        "http://127.0.0.1:0",
+			ReadyCheck: []repoconfig.Command{{"true"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Verify(playwright/web RecordVideo=true) = %v", err)
+	}
+	if !strings.Contains(recSettings, "playwright/browser_start_video") || !strings.Contains(recSettings, "playwright/browser_stop_video") {
+		t.Fatalf("RecordVideo=true missing video tools in settings: %s", recSettings)
+	}
+	if !strings.Contains(recPrompt, "browser_start_video") || !strings.Contains(recPrompt, "recording.webm") {
+		t.Fatalf("RecordVideo=true missing video recording instructions in prompt:\n%s", recPrompt)
+	}
+	if recRes.Result.Artifacts.Video != "recording.webm" || recRes.Result.Artifacts.VideoBytes != int64(len(validWebM)) {
+		t.Fatalf("expected recording.webm in manifest, got %+v", recRes.Result.Artifacts)
+	}
+}
+
+type stubRunningProc struct{ done chan error }
+
+func (p *stubRunningProc) Signal(os.Signal) error {
+	select {
+	case p.done <- nil:
+	default:
+	}
+	return nil
+}
+func (p *stubRunningProc) Wait() error { return <-p.done }
+func (p *stubRunningProc) Kill() error { return p.Signal(os.Kill) }
+
+type stubExitCodeError int
+
+func (e stubExitCodeError) Error() string { return "exit status" }
+func (e stubExitCodeError) ExitCode() int { return int(e) }

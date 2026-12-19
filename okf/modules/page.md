@@ -469,15 +469,20 @@ login under way.
   `/<key>/api/records/{id}/repro-media/{relPath}` (confined via `os.OpenRoot`
   on `Page.VerifyDir` / `Page.ReproDir` through shared `apiConfinedMedia`,
   validating `uiverify.ValidArtifactRelPath`, regular-file `Lstat` +
-  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.yaml` extensions, magic bytes (full
-  bounded UTF-8 and `secretscan` withholding on `.yaml`/`.yml` artifacts), and
+  `os.SameFile`, `.png`/`.jpg`/`.mp4`/`.webm`/`.yaml`/`.yml`/`.pw.json` and exact
+  `logs/browser-diagnostics.json` paths (keeping generic `.json` files like
+  `verification.json` blocked), magic bytes (PNG/JPEG/MP4 `ftyp`/WebM EBML
+  `0x1A45DFA3`, full bounded UTF-8, `ValidatePlaywrightFlow` for `.pw.json`,
+  `json.Valid` for diagnostics, and `secretscan` withholding on all text/JSON
+  artifacts), and
   size caps, responding with `Content-Security-Policy: default-src 'none'`,
   `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, and
   native HTTP `Range` streaming via `http.ServeContent`), `/<key>/api/archive`
   (windowed, filtered, paginated finished records at `50`/page),
   `/<key>/api/usage` (`usage.Summary` DTOs including `verifySeconds` and
   `reproSeconds`), `/<key>/api/setup` (sanitized `SetupState` without tokens or
-  webhook URLs, including global `verifier` and per-repo `uiVerify` with
+  webhook URLs, including multi-provider global `verifier.providers` for Maestro
+  and Playwright and per-repo `uiVerify` with `allowedOrigins`, `viewport`, and
   `reproduceBugs`),
   `/<key>/api/setup/login?account={id}`, `/<key>/api/setup/models`, and
   `/<key>/api/setup/file?kind=&name=`.

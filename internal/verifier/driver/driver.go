@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -31,7 +32,8 @@ import (
 type ExecFunc func(ctx context.Context, dir string, env, argv []string) (stdout, stderr []byte, err error)
 
 // RunningProc represents a long-running background harness process (such as a
-// video recorder or Android emulator) that can be interrupted and waited on.
+// video recorder, web target server, or Android emulator) that can be
+// interrupted and waited on.
 type RunningProc interface {
 	Signal(sig os.Signal) error
 	Wait() error
@@ -44,7 +46,7 @@ type StartFunc func(ctx context.Context, dir string, env, argv []string) (Runnin
 // AgyRunFunc runs one blind headless agy turn for testing overrides.
 type AgyRunFunc func(ctx context.Context, runner agy.Runner, dir, prompt string) (agy.Run, error)
 
-// DeviceInfo describes the simulator or emulator resolved for a Session.
+// DeviceInfo describes the simulator, emulator, or web target resolved for a Session.
 type DeviceInfo struct {
 	Platform        string
 	ID              string
@@ -55,42 +57,48 @@ type DeviceInfo struct {
 // TargetConfig configures how the target application or service under test is
 // built, installed, started, checked for readiness, and torn down.
 type TargetConfig struct {
-	AppID      string
-	URL        string
-	Build      []repoconfig.Command
-	Install    []repoconfig.Command
-	Start      []repoconfig.Command
-	ReadyCheck []repoconfig.Command
-	Teardown   []repoconfig.Command
-	Env        map[string]string
-	Timeout    time.Duration
+	AppID          string
+	URL            string
+	AllowedOrigins []string
+	Viewport       string
+	Build          []repoconfig.Command
+	Install        []repoconfig.Command
+	Start          []repoconfig.Command
+	ReadyCheck     []repoconfig.Command
+	Teardown       []repoconfig.Command
+	Env            map[string]string
+	Timeout        time.Duration
 }
 
 // SessionConfig configures OpenSession.
 type SessionConfig struct {
-	Provider   string
-	Platform   string
-	Device     string
-	URL        string
-	LockDir    string
-	AgyBin     string
-	MaestroBin string
-	Sandbox    bool
-	Limits     uiverify.Limits
+	Provider       string
+	Platform       string
+	Device         string
+	URL            string
+	AllowedOrigins []string
+	Viewport       string
+	LockDir        string
+	AgyBin         string
+	MaestroBin     string
+	NodeBin        string
+	Sandbox        bool
+	Limits         uiverify.Limits
 
 	// Optional interface overrides for custom/future providers (such as
-	// Playwright, BFF/API, or cloud backends) and tests. When nil, OpenSession
-	// resolves Provider and Platform via LookupProvider and LookupPlatform.
+	// BFF/API or cloud backends) and tests. When nil, OpenSession resolves
+	// Provider and Platform via LookupProvider and LookupPlatform.
 	ProviderImpl Provider
 	PlatformImpl Platform
 
-	// Test/runtime hooks; nil uses real OS executables.
-	Exec     ExecFunc
-	Start    StartFunc
-	RunAgy   AgyRunFunc
-	Sleep    func(ctx context.Context, d time.Duration) error
-	Now      func() time.Time
-	CloseDir string // optional verify dir used if teardown runs on Close
+	// Test/runtime hooks; nil uses real OS executables and loopback HTTP client.
+	Exec       ExecFunc
+	Start      StartFunc
+	RunAgy     AgyRunFunc
+	HTTPClient *http.Client
+	Sleep      func(ctx context.Context, d time.Duration) error
+	Now        func() time.Time
+	CloseDir   string // optional verify dir used if teardown runs on Close
 }
 
 // TurnRequest configures a single blind headless agy MCP turn.
@@ -103,6 +111,7 @@ type TurnRequest struct {
 	ReadOnlyDirs     []string
 	AllowReadWorkDir bool
 	AllowRunScript   bool
+	SyncVideo        bool
 	StateRoot        string
 	WorkRoot         string
 	Timeout          time.Duration
@@ -121,23 +130,27 @@ type TurnResult struct {
 }
 
 // Session owns an acquired verification target (simulator, emulator, web
-// browser, BFF server, or cloud endpoint) across one or more target builds,
-// recordings, and blind MCP turns. Call Close when finished so harness-started
-// runtimes are shut down cleanly and any device lock is released.
+// browser/server, BFF server, or cloud endpoint) across one or more target
+// builds, recordings, and blind MCP turns. Call Close when finished so
+// harness-started runtimes and background servers are shut down cleanly and
+// any device lock is released.
 type Session struct {
-	cfg           SessionConfig
-	provider      Provider
-	platform      Platform
-	device        DeviceInfo
-	emuProc       RunningProc
-	releaseLock   func()
-	mu            sync.Mutex
-	closed        bool
-	warmed        bool
-	recording     Recording
-	lastTarget    *TargetConfig
-	lastCheckout  string
-	lastVerifyDir string
+	cfg             SessionConfig
+	provider        Provider
+	platform        Platform
+	device          DeviceInfo
+	emuProc         RunningProc
+	bgProcs         []*bgProcess
+	releaseLock     func()
+	prepareMu       sync.Mutex
+	mu              sync.Mutex
+	closed          bool
+	warmed          bool
+	harnessRecorded bool
+	recording       Recording
+	lastTarget      *TargetConfig
+	lastCheckout    string
+	lastVerifyDir   string
 }
 
 // OpenSession resolves the Provider and Platform implementations, acquires a
@@ -157,6 +170,7 @@ func OpenSession(ctx context.Context, cfg SessionConfig) (*Session, error) {
 	}
 	cfg.AgyBin = cmp.Or(strings.TrimSpace(cfg.AgyBin), "agy")
 	cfg.MaestroBin = cmp.Or(strings.TrimSpace(cfg.MaestroBin), "maestro")
+	cfg.NodeBin = cmp.Or(strings.TrimSpace(cfg.NodeBin), "node")
 	if cfg.Exec == nil {
 		cfg.Exec = defaultExec
 	}
@@ -281,9 +295,24 @@ func (s *Session) DefaultReproFlowFile() string {
 }
 
 // ValidateFlow validates a raw flow file using the active provider's safety
-// checks.
+// checks (including session origin confinement when supported by the provider).
 func (s *Session) ValidateFlow(raw string, allowRunScript bool) error {
-	return s.providerOrDefault().ValidateFlow(raw, allowRunScript)
+	prov := s.providerOrDefault()
+	if scoped, ok := prov.(originScopedValidator); ok {
+		return scoped.validateFlowForSession(raw, s.cfg, s.device, allowRunScript)
+	}
+	return prov.ValidateFlow(raw, allowRunScript)
+}
+
+// NormalizeReproFlow rewrites provider-specific ephemeral session details
+// (such as same-origin ephemeral web ports) into portable form before
+// persisting a confirmed reproduction flow.
+func (s *Session) NormalizeReproFlow(raw string) string {
+	prov := s.providerOrDefault()
+	if norm, ok := prov.(reproFlowNormalizer); ok {
+		return norm.normalizeReproFlow(raw, s.cfg, s.device)
+	}
+	return raw
 }
 
 // CollectArtifacts collects and validates media and flow artifacts in
@@ -292,9 +321,10 @@ func (s *Session) CollectArtifacts(verifyDir string, limits uiverify.Limits, all
 	return CollectArtifactsWithProvider(verifyDir, limits, allowRunScript, s.providerOrDefault())
 }
 
-// Close stops any active recording, runs teardown for the last prepared target
-// best-effort, shuts down the target runtime only if OpenSession started it,
-// and releases any per-device lock. Safe to call more than once.
+// Close stops any active recording and background target servers, runs teardown
+// for the last prepared target best-effort, shuts down the target runtime only
+// if OpenSession started it, and releases any per-device lock. Safe to call
+// more than once.
 func (s *Session) Close(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -304,6 +334,8 @@ func (s *Session) Close(ctx context.Context) error {
 	s.closed = true
 	rec := s.recording
 	s.recording = nil
+	bgProcs := s.bgProcs
+	s.bgProcs = nil
 	target := s.lastTarget
 	checkout := s.lastCheckout
 	verifyDir := cmp.Or(s.lastVerifyDir, s.cfg.CloseDir)
@@ -328,6 +360,9 @@ func (s *Session) Close(ctx context.Context) error {
 		if err := rec.Stop(ctx); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	for i := len(bgProcs) - 1; i >= 0; i-- {
+		bgProcs[i].stop(ctx)
 	}
 	if target != nil && len(target.Teardown) > 0 {
 		if err := s.TeardownTarget(ctx, verifyDir, checkout, *target); err != nil {

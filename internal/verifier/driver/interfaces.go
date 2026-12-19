@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 // ErrUnsupported signals that a Platform or Provider intentionally does not
@@ -27,9 +29,10 @@ type Recording interface {
 }
 
 // Platform encapsulates target-surface lifecycle and optional harness-owned
-// media capture (iOS Simulator, Android Emulator, or future web, BFF, and cloud
-// runtimes). Implementations that do not have a visual screen or video recorder
-// should return ErrUnsupported from CaptureScreenshot and/or StartRecording.
+// media capture (iOS Simulator, Android Emulator, web servers, or future BFF
+// and cloud runtimes). Implementations that do not have a visual screen or
+// video recorder should return ErrUnsupported from CaptureScreenshot and/or
+// StartRecording.
 type Platform interface {
 	Name() string
 	NeedsDeviceLock() bool
@@ -37,6 +40,19 @@ type Platform interface {
 	Shutdown(ctx context.Context, cfg SessionConfig, dev DeviceInfo, proc RunningProc) error
 	CaptureScreenshot(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, dstPath string) error
 	StartRecording(ctx context.Context, cfg SessionConfig, dev DeviceInfo, verifyDir, localPath string) (Recording, error)
+}
+
+// BackgroundStartPlatform is an optional Platform capability indicating that
+// TargetConfig.Start commands launch long-running background target processes
+// (such as `next start` or `npm run dev`) that must stay alive across readiness
+// probing, replay, and MCP verification turns until stopped on re-prepare or
+// Session.Close.
+type BackgroundStartPlatform interface {
+	StartsInBackground() bool
+}
+
+type originScopedValidator interface {
+	validateFlowForSession(raw string, cfg SessionConfig, dev DeviceInfo, allowRunScript bool) error
 }
 
 // PromptHints carries provider-specific instructions interpolated into the
@@ -57,11 +73,15 @@ type PromptHints struct {
 	// ReproTargetNote adds provider-specific target invocation guidance for
 	// bug reproduction.
 	ReproTargetNote string
+	// VideoRecordingNote is optional provider-specific guidance appended to
+	// evidence instructions when record_video is enabled and the active MCP
+	// tool allowlist permits MCP-driven video recording.
+	VideoRecordingNote string
 }
 
-// Provider encapsulates the verification MCP driver (Maestro today; future
-// Playwright, BFF/API, or cloud providers) independently of target-surface
-// lifecycle and blind verifier orchestration.
+// Provider encapsulates the verification MCP driver (Maestro, Playwright, or
+// future BFF/API and cloud providers) independently of target-surface lifecycle
+// and blind verifier orchestration.
 type Provider interface {
 	Name() string
 	SupportsPlatform(platform string) bool
@@ -77,10 +97,12 @@ type Provider interface {
 // LookupPlatform returns the built-in Platform implementation for name.
 func LookupPlatform(name string) (Platform, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "ios":
+	case uiverify.PlatformIOS:
 		return iosPlatform{}, true
-	case "android":
+	case uiverify.PlatformAndroid:
 		return androidPlatform{}, true
+	case uiverify.PlatformWeb:
+		return webPlatform{}, true
 	default:
 		return nil, false
 	}
@@ -89,8 +111,10 @@ func LookupPlatform(name string) (Platform, bool) {
 // LookupProvider returns the built-in Provider implementation for name.
 func LookupProvider(name string) (Provider, bool) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "maestro":
+	case uiverify.ProviderMaestro:
 		return maestroProvider{}, true
+	case uiverify.ProviderPlaywright:
+		return playwrightProvider{}, true
 	default:
 		return nil, false
 	}

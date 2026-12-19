@@ -293,4 +293,100 @@ describe("RepoUIVerifyTab", () => {
     );
     expect(urlInput.value).toBe("http://127.0.0.1:5000");
   });
+
+  it("configures Playwright provider capabilities and web repo allowedOrigins/viewport", async () => {
+    const client = new ApiClient("/k/api");
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved." });
+    const onToast = vi.fn();
+    const onRefresh = vi.fn();
+
+    const multiVerifier: ApiVerifierState = {
+      ...sampleVerifier(),
+      providers: {
+        maestro: {
+          name: "maestro",
+          label: "Maestro (iOS / Android)",
+          mcpServer: "",
+          defaultMcpServer: "maestro",
+          allowedTools: "",
+          defaultTools: ["list_devices", "inspect_screen", "take_screenshot", "run", "cheat_sheet"],
+          usingDefaultTools: true,
+        },
+        playwright: {
+          name: "playwright",
+          label: "Playwright (Web)",
+          mcpServer: "",
+          defaultMcpServer: "playwright",
+          allowedTools: "",
+          defaultTools: ["browser_navigate", "browser_snapshot", "browser_take_screenshot"],
+          usingDefaultTools: true,
+        },
+      },
+    };
+
+    const { unmount } = render(
+      <VerifierSection
+        client={client}
+        verifier={multiVerifier}
+        onToast={onToast}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    const pwInput = screen.getByPlaceholderText("playwright");
+    fireEvent.change(pwInput, { target: { value: "pw-local" } });
+    fireEvent.click(screen.getByRole("switch", { name: "Enable pw-local/browser_snapshot" }));
+    fireEvent.click(screen.getByRole("button", { name: /Save verifier settings/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "verifier",
+        expect.objectContaining({
+          providers: expect.objectContaining({
+            playwright: expect.objectContaining({
+              mcpServer: "pw-local",
+              allowedTools: "browser_navigate\nbrowser_take_screenshot",
+              defaultTools: false,
+            }),
+          }),
+        }),
+      );
+    });
+    unmount();
+
+    render(
+      <RepoUIVerifyTab
+        client={client}
+        repo={sampleRepo("next-web", {
+          provider: "playwright",
+          platform: "web",
+          url: "http://127.0.0.1:$AGY_TARGET_PORT",
+          allowedOrigins: "http://127.0.0.1:4000",
+          viewport: "1440x900",
+        })}
+        onToast={onToast}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    const vpInput = screen.getByPlaceholderText("1280x720") as HTMLInputElement;
+    expect(vpInput.value).toBe("1440x900");
+    fireEvent.change(vpInput, { target: { value: "1920x1080" } });
+    const originsInput = screen.getByPlaceholderText("http://127.0.0.1:4000") as HTMLTextAreaElement;
+    fireEvent.change(originsInput, { target: { value: "http://127.0.0.1:4000\nhttp://127.0.0.1:5000" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save UI Verify/i }));
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "repo/verify",
+        expect.objectContaining({
+          repo: "next-web",
+          provider: "playwright",
+          platform: "web",
+          viewport: "1920x1080",
+          allowedOrigins: "http://127.0.0.1:4000\nhttp://127.0.0.1:5000",
+        }),
+      );
+    });
+  });
 });

@@ -36,9 +36,11 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner), `UIVerifier`
   (optional override; defaults to `runnerUIVerifier` adapting
   [verifier](/modules/verifier.md) when `UIVerify.Enabled()` and
-  `Task.VerificationPlan != nil`, holding one `driver.Session` open across
-  Verify #1 → Fix Round → Verify #2 and closing it via `defer` with a 30-second
-  timeout on task exit),
+  `Task.VerificationPlan != nil`, resolving provider-scoped tools via
+  `GlobalConfig.EffectiveToolsFor`, forwarding `AllowedOrigins`/`Viewport` to
+  `driver.SessionConfig` and `driver.TargetConfig`, holding one `driver.Session`
+  open across Verify #1 → Fix Round → Verify #2, and closing it via `defer`
+  with a 30-second timeout on task exit),
   `VerifierConfig` (`*uiverify.GlobalConfig`, falling back to
   `Task.VerifierConfig` for two-user workers), `Clone`,
   `PrepareMerge`, `PrepareSeedMerge`, `Exec` (wired to `workspace.ExecCommand`

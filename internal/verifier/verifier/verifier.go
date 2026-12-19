@@ -186,10 +186,6 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	attempt := max(req.Attempt, 1)
 	provider := cmp.Or(strings.TrimSpace(req.Provider), uiverify.ProviderMaestro)
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
-	allowedTools := req.AllowedTools
-	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveTools("")
-	}
 
 	started := v.now()
 	sess := req.Session
@@ -208,6 +204,12 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		if scfg.URL == "" {
 			scfg.URL = req.Target.URL
 		}
+		if len(scfg.AllowedOrigins) == 0 && len(req.Target.AllowedOrigins) > 0 {
+			scfg.AllowedOrigins = slices.Clone(req.Target.AllowedOrigins)
+		}
+		if strings.TrimSpace(scfg.Viewport) == "" {
+			scfg.Viewport = req.Target.Viewport
+		}
 		scfg.Limits = req.Limits
 		var err error
 		sess, err = driver.OpenSession(ctx, scfg)
@@ -218,6 +220,12 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
 	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
+	allowedTools := req.AllowedTools
+	if len(allowedTools) == 0 {
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
+	}
+	allowedTools = uiverify.FilterVideoTools(provider, allowedTools, req.RecordVideo)
+	mcpVideoEnabled := req.RecordVideo && uiverify.HasPlaywrightVideoTools(allowedTools) && strings.TrimSpace(sess.PromptHints().VideoRecordingNote) != ""
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.VerifyDir, req.CheckoutDir, req.Target); err != nil {
@@ -245,7 +253,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 			warnings = append(warnings, replaySummary)
 		} else if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 			replayStatus = uiverify.ReplayStatusSkipped
-			replaySummary = fmt.Sprintf("repro.yaml skipped: matched credential rule %s", rules[0])
+			replaySummary = fmt.Sprintf("%s skipped: matched credential rule %s", flowFile, rules[0])
 			warnings = append(warnings, replaySummary)
 		} else {
 			flowAbs := filepath.Join(req.VerifyDir, filepath.FromSlash(flowFile))
@@ -272,7 +280,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput)
+	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput, mcpVideoEnabled)
 	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 		VerifyDir:        req.VerifyDir,
 		Prompt:           prompt,
@@ -281,6 +289,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		AllowedTools:     allowedTools,
 		AllowReadWorkDir: true,
 		AllowRunScript:   req.AllowRunScript,
+		SyncVideo:        mcpVideoEnabled,
 		StateRoot:        req.StateRoot,
 		WorkRoot:         req.WorkRoot,
 		Timeout:          req.Timeout,
@@ -495,11 +504,15 @@ func (v Verifier) infraFailure(req Request, provider, platform string, attempt i
 	return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}
 }
 
-func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Session, attempt int, replayStatus, replaySummary, replayOutput string) string {
+func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Session, attempt int, replayStatus, replaySummary, replayOutput string, includeVideoNote bool) string {
 	dev := sess.Device()
 	hints := sess.PromptHints()
 	safeAppID := scrubLine(req.Target.AppID)
-	safeURL := scrubLine(req.Target.URL)
+	rawURL := req.Target.URL
+	if dev.Platform == uiverify.PlatformWeb && strings.TrimSpace(dev.ID) != "" {
+		rawURL = dev.ID
+	}
+	safeURL := scrubLine(rawURL)
 	safeDevID := scrubLine(dev.ID)
 	tokenReplacer := strings.NewReplacer(
 		"{{VERIFY_DIR}}", req.VerifyDir,
@@ -510,6 +523,9 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 		"{{ATTEMPT}}", strconv.Itoa(attempt),
 	)
 	evidence := cmp.Or(strings.TrimSpace(hints.VerifyEvidence), "Save any screenshots or evidence artifacts inside your working directory and cite their exact relative filenames in `evidence_files`.")
+	if includeVideoNote && strings.TrimSpace(hints.VideoRecordingNote) != "" {
+		evidence += "\n   " + strings.TrimSpace(hints.VideoRecordingNote)
+	}
 	targetNote := strings.TrimSpace(tokenReplacer.Replace(hints.VerifyTargetNote))
 	targetInfo := formatTargetInfo(dev.Platform, safeAppID, safeURL, safeDevID, attempt)
 
@@ -537,6 +553,7 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 	b.WriteString(v.fence("VERIFICATION-PLAN", scrubBlock(plan.FormatText())))
 
 	if replayStatus != "" {
+		flowFile := cmp.Or(sess.DefaultReproFlowFile(), "repro.yaml")
 		b.WriteString("\n\n")
 		if replayStatus == uiverify.ReplayStatusSkipped {
 			b.WriteString(strings.TrimSpace(reproReplaySkippedSection))
@@ -551,7 +568,7 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 		}
 		if replayStatus != uiverify.ReplayStatusSkipped {
 			if flow := strings.TrimSpace(req.ReproFlow); flow != "" {
-				fmt.Fprintf(&rbody, "\nReplayed repro.yaml:\n%s\n", flow)
+				fmt.Fprintf(&rbody, "\nReplayed %s:\n%s\n", flowFile, flow)
 			}
 		}
 		b.WriteString(v.fence("REPRO-REPLAY", scrubBlock(strings.TrimSpace(rbody.String()))))
