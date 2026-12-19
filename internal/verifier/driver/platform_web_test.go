@@ -530,10 +530,10 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 		ReadyCheck: []repoconfig.Command{{"true"}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "exited before becoming ready") {
-		t.Fatalf("expected early exit after ReadyCheck, got %v", err)
+		t.Fatalf("readycheck early-exit fixture: missing expected error text (errNil=%t)", err == nil)
 	}
 	if strings.Contains(err.Error(), secretTok) {
-		t.Fatal("early exit error leaked credential fixture")
+		t.Fatal("readycheck early-exit fixture: error leaked credential fixture")
 	}
 	_ = sess5.Close(t.Context())
 
@@ -617,5 +617,32 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "exited before becoming ready") {
 		t.Fatalf("expected early exit during HTTP probe, got %v", err)
 	}
+	if err := sess8.PrepareTarget(canceledCtx, t.TempDir(), t.TempDir(), TargetConfig{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PrepareTarget(pre-canceled) = %v, want Canceled", err)
+	}
 	_ = sess8.Close(t.Context())
+
+	// Session closed after Start #1 prevents Start #2 from launching and cleans up Start #1.
+	var sess9 *Session
+	closeFirst := newFakeBGProc()
+	closeStarts := 0
+	sess9, err = OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			closeStarts++
+			_ = sess9.Close(t.Context())
+			return closeFirst, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession #9 = %v", err)
+	}
+	err = sess9.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), TargetConfig{
+		Start: []repoconfig.Command{{"node", "a.js"}, {"node", "b.js"}},
+	})
+	if err == nil || closeStarts != 1 || len(closeFirst.signals) == 0 {
+		t.Fatalf("close-mid-start: err=%v starts=%d signals=%d", err, closeStarts, len(closeFirst.signals))
+	}
 }

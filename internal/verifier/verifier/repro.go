@@ -344,7 +344,10 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
 	}
 	if norm, ok := sess.(interface{ NormalizeReproFlow(string) string }); ok {
-		flowYAML = norm.NormalizeReproFlow(flowYAML)
+		normalized := norm.NormalizeReproFlow(flowYAML)
+		if normalized != flowYAML && len(normalized) <= uiverify.MaxReproFlowBytes && sess.ValidateFlow(normalized, req.AllowRunScript) == nil {
+			flowYAML = normalized
+		}
 	}
 	if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 		return base, fmt.Sprintf("flow_yaml matched credential rule %s; remove any credentials or tokens from the flow", rules[0])

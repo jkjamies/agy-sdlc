@@ -28,6 +28,9 @@ const defaultTargetStepTimeout = 10 * time.Minute
 func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir string, target TargetConfig) error {
 	s.prepareMu.Lock()
 	defer s.prepareMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -118,19 +121,6 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 		}
 	}
 	return nil
-}
-
-func targetVars(dev DeviceInfo, appID, targetURL, verifyDir, checkoutDir string) map[string]string {
-	resolvedURL := resolvedTargetURL(dev, targetURL)
-	return map[string]string{
-		"AGY_DEVICE_ID":   dev.ID,
-		"AGY_APP_ID":      appID,
-		"AGY_TARGET_URL":  resolvedURL,
-		"AGY_TARGET_PORT": extractURLPort(resolvedURL),
-		"AGY_PLATFORM":    dev.Platform,
-		"AGY_VERIFY_DIR":  verifyDir,
-		"AGY_CHECKOUT":    checkoutDir,
-	}
 }
 
 func targetEnv(extra map[string]string, vars map[string]string) []string {

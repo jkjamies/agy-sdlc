@@ -301,6 +301,24 @@ function validatedLookup(hostname, options, callback) {
 
 function startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker) {
   return new Promise((resolve, reject) => {
+    const activeSockets = new Set();
+    const proxyState = {
+      tunnelError: "",
+      transportError: "",
+    };
+    const trackSocket = (sock) => {
+      activeSockets.add(sock);
+      sock.once("close", () => activeSockets.delete(sock));
+    };
+    const pairSockets = (a, b) => {
+      trackSocket(a);
+      trackSocket(b);
+      a.on("error", () => b.destroy());
+      b.on("error", () => a.destroy());
+      a.on("close", () => b.destroy());
+      b.on("close", () => a.destroy());
+    };
+
     const server = http.createServer((clientReq, clientRes) => {
       let targetStr = clientReq.url || "";
       if (!targetStr.startsWith("http://") && !targetStr.startsWith("https://")) {
@@ -435,14 +453,14 @@ function startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker) {
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
       });
-      upstream.on("error", () => clientSocket.destroy());
-      clientSocket.on("error", () => upstream.destroy());
+      pairSockets(upstream, clientSocket);
     });
 
     server.on("connect", (req, clientSocket, head) => {
       const parsed = parseConnectAuthority(req.url);
       if (!parsed || !isConnectTargetAllowed(parsed.host, parsed.port, allowedOrigins)) {
         diag.addBlockedRequest(`https://${req.url || ""}`, "CONNECT");
+        proxyState.tunnelError = `origin blocked for CONNECT ${stripURLSecrets(`https://${req.url || ""}`)}`;
         clientSocket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         clientSocket.destroy();
         return;
@@ -455,10 +473,19 @@ function startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker) {
         upstream.pipe(clientSocket);
         clientSocket.pipe(upstream);
       });
-      upstream.on("error", () => clientSocket.destroy());
-      clientSocket.on("error", () => upstream.destroy());
+      upstream.on("error", (err) => {
+        if (err && err.code === "EAGY_IP_BLOCKED") {
+          diag.addBlockedRequest(`https://${req.url || ""}`, "CONNECT");
+          proxyState.tunnelError = "CONNECT destination IP blocked by origin policy";
+        } else {
+          proxyState.tunnelError = `proxy CONNECT upstream failed: ${err?.message || "connection error"}`;
+        }
+        clientSocket.destroy();
+      });
+      pairSockets(upstream, clientSocket);
     });
 
+    server.on("connection", trackSocket);
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
@@ -467,7 +494,22 @@ function startOriginProxy(allowedOrigins, diag, policyMarker, proxyErrMarker) {
         reject(new Error("failed to bind local origin proxy"));
         return;
       }
-      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+      const close = () =>
+        new Promise((done) => {
+          for (const sock of activeSockets) {
+            sock.destroy();
+          }
+          if (typeof server.closeAllConnections === "function") {
+            server.closeAllConnections();
+          }
+          const timer = setTimeout(done, 1000);
+          timer.unref?.();
+          server.close(() => {
+            clearTimeout(timer);
+            done();
+          });
+        });
+      resolve({ server, url: `http://127.0.0.1:${addr.port}`, state: proxyState, close });
     });
   });
 }
@@ -627,11 +669,20 @@ async function loadPlaywright() {
   return null;
 }
 
-async function navigateChecked(page, fullURL, timeout, allowedOrigins, policyMarker, proxyErrMarker) {
+async function navigateChecked(page, fullURL, timeout, allowedOrigins, policyMarker, proxyErrMarker, proxyState) {
   if (!isOriginAllowed(fullURL, allowedOrigins)) {
     throw new ReplayInfraError(`origin not allowed: ${stripURLSecrets(fullURL)}`);
   }
-  const res = await page.goto(fullURL, { waitUntil: "domcontentloaded", timeout });
+  proxyState.tunnelError = "";
+  let res;
+  try {
+    res = await page.goto(fullURL, { waitUntil: "domcontentloaded", timeout });
+  } catch (err) {
+    if (proxyState.tunnelError) {
+      throw new ReplayInfraError(proxyState.tunnelError);
+    }
+    throw err;
+  }
   if (res && res.headers()["x-agy-policy-blocked"] === policyMarker) {
     throw new ReplayInfraError(`navigation blocked by origin policy: ${stripURLSecrets(fullURL)}`);
   }
@@ -735,6 +786,10 @@ async function main() {
         diag.addPageError(String(err?.message || err));
       });
       page.on("response", (res) => {
+        if (res.headers()["x-agy-proxy-error"] === proxyErrMarker) {
+          proxy.state.transportError = `proxy upstream transport error for ${stripURLSecrets(res.url())}`;
+          return;
+        }
         if (res.status() >= 500) {
           diag.addFailedRequest({
             url: res.url(),
@@ -765,7 +820,7 @@ async function main() {
       try {
         if (flow.url) {
           const fullStart = resolveStepURL(flow.url, targetURL);
-          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker, proxyErrMarker);
+          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
         }
 
         const steps = Array.isArray(flow.steps) ? flow.steps : [];
@@ -777,7 +832,7 @@ async function main() {
             switch (step.action) {
               case "goto": {
                 const full = resolveStepURL(step.url, targetURL);
-                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker, proxyErrMarker);
+                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
                 break;
               }
               case "click":
@@ -871,6 +926,9 @@ async function main() {
                 break;
               }
               case "expect_no_failed_requests": {
+                if (proxy.state.transportError) {
+                  throw new ReplayInfraError(proxy.state.transportError);
+                }
                 const total = diag.counts.failedRequests;
                 if (total > 0) {
                   const first = diag.data.failed_requests[0];
@@ -881,10 +939,14 @@ async function main() {
               }
               case "screenshot": {
                 if (!verifyDir) {
-                  throw new Error("AGY_VERIFY_DIR is not set");
+                  throw new ReplayInfraError("AGY_VERIFY_DIR is not set");
                 }
-                const dst = safeScreenshotPath(verifyDir, step.path);
-                await page.screenshot({ path: dst, fullPage: true });
+                try {
+                  const dst = safeScreenshotPath(verifyDir, step.path);
+                  await page.screenshot({ path: dst, fullPage: true });
+                } catch (err) {
+                  throw new ReplayInfraError(`screenshot write failed: ${err?.message || err}`);
+                }
                 break;
               }
               default:
@@ -919,8 +981,8 @@ async function main() {
       closingBrowser = true;
       await browser.close().catch(() => {});
     }
-    if (proxy?.server) {
-      await new Promise((r) => proxy.server.close(r));
+    if (proxy?.close) {
+      await proxy.close();
     }
   }
 
