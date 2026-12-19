@@ -95,7 +95,7 @@ func (g GlobalConfig) Clone() GlobalConfig {
 		v := *g.RecordVideo
 		cp.RecordVideo = &v
 	}
-	if len(g.Providers) > 0 {
+	if g.Providers != nil {
 		cp.Providers = make(map[string]ProviderConfig, len(g.Providers))
 		for k, v := range g.Providers {
 			cp.Providers[k] = v.Clone()
@@ -180,7 +180,7 @@ func (g GlobalConfig) validateProviders() []error {
 	var errs []error
 	for _, name := range keys {
 		if _, ok := LookupProviderSpec(name); !ok || name != strings.ToLower(strings.TrimSpace(name)) {
-			errs = append(errs, fmt.Errorf("providers[%q] is not a supported provider %v", name, ConfigurableProviders))
+			errs = append(errs, fmt.Errorf("providers contains an entry that is not a supported provider %v", ConfigurableProviders))
 			continue
 		}
 		pc := g.Providers[name]

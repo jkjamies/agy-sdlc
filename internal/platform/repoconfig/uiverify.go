@@ -183,7 +183,7 @@ func (u *UIVerifyConfig) Validate() error {
 	}
 	if u.Viewport != "" {
 		if _, _, ok := uiverify.ValidViewport(u.Viewport); !ok {
-			errs = append(errs, fmt.Errorf("viewport %q must be WxH between %dx%d and %dx%d", u.Viewport, uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
+			errs = append(errs, fmt.Errorf("viewport must be WxH between %dx%d and %dx%d", uiverify.MinViewportDim, uiverify.MinViewportDim, uiverify.MaxViewportWidth, uiverify.MaxViewportHeight))
 		}
 	}
 	if len(u.AllowedOrigins) > uiverify.MaxAllowedOrigins {
@@ -263,10 +263,14 @@ func validateVerifyURL(raw string) error {
 	if CredentialedURL(raw) {
 		return errors.New("must hold no credentials or userinfo")
 	}
-	// Normalize $AGY_TARGET_PORT / ${AGY_TARGET_PORT} placeholder before parsing
-	// so config like "http://127.0.0.1:$AGY_TARGET_PORT" validates cleanly.
-	check := strings.ReplaceAll(raw, "${AGY_TARGET_PORT}", "0")
-	check = strings.ReplaceAll(check, "$AGY_TARGET_PORT", "0")
+	// Normalize $AGY_TARGET_PORT / ${AGY_TARGET_PORT} placeholder only when it
+	// occupies the entire authority port token, so config like
+	// "http://127.0.0.1:$AGY_TARGET_PORT" validates while partial port tokens
+	// like "${AGY_TARGET_PORT}1" are rejected.
+	check, err := substitutePortPlaceholder(raw)
+	if err != nil {
+		return err
+	}
 	parsed, err := url.Parse(check)
 	if err != nil {
 		return errors.New("must be a valid URL")
@@ -281,4 +285,47 @@ func validateVerifyURL(raw string) error {
 		return err
 	}
 	return nil
+}
+
+func hasPortPlaceholder(s string) bool {
+	return strings.Contains(s, "$AGY_TARGET_PORT") || strings.Contains(s, "${AGY_TARGET_PORT}")
+}
+
+func substitutePortPlaceholder(raw string) (string, error) {
+	if !hasPortPlaceholder(raw) {
+		return raw, nil
+	}
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "", errors.New("must be a valid URL")
+	}
+	authority := rest
+	suffix := ""
+	if idx := strings.IndexAny(rest, "/?#"); idx >= 0 {
+		authority = rest[:idx]
+		suffix = rest[idx:]
+	}
+	var host, port string
+	if strings.HasPrefix(authority, "[") {
+		end := strings.Index(authority, "]")
+		if end < 0 || end+1 >= len(authority) || authority[end+1] != ':' {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:end+1]
+		port = authority[end+2:]
+	} else {
+		colon := strings.LastIndex(authority, ":")
+		if colon <= 0 {
+			return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+		}
+		host = authority[:colon]
+		port = authority[colon+1:]
+	}
+	if port != "$AGY_TARGET_PORT" && port != "${AGY_TARGET_PORT}" {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	if hasPortPlaceholder(host) || hasPortPlaceholder(suffix) {
+		return "", errors.New("AGY_TARGET_PORT placeholder must occupy the entire URL port")
+	}
+	return scheme + "://" + host + ":0" + suffix, nil
 }

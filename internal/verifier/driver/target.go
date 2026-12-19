@@ -26,6 +26,8 @@ const defaultTargetStepTimeout = 10 * time.Minute
 // long-running background server processes and target.ReadyCheck (or a built-in
 // HTTP readiness probe) waits until the server accepts traffic.
 func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir string, target TargetConfig) error {
+	s.prepareMu.Lock()
+	defer s.prepareMu.Unlock()
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -46,8 +48,14 @@ func (s *Session) PrepareTarget(ctx context.Context, verifyDir, checkoutDir stri
 		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "build", target.Build); err != nil {
 			return err
 		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
+		}
 		if err := s.runTargetStage(ctx, verifyDir, checkoutDir, target, "install", target.Install); err != nil {
 			return err
+		}
+		if s.isClosed() {
+			return fmt.Errorf("session is closed")
 		}
 		if err := s.startTargetBackground(ctx, verifyDir, checkoutDir, target); err != nil {
 			return err

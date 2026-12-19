@@ -186,10 +186,6 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	attempt := max(req.Attempt, 1)
 	provider := cmp.Or(strings.TrimSpace(req.Provider), uiverify.ProviderMaestro)
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
-	allowedTools := req.AllowedTools
-	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
-	}
 
 	started := v.now()
 	sess := req.Session
@@ -224,6 +220,10 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
 	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
+	allowedTools := req.AllowedTools
+	if len(allowedTools) == 0 {
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
+	}
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.VerifyDir, req.CheckoutDir, req.Target); err != nil {

@@ -72,12 +72,13 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   traversal paths on flow/screenshot commands.
 - **Declarative Playwright flows, viewports, and SSRF origin guards (`playwright.go`):**
   `PlaywrightFlow`/`PlaywrightStep`/`PlaywrightLocator` (`ParsePlaywrightFlow`
-  with strict `DisallowUnknownFields`, `ValidatePlaywrightFlow`,
-  `ValidatePlaywrightFlowWithOrigins`), `ValidViewport` (`320..3840` ×
-  `320..2160`), and `NormalizeOrigin`/`ValidateOrigin`/`OriginFromURL`/
-  `EffectiveAllowedOrigins`/`URLAllowed`/`IsLoopbackHost` enforcing pure-data
-  Playwright locator steps (`role`, `label`, `placeholder`, `text`, `test_id`,
-  `css` without `javascript:`), clean relative `.png` screenshot paths,
-  credential cleanliness, and origin confinement rejecting cloud metadata and
-  link-local hosts (`169.254.0.0/16`, `metadata.google.internal`, `fe80::/10`,
-  `fd00:ec2::254`, `0.0.0.0`).
+  with strict `DisallowUnknownFields` and value-free decode diagnostics,
+  `ValidatePlaywrightFlow`, `ValidatePlaywrightFlowWithOrigins`), `ValidViewport`
+  (`320..3840` × `320..2160`), and `NormalizeOrigin`/`ValidateOrigin`/
+  `OriginFromURL`/`EffectiveAllowedOrigins`/`URLAllowed`/`IsLoopbackHost`
+  enforcing pure-data Playwright locator steps (`role`, `label`, `placeholder`,
+  `text`, `test_id`, `css` without `javascript:`), clean relative `.png`
+  screenshot paths, raw and decoded-field credential cleanliness, backslash URL
+  rejection, and origin confinement rejecting non-canonical numeric IP forms
+  plus cloud metadata and link-local hosts (`169.254.0.0/16`,
+  `metadata.google.internal`, `fe80::/10`, `fd00:ec2::254`, `0.0.0.0`).

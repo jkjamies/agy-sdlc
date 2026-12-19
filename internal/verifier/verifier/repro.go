@@ -116,10 +116,6 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 
 	provider := cmp.Or(strings.TrimSpace(req.Provider), uiverify.ProviderMaestro)
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
-	allowedTools := req.AllowedTools
-	if len(allowedTools) == 0 {
-		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
-	}
 
 	started := v.now()
 	sess := req.Session
@@ -154,6 +150,10 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 		defer func() { _ = sess.Close(context.Background()) }()
 	}
 	provider = cmp.Or(strings.TrimSpace(sess.Provider()), provider)
+	allowedTools := req.AllowedTools
+	if len(allowedTools) == 0 {
+		allowedTools = (uiverify.GlobalConfig{}).EffectiveToolsFor(provider, "")
+	}
 
 	var warnings []string
 	if err := sess.PrepareTarget(ctx, req.ReproDir, req.CheckoutDir, req.Target); err != nil {
@@ -342,6 +342,9 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	}
 	if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
+	}
+	if norm, ok := sess.(interface{ NormalizeReproFlow(string) string }); ok {
+		flowYAML = norm.NormalizeReproFlow(flowYAML)
 	}
 	if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 		return base, fmt.Sprintf("flow_yaml matched credential rule %s; remove any credentials or tokens from the flow", rules[0])

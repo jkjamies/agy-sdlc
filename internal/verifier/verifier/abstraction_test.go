@@ -352,19 +352,11 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 		"steps_tried": ["Navigate to /dashboard", "Check Orders heading"],
 		"flow_yaml": "{\"url\":\"/dashboard\",\"steps\":[{\"action\":\"expect_visible\",\"locator\":{\"role\":\"heading\",\"name\":\"Orders\"}}]}"
 	}`
-	verifyReply := `{
-		"status": "passed",
-		"summary": "Dashboard Orders heading rendered cleanly.",
-		"criteria": [
-			{"id": "V1", "status": "passed", "observed": "Orders heading visible", "evidence_files": ["v1-dashboard.png"]},
-			{"id": "V2", "status": "passed", "observed": "No console or 5xx errors"}
-		]
-	}`
 
 	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 
 	// 1. Pre-planning Reproduce: deterministic Red replay (exit 1) writes repro.pw.json and confirms Red.
-	replayExitErr = errors.New("exit status 1")
+	replayExitErr = stubExitCodeError(1)
 	vRepro := Verifier{
 		SessionConfig: driver.SessionConfig{
 			Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
@@ -418,10 +410,21 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 		t.Fatalf("expected default Playwright tools in repro settings, got %s", capturedReproSettings)
 	}
 
-	// 2. Post-edit Verify: deterministic Green replay (exit 0) + Playwright screenshot evidence.
+	// 2. Post-edit Verify: deterministic Green replay (exit 0), default tools resolved
+	// from SessionConfig.Provider when req.Provider is empty, and multi-dot executed_flow retained.
 	replayExitErr = nil
+	verifyReplyWithFlow := `{
+		"status": "passed",
+		"summary": "Dashboard Orders heading rendered cleanly.",
+		"criteria": [
+			{"id": "V1", "status": "passed", "observed": "Orders heading visible", "evidence_files": ["v1-dashboard.png"], "executed_flow": "checkout.pw.json"},
+			{"id": "V2", "status": "passed", "observed": "No console or 5xx errors"}
+		]
+	}`
 	vVerify := Verifier{
 		SessionConfig: driver.SessionConfig{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
 			Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
 				if len(argv) >= 2 && strings.HasSuffix(argv[1], ".mjs") {
 					replayCalls++
@@ -433,7 +436,8 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 				capturedVerifySettings = r.Settings
 				capturedVerifyPrompt = prompt
 				_ = os.WriteFile(filepath.Join(dir, "v1-dashboard.png"), pngHeader, 0o600)
-				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(verifyReply)}}, nil
+				_ = os.WriteFile(filepath.Join(dir, "checkout.pw.json"), []byte(verifyFlow), 0o600)
+				return agy.Run{Envelope: agy.Envelope{StructuredOutput: json.RawMessage(verifyReplyWithFlow)}}, nil
 			},
 		},
 	}
@@ -443,11 +447,9 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 		TicketKey:   "WEB-101",
 		TicketTitle: "Dashboard Orders heading missing",
 		Plan:        samplePlan(),
-		ReproFlow:   verifyFlow,
+		ReproFlow:   reproRes.Result.FlowYAML,
 		CheckoutDir: t.TempDir(),
 		VerifyDir:   verifyDir,
-		Provider:    uiverify.ProviderPlaywright,
-		Platform:    uiverify.PlatformWeb,
 		Target: driver.TargetConfig{
 			URL:        "http://127.0.0.1:0",
 			ReadyCheck: []repoconfig.Command{{"true"}},
@@ -462,8 +464,11 @@ func TestVerifyAndReproduceWithBuiltInPlaywrightWebProvider(t *testing.T) {
 	if len(verifyRes.Result.Warnings) != 0 {
 		t.Fatalf("expected 0 warnings for Playwright web verify, got %q", verifyRes.Result.Warnings)
 	}
-	if !slices.Contains(verifyRes.Result.Artifacts.Flows, "repro.pw.json") {
-		t.Fatalf("expected repro.pw.json in manifest flows, got %v", verifyRes.Result.Artifacts.Flows)
+	if !slices.Contains(verifyRes.Result.Artifacts.Flows, "repro.pw.json") || !slices.Contains(verifyRes.Result.Artifacts.Flows, "checkout.pw.json") {
+		t.Fatalf("expected repro.pw.json and checkout.pw.json in manifest flows, got %v", verifyRes.Result.Artifacts.Flows)
+	}
+	if len(verifyRes.Result.Criteria) == 0 || verifyRes.Result.Criteria[0].ExecutedFlow != "checkout.pw.json" {
+		t.Fatalf("expected executed_flow checkout.pw.json retained, got %+v", verifyRes.Result.Criteria)
 	}
 	if !strings.Contains(capturedVerifyPrompt, "Replayed repro.pw.json:") || strings.Contains(capturedVerifyPrompt, ":0") {
 		t.Fatalf("unexpected verify prompt:\n%s", capturedVerifyPrompt)
@@ -484,3 +489,8 @@ func (p *stubRunningProc) Signal(os.Signal) error {
 }
 func (p *stubRunningProc) Wait() error { return <-p.done }
 func (p *stubRunningProc) Kill() error { return p.Signal(os.Kill) }
+
+type stubExitCodeError int
+
+func (e stubExitCodeError) Error() string { return "exit status" }
+func (e stubExitCodeError) ExitCode() int { return int(e) }

@@ -141,6 +141,7 @@ type Session struct {
 	emuProc       RunningProc
 	bgProcs       []*bgProcess
 	releaseLock   func()
+	prepareMu     sync.Mutex
 	mu            sync.Mutex
 	closed        bool
 	warmed        bool
@@ -299,6 +300,17 @@ func (s *Session) ValidateFlow(raw string, allowRunScript bool) error {
 		return scoped.validateFlowForSession(raw, s.cfg, s.device, allowRunScript)
 	}
 	return prov.ValidateFlow(raw, allowRunScript)
+}
+
+// NormalizeReproFlow rewrites provider-specific ephemeral session details
+// (such as same-origin ephemeral web ports) into portable form before
+// persisting a confirmed reproduction flow.
+func (s *Session) NormalizeReproFlow(raw string) string {
+	prov := s.providerOrDefault()
+	if norm, ok := prov.(reproFlowNormalizer); ok {
+		return norm.normalizeReproFlow(raw, s.cfg, s.device)
+	}
+	return raw
 }
 
 // CollectArtifacts collects and validates media and flow artifacts in
