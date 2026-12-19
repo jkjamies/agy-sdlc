@@ -66,7 +66,7 @@ func TestVerifierDoctorChecksReadyAndFailuresAndNeverLeaksMCPOutput(t *testing.T
 	}
 	for _, r := range okRes {
 		if strings.Contains(r.Detail, "super-secret-value") || strings.Contains(r.Fix, "super-secret-value") {
-			t.Fatalf("doctor leaked agy mcp list secret: %+v", r)
+			t.Fatalf("doctor check %q leaked agy mcp list secret fixture", r.Name)
 		}
 	}
 
@@ -176,7 +176,7 @@ func TestVerifierDoctorPlaywrightChecks(t *testing.T) {
 	for _, r := range okRes {
 		names = append(names, r.Name)
 		if strings.Contains(r.Detail, "pw-secret-xyz") || strings.Contains(r.Fix, "pw-secret-xyz") {
-			t.Fatalf("doctor leaked agy mcp list secret: %+v", r)
+			t.Fatalf("doctor check %q leaked agy mcp list secret fixture", r.Name)
 		}
 	}
 	for _, want := range []string{"node (playwright)", "npx", "playwright (replay)", "verifier mcp (pw-mcp)"} {

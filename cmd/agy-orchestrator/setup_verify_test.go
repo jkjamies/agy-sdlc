@@ -480,7 +480,10 @@ func TestPlaywrightVerifierAndRepoVerifyCLIAndSetupParity(t *testing.T) {
 	_, err = s.Verifier(page.VerifierForm{
 		Providers: map[string]page.VerifierProviderForm{secretProv: {MCPServer: "x"}},
 	})
-	if err == nil || strings.Contains(err.Error(), secretProv) {
-		t.Fatalf("unknown provider error = %v (must fail without echoing input)", err)
+	if err == nil {
+		t.Fatal("unknown provider fixture: expected error, got nil")
+	}
+	if strings.Contains(err.Error(), secretProv) {
+		t.Fatal("unknown provider fixture: error leaked rejected provider input")
 	}
 }
