@@ -83,11 +83,15 @@ and GitHub tickets without boolean feature toggles.
   runs a deterministic 9-stage shedding cascade to fit within `maxBytes`
   (clamped to `MaxInlineJSONBytes` = `64 KiB`, default `48 KiB`): clipping item
   bodies to `512 B` → clearing staged item bodies and clipping the rest to
-  `120 B` → clearing overflow summaries → dropping tail items (pruning orphaned
-  overflow attachments) → dropping `UnresolvedLinks` → dropping `Warnings` →
-  dropping remaining overflow attachments → dropping `skipped` attachments →
-  stripping optional fields on accepted attachments—never dropping accepted user
-  attachment manifests. `FormatPrompt` and `FormatPromptOpts(ctxDir, PromptOptions)`
+  `120 B` → clearing overflow summaries → priority-aware item eviction (oldest
+  native comments first, then other native items oldest-first, then MCP items
+  oldest-first last; pruning orphaned overflow attachments) → dropping
+  `UnresolvedLinks` → dropping `Warnings` → dropping remaining overflow
+  attachments → dropping `skipped` attachments → stripping optional fields on
+  accepted attachments—never dropping accepted user attachment manifests. The
+  orchestrator's `loadCachedContext` applies
+  `InlineBounded(DefaultMaxInlineBytes)` on reload so stale oversized cache
+  files never fail `Task.Validate`. `FormatPrompt` and `FormatPromptOpts(ctxDir, PromptOptions)`
   render a compact markdown summary omitting internal `overflow:` entries from
   the `Attachments:` list and scrubbing every field through `URLUserinfo`
   (replacing matches with `[credential withheld: url-userinfo]`): default mode

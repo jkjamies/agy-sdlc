@@ -27,6 +27,7 @@ type roundRunner struct {
 	number  int
 	recPath string
 	sess    app.Session
+	reader  resolve.GraphQL
 	now     time.Time
 }
 
@@ -186,6 +187,11 @@ func (rr *roundRunner) planResolveTask(ctx context.Context, p Plan, pr resolve.P
 	full := rr.cfg.WithDefaults()
 	if err := full.Validate(); err != nil {
 		return p, fmt.Errorf("repo config %s: %w", rr.cfg.Name, err)
+	}
+	if rr.reader != nil && len(d.Checks) > 0 {
+		if err := resolve.HydrateCheckLogs(ctx, rr.reader, rr.owner, rr.repo, d.Checks); err != nil {
+			return p, err
+		}
 	}
 	t := resolveTask(rr.ac, full, pr, d)
 	t.Issued = rr.now

@@ -82,6 +82,9 @@ func (g GitHub) Find(ctx context.Context) ([]Ticket, error) {
 	for page := 1; ; page++ {
 		var issues []ghIssue
 		q := url.Values{"state": {"open"}, "assignee": {g.Assignee}, "per_page": {strconv.Itoa(ghPageSize)}, "page": {strconv.Itoa(page)}}
+		if label := strings.TrimSpace(g.Label); label != "" {
+			q.Set("labels", label)
+		}
 		if err := g.API.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/issues?%s", g.Owner, g.Repository, q.Encode()), nil, &issues); err != nil {
 			return nil, fmt.Errorf("list issues in %s/%s: %w", g.Owner, g.Repository, err)
 		}

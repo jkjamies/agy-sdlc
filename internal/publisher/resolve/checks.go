@@ -180,9 +180,6 @@ func FetchChecks(ctx context.Context, api GraphQL, owner, repo string, number in
 	for _, n := range contexts.Nodes {
 		checks = append(checks, n.check())
 	}
-	if err := hydrateJobLogs(ctx, api, owner, repo, checks); err != nil {
-		return nil, err
-	}
 	return checks, nil
 }
 
@@ -190,12 +187,14 @@ type httpStatusError interface {
 	HTTPStatus() int
 }
 
-// hydrateJobLogs fetches bounded GitHub Actions job log tails for failed check
-// runs whose GraphQL Text is empty or only a generic exit-code line, within a
-// shared hydration time budget so slow log fetches cannot stall round planning.
-// Permission refusals, hydration budget exhaustion, and non-parent-context
-// failures preserve already-read GraphQL checks and fall back cleanly to Summary.
-func hydrateJobLogs(ctx context.Context, api GraphQL, owner, repo string, checks []Check) error {
+// HydrateCheckLogs fetches bounded GitHub Actions job log tails for failed
+// check runs whose GraphQL Text is empty or only a generic exit-code line,
+// within a shared hydration time budget so slow log fetches cannot stall round
+// planning. Call it only when actually planning a fix round rather than on
+// every PR polling pass. Permission refusals, hydration budget exhaustion, and
+// non-parent-context failures preserve already-read GraphQL checks and fall
+// back cleanly to Summary.
+func HydrateCheckLogs(ctx context.Context, api GraphQL, owner, repo string, checks []Check) error {
 	return hydrateJobLogsWithBudget(ctx, api, owner, repo, checks, maxJobLogHydrate)
 }
 

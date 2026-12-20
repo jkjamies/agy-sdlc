@@ -41,12 +41,14 @@ in a query of its own: the first 100 of its `statusCheckRollup`, of the
 very commit `Fetch` read the pull request at, by its SHA, so the two agree
 though the branch moves between them. It reads each check run's name,
 state, title, summary, standard detail `text`, link and App, and each commit status's context,
-state, description, link and creator. When `api` also implements the optional
-`JobLogs` interface (`JobLogTail`, satisfied by [githubapp](/modules/githubapp.md)),
-`FetchChecks` hydrates up to `maxChecksARound` (10) failed check runs within
-a shared 30-second hydration budget (`maxJobLogHydrate`) whose `Text` is empty
-or only a generic exit-code line and whose `detailsUrl` matches a GitHub
-Actions job in the same `owner/repo`
+state, description, link and creator without fetching Actions job logs during
+routine PR polls. When callers plan a fix round, exported
+`HydrateCheckLogs(ctx, api, owner, repo, checks)` (when `api` implements the
+optional `JobLogs` interface `JobLogTail`, satisfied by
+[githubapp](/modules/githubapp.md)) hydrates up to `maxChecksARound` (10)
+failed check runs within a shared 30-second hydration budget
+(`maxJobLogHydrate`) whose `Text` is empty or only a generic exit-code line and
+whose `detailsUrl` matches a GitHub Actions job in the same `owner/repo`
 (`^https://github\.com/([^/]+)/([^/]+)/actions/runs/[0-9]+/job/([0-9]+)(?:\?[^#]*)?$`;
 legacy `/actions/runs/<id>` URLs lack a job ID and remain unsupported),
 scrubbing any credentials with [secretscan](/modules/secretscan.md) before

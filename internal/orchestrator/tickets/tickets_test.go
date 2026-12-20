@@ -77,7 +77,7 @@ func TestGitHubFindsQualifyingIssues(t *testing.T) {
 		issue(3, []string{"AGY"}, []string{"someone"}, ""),                             // someone else's
 		issue(4, []string{"AGY"}, []string{"jkjamies"}, `,"pull_request":{"url":"x"}`), // a pull request
 	}, ",") + "]"
-	f := &fakeGitHub{answers: map[string]string{"/repos/o/r/issues?assignee=jkjamies&page=1&per_page=100&state=open": list}}
+	f := &fakeGitHub{answers: map[string]string{"/repos/o/r/issues?assignee=jkjamies&labels=AGY&page=1&per_page=100&state=open": list}}
 	got, err := newGitHub(f).Find(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +93,8 @@ func TestGitHubPages(t *testing.T) {
 		page1 = append(page1, issue(n, []string{"AGY"}, []string{"jkjamies"}, ""))
 	}
 	f := &fakeGitHub{answers: map[string]string{
-		"/repos/o/r/issues?assignee=jkjamies&page=1&per_page=100&state=open": "[" + strings.Join(page1, ",") + "]",
-		"/repos/o/r/issues?assignee=jkjamies&page=2&per_page=100&state=open": "[" + issue(101, []string{"AGY"}, []string{"jkjamies"}, "") + "]",
+		"/repos/o/r/issues?assignee=jkjamies&labels=AGY&page=1&per_page=100&state=open": "[" + strings.Join(page1, ",") + "]",
+		"/repos/o/r/issues?assignee=jkjamies&labels=AGY&page=2&per_page=100&state=open": "[" + issue(101, []string{"AGY"}, []string{"jkjamies"}, "") + "]",
 	}}
 	got, err := newGitHub(f).Find(ctx)
 	if err != nil || len(got) != 101 {
@@ -1461,4 +1461,63 @@ func (fakeDownloadAPI) Do(context.Context, string, string, any, any) error { ret
 func (f fakeDownloadAPI) Download(_ context.Context, _ string, dst io.Writer, _ int64) (int64, error) {
 	n, err := io.WriteString(dst, f.data)
 	return int64(n), err
+}
+
+func TestJiraOwnerIDCallbackAndProjectJQL(t *testing.T) {
+	t.Parallel()
+	var myselfCalls int
+	var seenJQL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/3/myself":
+			myselfCalls++
+			w.Write([]byte(`{"accountId":"acc-1"}`))
+		case "/rest/api/3/search/jql":
+			var body struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenJQL = body.JQL
+			w.Write([]byte(`{"issues":[],"isLast":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	var cached string
+	j := &Jira{
+		BaseURL:   srv.URL,
+		Auth:      "Basic x",
+		Projects:  []string{"KW", "bad;inject", "DEMO"},
+		Label:     "AGY",
+		HTTP:      srv.Client(),
+		OnOwnerID: func(id string) { cached = id },
+	}
+	if _, err := j.Find(ctx); err != nil {
+		t.Fatalf("first Find() = %v", err)
+	}
+	if myselfCalls != 1 || cached != "acc-1" {
+		t.Fatalf("myselfCalls=%d cached=%q; want 1, acc-1", myselfCalls, cached)
+	}
+	if !strings.HasPrefix(seenJQL, `project in ("KW", "DEMO") AND `) || strings.Contains(seenJQL, "bad;inject") || strings.Contains(strings.ToLower(seenJQL), "labels") {
+		t.Fatalf("unexpected JQL: %q", seenJQL)
+	}
+	if got := projectJQLPrefix([]string{"bad;inject", "123"}); got != "" {
+		t.Fatalf("projectJQLPrefix(invalid) = %q, want empty", got)
+	}
+
+	// Second Jira instance seeded with cached owner ID skips GET /myself.
+	j2 := &Jira{
+		BaseURL:  srv.URL,
+		Auth:     "Basic x",
+		Projects: []string{"KW"},
+		Label:    "AGY",
+		HTTP:     srv.Client(),
+	}
+	j2.SetOwnerID(cached)
+	if _, err := j2.Find(ctx); err != nil {
+		t.Fatalf("second Find() = %v", err)
+	}
+	if myselfCalls != 1 {
+		t.Fatalf("cached SetOwnerID still called /myself: myselfCalls=%d", myselfCalls)
+	}
 }

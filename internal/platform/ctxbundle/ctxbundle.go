@@ -330,8 +330,9 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for len(cp.Items) > 0 && encodedSize(cp) > maxBytes {
-		dropped := cp.Items[len(cp.Items)-1]
-		cp.Items = cp.Items[:len(cp.Items)-1]
+		idx := nextEvictIndex(cp.Items)
+		dropped := cp.Items[idx]
+		cp.Items = append(cp.Items[:idx], cp.Items[idx+1:]...)
 		if dropped.StagedFile != "" {
 			stillUsed := slices.ContainsFunc(cp.Items, func(it Item) bool { return it.StagedFile == dropped.StagedFile })
 			if !stillUsed {
@@ -398,6 +399,29 @@ func encodedSize(v any) int {
 		return 0
 	}
 	return len(data)
+}
+
+func isMCPItem(it Item) bool {
+	src := strings.ToLower(strings.TrimSpace(it.Source))
+	kind := strings.ToLower(strings.TrimSpace(it.Kind))
+	return src == "mcp" || strings.HasPrefix(src, "mcp:") || kind == "mcp" || strings.HasPrefix(kind, "mcp:")
+}
+
+// nextEvictIndex picks the next item to drop when shrinking a bundle:
+// oldest native comment first, then oldest other native item, and MCP items
+// oldest-first last so hydrated external docs survive noisy comment threads.
+func nextEvictIndex(items []Item) int {
+	for i, it := range items {
+		if !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
+			return i
+		}
+	}
+	for i, it := range items {
+		if !isMCPItem(it) {
+			return i
+		}
+	}
+	return 0
 }
 
 func clipUTF8(s string, limit int) string {

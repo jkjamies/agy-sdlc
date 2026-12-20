@@ -559,3 +559,31 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 		t.Fatalf("plan fencedMessage missing staged attachment inspection instruction:\n%s", planMsg)
 	}
 }
+
+func TestClipDiscussionTailKeep(t *testing.T) {
+	t.Parallel()
+	entries := []string{
+		"oldest-round-1 " + strings.Repeat("a", 80),
+		"middle-round-2",
+		"newest-round-3",
+	}
+	got := clipDiscussion(entries, 90)
+	if !strings.HasPrefix(got, "[earlier discussion omitted]\n\n---\n\n") {
+		t.Fatalf("missing omission marker: %q", got)
+	}
+	if strings.Contains(got, "oldest-round-1") {
+		t.Fatalf("oldest entry should be dropped: %q", got)
+	}
+	midIdx, newIdx := strings.Index(got, "middle-round-2"), strings.Index(got, "newest-round-3")
+	if midIdx < 0 || newIdx < 0 || midIdx >= newIdx {
+		t.Fatalf("kept entries not chronological: %q", got)
+	}
+	// Single oversized newest entry is tail-clipped preserving end and UTF-8 boundary.
+	single := clipDiscussion([]string{strings.Repeat("x", 60) + "éFINAL-ANSWER"}, 45)
+	if !strings.Contains(single, "FINAL-ANSWER") || len(single) > 45 {
+		t.Fatalf("single oversized tail clip = %q (len %d)", single, len(single))
+	}
+	if tiny := clipDiscussion([]string{"abcdef"}, 3); tiny != "def" {
+		t.Fatalf("tiny cap = %q, want def", tiny)
+	}
+}
