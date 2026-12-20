@@ -1981,4 +1981,16 @@ func TestClipDiscussionTailKeep(t *testing.T) {
 	if sm := ClipDiscussion([]string{"0123456789abcdef"}, 10); sm != "6789abcdef" {
 		t.Fatalf("no-marker tail clip = %q, want 6789abcdef", sm)
 	}
+	if got := ClipDiscussion([]string{"abcdef"}, 0); got != "" {
+		t.Fatalf("ClipDiscussion(0) = %q, want empty", got)
+	}
+	if got := ClipDiscussion([]string{"abcdef"}, -5); got != "" {
+		t.Fatalf("ClipDiscussion(-5) = %q, want empty", got)
+	}
+	if got := clipTailUTF8("abcdef", 0); got != "" {
+		t.Fatalf("clipTailUTF8(0) = %q, want empty", got)
+	}
+	if got := clipTailUTF8("abcdef", -3); got != "" {
+		t.Fatalf("clipTailUTF8(-3) = %q, want empty", got)
+	}
 }

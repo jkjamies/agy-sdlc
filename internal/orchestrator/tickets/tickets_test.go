@@ -85,6 +85,17 @@ func TestGitHubFindsQualifyingIssues(t *testing.T) {
 	if len(got) != 1 || got[0].Key != "o/r#1" || got[0].Repo != "demo" || got[0].Source != "github" || got[0].URL != "https://github.com/o/r/issues/1" {
 		t.Fatalf("Find() = %+v", got)
 	}
+
+	// A trigger label containing a comma omits the REST labels filter (GitHub
+	// interprets commas as AND-separated labels) and relies on qualify instead.
+	commaList := "[" + issue(5, []string{"agy,ready"}, []string{"jkjamies"}, "") + "]"
+	fComma := &fakeGitHub{answers: map[string]string{"/repos/o/r/issues?assignee=jkjamies&page=1&per_page=100&state=open": commaList}}
+	gComma := newGitHub(fComma)
+	gComma.Label = "AGY,READY"
+	gotComma, err := gComma.Find(ctx)
+	if err != nil || len(gotComma) != 1 || gotComma[0].Key != "o/r#5" {
+		t.Fatalf("Find(comma label) = %+v, %v", gotComma, err)
+	}
 }
 
 func TestGitHubPages(t *testing.T) {

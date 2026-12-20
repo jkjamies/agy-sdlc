@@ -188,11 +188,6 @@ func (rr *roundRunner) planResolveTask(ctx context.Context, p Plan, pr resolve.P
 	if err := full.Validate(); err != nil {
 		return p, fmt.Errorf("repo config %s: %w", rr.cfg.Name, err)
 	}
-	if rr.reader != nil && len(d.Checks) > 0 {
-		if err := resolve.HydrateCheckLogs(ctx, rr.reader, rr.owner, rr.repo, d.Checks); err != nil {
-			return p, err
-		}
-	}
 	t := resolveTask(rr.ac, full, pr, d)
 	t.Issued = rr.now
 	if err := t.Validate(); err != nil {
@@ -230,6 +225,13 @@ func (rr *roundRunner) planResolveTask(ctx context.Context, p Plan, pr resolve.P
 				t.PR.Round, a.Failures, pr.HeadSHA, pr.BaseRef, t.PR.BaseSHA, a.Reason), rec.Unreviewed)
 		}
 		return rr.handOff(ctx, p, fmt.Sprintf("Fix round %d failed %d times on %s. The last failure: %s", t.PR.Round, a.Failures, pr.HeadSHA, a.Reason), rec.Unreviewed)
+	}
+	if rr.reader != nil && len(d.Checks) > 0 {
+		if err := resolve.HydrateCheckLogs(ctx, rr.reader, rr.owner, rr.repo, d.Checks); err != nil {
+			return p, err
+		}
+		t = resolveTask(rr.ac, full, pr, d)
+		t.Issued = rr.now
 	}
 	if d.Unlabel {
 		if err := rr.unlabelPR(ctx, &p); err != nil {

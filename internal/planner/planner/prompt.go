@@ -470,6 +470,9 @@ func clip(s string, n int) string {
 // clipDiscussion retains the newest discussion entries that fit in n bytes in
 // chronological order, prepending an omission marker when earlier text is cut.
 func clipDiscussion(entries []string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	const sep = "\n\n---\n\n"
 	const marker = "[earlier discussion omitted]\n\n---\n\n"
 	const singleMarker = "[earlier discussion omitted]\n"
@@ -495,16 +498,15 @@ func clipDiscussion(entries []string, n int) string {
 		start = i
 	}
 	if start == len(entries) {
-		newest := entries[len(entries)-1]
-		if n > len(singleMarker) {
-			return singleMarker + clipTail(newest, n-len(singleMarker))
-		}
-		return clipTail(newest, n)
+		return singleMarker + clipTail(entries[len(entries)-1], n-len(singleMarker))
 	}
 	return marker + strings.Join(entries[start:], sep)
 }
 
 func clipTail(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if len(s) <= n {
 		return s
 	}

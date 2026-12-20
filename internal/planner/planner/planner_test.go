@@ -586,4 +586,16 @@ func TestClipDiscussionTailKeep(t *testing.T) {
 	if tiny := clipDiscussion([]string{"abcdef"}, 3); tiny != "def" {
 		t.Fatalf("tiny cap = %q, want def", tiny)
 	}
+	if got := clipDiscussion([]string{"abcdef"}, 0); got != "" {
+		t.Fatalf("clipDiscussion(0) = %q, want empty", got)
+	}
+	if got := clipDiscussion([]string{"abcdef"}, -5); got != "" {
+		t.Fatalf("clipDiscussion(-5) = %q, want empty", got)
+	}
+	if got := clipTail("abcdef", 0); got != "" {
+		t.Fatalf("clipTail(0) = %q, want empty", got)
+	}
+	if got := clipTail("abcdef", -3); got != "" {
+		t.Fatalf("clipTail(-3) = %q, want empty", got)
+	}
 }

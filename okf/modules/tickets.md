@@ -70,9 +70,9 @@ access until there is something to say, and no label marks a ticket started.
 login, and comments in their name.
 
 - **The query:** open issues assigned to the owner, with `labels=<trigger>`
-  sent on the REST request when a trigger label is configured (and still
-  case-insensitively matched in code), skipping pull requests, which the issues
-  API also returns. It pages 100 at a time.
+  sent on the REST request when a trigger label is configured (and contains no
+  commas; still case-insensitively matched in code), skipping pull requests,
+  which the issues API also returns. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
 - **Native hydration (`HydrateData`, `DownloadImage`, `DownloadFile`, `GitHubRefResolver`):**

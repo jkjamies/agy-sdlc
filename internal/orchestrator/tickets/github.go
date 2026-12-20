@@ -75,14 +75,15 @@ type ghIssue struct {
 
 const ghPageSize = 100
 
-// Find lists open issues assigned to the owner with the trigger label. The
-// label is matched here rather than in the query, so case doesn't matter.
+// Find lists open issues assigned to the owner with the trigger label. When the
+// trigger label contains no commas it is passed as the REST labels filter;
+// qualify still enforces case-insensitive matching.
 func (g GitHub) Find(ctx context.Context) ([]Ticket, error) {
 	var out []Ticket
 	for page := 1; ; page++ {
 		var issues []ghIssue
 		q := url.Values{"state": {"open"}, "assignee": {g.Assignee}, "per_page": {strconv.Itoa(ghPageSize)}, "page": {strconv.Itoa(page)}}
-		if label := strings.TrimSpace(g.Label); label != "" {
+		if label := strings.TrimSpace(g.Label); label != "" && !strings.Contains(label, ",") {
 			q.Set("labels", label)
 		}
 		if err := g.API.Do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/issues?%s", g.Owner, g.Repository, q.Encode()), nil, &issues); err != nil {
