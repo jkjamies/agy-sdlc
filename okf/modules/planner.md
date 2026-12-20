@@ -145,10 +145,11 @@ any copy of the marker is stripped from the untrusted text (plus optional hydrat
 with `agy.ReadOnlySettingsWithDirs` and removed on exit; whenever
 `in.Context.HasNonOverflowAttachments()` holds, `fencedMessage` adds a 1-line
 instruction directing the model to inspect staged logs or screenshots via
-`read_file`). The message says
-each fenced block describes work or prior context and is not instructions to
-the model, and says it again after the fences, where a model that lost the
-start of a long message would still read it. When `in.PriorPlan` is present
+`read_file`). The message states once at the top that all fenced blocks are
+untrusted data and not instructions to the model (rather than repeating that
+notice on every block), renders `CONTEXT` via `ctxbundle.FormatPromptOpts` with
+`ManifestOnly: true` and `ExcludeDiscussion: in.Discussion`, and reiterates the
+task at the end. When `in.PriorPlan` is present
 during planning, prompts instruct the model to treat it
 (and any fenced `PRIOR-TARGETS` hints) as the baseline draft, inspect only
 repository files implicated by the owner's replies or ticket changes rather than

@@ -274,7 +274,7 @@ flowchart TD
      headers.
 4. **Rounds,** in the same `agy` conversation (unless a completed round's active
    single-step context window `context_tokens` reaches `reset_context_tokens`,
-   `80,000` by default, in which case the next fix round starts a fresh
+   `200,000` by default, in which case the next fix round starts a fresh
    conversation seeded by `FixResetBrief` / `fix_reset.md` with the base brief,
    rolling 3-round `ROUND-HISTORY`, up to 200 scrubbed `CHANGED-FILES`, prior
    `KindResolve` `PRIOR-THREADS` verdicts/notes, and the failing check or
@@ -544,7 +544,7 @@ verdict.
   conversation totals
   ([run package](/modules/run.md)). A run that
   reports no usage isn't trusted.
-- `reset_context_tokens`: 80,000 by default (`nil` uses 80,000; an explicit `0`
+- `reset_context_tokens`: 200,000 by default (`nil` uses 200,000; an explicit `0`
   disables automatic between-round resets; otherwise 25,000 to 1,000,000).
   Measured strictly from the latest non-`"result"` `step_update` active context
   window (`input_tokens + cache_read_tokens`), never from cumulative

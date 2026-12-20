@@ -163,6 +163,7 @@ type Input struct {
 	GitHub     GitHubSource
 	GitHubRefs GitHubRefSource
 	ExtraTexts []string
+	Discussion []string
 }
 
 // AllInput bundles native source readers and optional Layer 2 MCP options for
@@ -248,12 +249,13 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 	}
 	cachedAtt := indexCachedAttachments(h.Store, rec.RecordID, existing)
 	pass := &nativePass{
-		ticket:       rec,
-		existing:     existing,
-		haveExisting: haveExisting,
-		dl:           &downloadState{limits: limits, attDir: attDir, cached: cachedAtt},
-		knownURLs:    knownURLs,
-		bundle:       &b,
+		ticket:          rec,
+		existing:        existing,
+		haveExisting:    haveExisting,
+		dl:              &downloadState{limits: limits, attDir: attDir, cached: cachedAtt},
+		knownURLs:       knownURLs,
+		bundle:          &b,
+		discussionMatch: ctxbundle.NewDiscussionMatcher(in.Discussion),
 	}
 	pass.addTextLinks(rec.Body, "ticket")
 	for _, extra := range in.ExtraTexts {
@@ -285,7 +287,8 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 // HydrateAll runs Layer 1 deterministic native hydration followed by Layer 2
 // opt-in read-only MCP hydration in a single black-box pass. Discussion entries
 // are folded into ExtraTexts so URLs added during Q&A or /replan are extracted
-// natively, and Layer 2 fast-skips with zero tokens when no MCP tools are
+// natively, owner remarks already in Discussion are not duplicated as comment
+// items, and Layer 2 fast-skips with zero tokens when no MCP tools are
 // enabled or Bundle.MCPFingerprint is unchanged.
 func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle, *MCPTelemetry, error) {
 	b, err := h.Hydrate(ctx, Input{
@@ -294,6 +297,7 @@ func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle
 		GitHub:     in.GitHub,
 		GitHubRefs: in.GitHubRefs,
 		ExtraTexts: slices.Concat(in.ExtraTexts, in.Discussion),
+		Discussion: in.Discussion,
 	})
 	if err != nil {
 		return ctxbundle.Bundle{}, nil, err
@@ -314,13 +318,14 @@ type linkCandidate struct {
 }
 
 type nativePass struct {
-	ticket       Ticket
-	existing     ctxbundle.Bundle
-	haveExisting bool
-	dl           *downloadState
-	knownURLs    map[string]bool
-	links        []linkCandidate
-	bundle       *ctxbundle.Bundle
+	ticket          Ticket
+	existing        ctxbundle.Bundle
+	haveExisting    bool
+	dl              *downloadState
+	knownURLs       map[string]bool
+	links           []linkCandidate
+	bundle          *ctxbundle.Bundle
+	discussionMatch func(string) bool
 }
 
 func (p *nativePass) addLink(rawURL, title, source string) {
@@ -353,9 +358,12 @@ func addRemarkItems(source, agentMarker string, remarks []Remark, p *nativePass)
 		if isAgentTicketComment(r.Body, agentMarker) {
 			continue
 		}
-		idx++
 		body := redactText(strings.TrimSpace(r.Body))
 		p.addTextLinks(body, source+"-comment")
+		if r.ByOwner && p.discussionMatch != nil && p.discussionMatch(body) {
+			continue
+		}
+		idx++
 		author := "commenter"
 		if r.ByOwner {
 			author = "owner"

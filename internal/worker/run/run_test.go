@@ -575,23 +575,23 @@ func TestContextThresholdResetAndDisablement(t *testing.T) {
 	t.Parallel()
 	synTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("a1B2", 9)
 
-	// 1. Below default 80,000 threshold: keeps --conversation across fix rounds.
+	// 1. Below default 200,000 threshold: keeps --conversation across fix rounds.
 	belowAgent := &fakeAgent{
 		t: t,
 		steps: []step{
-			{edit: write("site.txt", "v1\n"), outcome: "done", convID: "conv-below", tokens: 400, contextTokens: 79_999},
-			{edit: write("site.txt", "v2\n"), outcome: "done", convID: "conv-below", tokens: 550, contextTokens: 79_999},
+			{edit: write("site.txt", "v1\n"), outcome: "done", convID: "conv-below", tokens: 400, contextTokens: 199_999},
+			{edit: write("site.txt", "v2\n"), outcome: "done", convID: "conv-below", tokens: 550, contextTokens: 199_999},
 		},
 	}
 	resBelow, _ := executeTask(context.Background(), t, newTask(), belowAgent, &fakeReviewer{results: []string{clean}}, checkScript{fail: map[string][]int{"build": {1}}})
 	if resBelow.Outcome != task.ReadyForPR || len(belowAgent.convs) != 2 || belowAgent.convs[1] != "conv-below" {
 		t.Fatalf("below threshold = outcome:%s convs:%v; want ReadyForPR keeping conv-below", resBelow.Outcome, belowAgent.convs)
 	}
-	if resBelow.Rounds[0].ContextTokens != 79_999 || resBelow.Rounds[1].ContextReset {
+	if resBelow.Rounds[0].ContextTokens != 199_999 || resBelow.Rounds[1].ContextReset {
 		t.Fatalf("below threshold rounds = %+v", resBelow.Rounds)
 	}
 
-	// 2. Explicit reset_context_tokens=0 disables automatic resets even above 80k.
+	// 2. Explicit reset_context_tokens=0 disables automatic resets even above 200k.
 	zero := int64(0)
 	tkDisabled := newTask()
 	tkDisabled.Budget.ResetContextTokens = &zero
@@ -620,7 +620,7 @@ func TestContextThresholdResetAndDisablement(t *testing.T) {
 				summary:       "tried first build fix",
 				convID:        "conv-1",
 				tokens:        1000,
-				contextTokens: 85_000,
+				contextTokens: 205_000,
 			},
 			{
 				edit: func(t *testing.T, dir string) {
@@ -646,7 +646,7 @@ func TestContextThresholdResetAndDisablement(t *testing.T) {
 	if resReset.TotalTokens != 1350 {
 		t.Fatalf("TotalTokens across conv-1 + conv-2 = %d, want 1350", resReset.TotalTokens)
 	}
-	if resReset.Rounds[0].ContextTokens != 85_000 || resReset.Rounds[0].ContextReset || !resReset.Rounds[1].ContextReset || resReset.Rounds[1].ContextTokens != 32_000 {
+	if resReset.Rounds[0].ContextTokens != 205_000 || resReset.Rounds[0].ContextReset || !resReset.Rounds[1].ContextReset || resReset.Rounds[1].ContextTokens != 32_000 {
 		t.Fatalf("reset rounds = %+v", resReset.Rounds)
 	}
 	p2 := resetAgent.prompts[1]
@@ -688,7 +688,7 @@ func TestContextThresholdResetAndDisablement(t *testing.T) {
 	resAgent := &fakeAgent{
 		t: t,
 		steps: []step{
-			{edit: write("site.txt", "still-broken\n"), outcome: "done", convID: "conv-res-1", tokens: 800, contextTokens: 88_000},
+			{edit: write("site.txt", "still-broken\n"), outcome: "done", convID: "conv-res-1", tokens: 800, contextTokens: 208_000},
 			{edit: write("site.txt", "fixed\n"), outcome: "done", convID: "conv-res-2", tokens: 250, contextTokens: 30_000},
 		},
 	}
@@ -722,7 +722,7 @@ func TestExecutePlanTargetsInRound1BriefAndOmittedInFixResetBrief(t *testing.T) 
 	ag := &fakeAgent{
 		t: t,
 		steps: []step{
-			{edit: write("site.txt", "v1\n"), outcome: "done", summary: "first try", convID: "conv-1", tokens: 500, contextTokens: 90_000},
+			{edit: write("site.txt", "v1\n"), outcome: "done", summary: "first try", convID: "conv-1", tokens: 500, contextTokens: 210_000},
 			{edit: write("site.txt", "v2\n"), outcome: "done", summary: "fixed build", convID: "conv-2", tokens: 300, contextTokens: 20_000},
 		},
 	}
@@ -775,7 +775,7 @@ func TestExecuteFixResetBriefUsesManifestOnlyContext(t *testing.T) {
 	ag := &fakeAgent{
 		t: t,
 		steps: []step{
-			{edit: write("site.txt", "v1\n"), outcome: "done", summary: "first try", convID: "conv-1", tokens: 500, contextTokens: 90_000},
+			{edit: write("site.txt", "v1\n"), outcome: "done", summary: "first try", convID: "conv-1", tokens: 500, contextTokens: 210_000},
 			{edit: write("site.txt", "v2\n"), outcome: "done", summary: "fixed build", convID: "conv-2", tokens: 300, contextTokens: 20_000},
 		},
 	}
@@ -787,8 +787,8 @@ func TestExecuteFixResetBriefUsesManifestOnlyContext(t *testing.T) {
 	if err != nil || res.Outcome != task.ReadyForPR || len(ag.prompts) != 2 {
 		t.Fatalf("Execute() = %+v, %v (prompts=%d)", res, err, len(ag.prompts))
 	}
-	if !strings.Contains(ag.prompts[0], bodyText) {
-		t.Fatalf("Round 1 Brief missing inline context body:\n%s", ag.prompts[0])
+	if strings.Contains(ag.prompts[0], bodyText) || !strings.Contains(ag.prompts[0], "01-c1.md") {
+		t.Fatalf("Round 1 Brief should render manifest-only staged path when ContextDir is set:\n%s", ag.prompts[0])
 	}
 	if strings.Contains(ag.prompts[1], bodyText) || !strings.Contains(ag.prompts[1], "01-c1.md") {
 		t.Fatalf("Round 2 FixResetBrief should render manifest-only staged path:\n%s", ag.prompts[1])

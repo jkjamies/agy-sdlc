@@ -90,7 +90,7 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`budget.reset_context_tokens`:** the active single-step context window
   threshold (`input_tokens + cache_read_tokens` from `step_update`) at which
   [run](/workflows/run.md) resets the `agy` conversation between fix rounds
-  with a compact handoff brief, 80,000 when unset (`DefaultResetContextTokens`,
+  with a compact handoff brief, 200,000 when unset (`DefaultResetContextTokens`,
   via `ResetContext()`), and validated as `0` (disabling automatic resets) or
   25,000 to 1,000,000. It is a pointer so an explicit `0` disables resets
   rather than reading as unset.
