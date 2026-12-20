@@ -195,9 +195,11 @@ more work ([intake](/modules/intake.md)).
   `4 MiB` tail), scans the full unclipped stream in bounded `1 MiB` overlapping
   chunks (`4 KiB` overlap) up to a `64 MiB` scan budget (`MaxLogScanBytes`,
   withholding oversized logs that cannot finish scanning within budget) before
-  truncation and also re-checks the clipped buffer, withholds the entire text
-  behind a rule-only placeholder when `secretscan.Found` matches (naming only
-  the matching rule), rejects non-regular files and FIFOs via `os.OpenRoot` +
+  truncation and also re-checks the clipped buffer, redacts credentials line-by-line
+  with `secretscan.RedactLines` on logs `<= 8 MiB` (falling back to whole-block
+  withholding on any residual match) while withholding oversized `> 8 MiB` streamed
+  logs whole when `secretscan.Found` matches (naming only the matching rule),
+  rejects non-regular files and FIFOs via `os.OpenRoot` +
   `O_NONBLOCK` verification, and is wrapped in a fresh random untrusted fence)
   and deny `mcp(*)`, `read_file` and
   `write_file` on every sibling `<work>/slot-<j>` (`j != slot`),

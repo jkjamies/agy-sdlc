@@ -96,6 +96,9 @@ func expandToLineBounds(s string, start, end int) (int, int) {
 			start = 0
 		}
 	}
+	if end > start && s[end-1] == '\n' {
+		end--
+	}
 	if end < len(s) {
 		if nl := strings.IndexByte(s[end:], '\n'); nl >= 0 {
 			end += nl

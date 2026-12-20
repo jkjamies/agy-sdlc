@@ -496,6 +496,9 @@ func TestTreeFilesAndDiffStat(t *testing.T) {
 	r, base := newRepo(t)
 	writeFile(t, filepath.Join(r.WorkTree, "z.go"), "package main\n")
 	writeFile(t, filepath.Join(r.WorkTree, "a", "b.go"), "package a\n")
+	if err := os.Symlink("z.go", filepath.Join(r.WorkTree, "link.go")); err != nil {
+		t.Fatal(err)
+	}
 	mustGit(t, r.WorkTree, "add", "-A")
 	mustGit(t, r.WorkTree, "commit", "-q", "-m", "add files")
 	head, err := r.HeadSHA(ctx)

@@ -40,15 +40,14 @@ func TestRedactLines(t *testing.T) {
 		t.Fatalf("unterminated PEM leaked:\n%s", gotOpen)
 	}
 
-	// Multi-line bare base64 private key body triggers whole-block fallback if needed.
-	bareKey := "start\nMIIEowIBAAKCAQEA" + strings.Repeat("A", 16) + "\n" + strings.Repeat("B", 24) + "\nend\n"
+	// Multi-line bare base64 private key body redacts the key without swallowing the clean line after it.
+	bareKey := "start\nMIIEowIBAAKCAQEA" + strings.Repeat("A", 16) + "\n" + strings.Repeat("B", 24) + "\n--- error: missing return\n"
 	gotBare, bareRules := RedactLines(bareKey)
 	if len(Found(gotBare)) != 0 || len(bareRules) == 0 {
 		t.Fatalf("bare key survived redaction: %q (rules=%v)", gotBare, bareRules)
 	}
-	// Ensure exact match-line redaction leaves no secret even when split across lines without PEM headers.
-	if strings.Contains(gotBare, strings.Repeat("B", 24)) {
-		t.Fatalf("bare key continuation survived:\n%s", gotBare)
+	if strings.Contains(gotBare, strings.Repeat("B", 24)) || !strings.Contains(gotBare, "start") || !strings.Contains(gotBare, "--- error: missing return") {
+		t.Fatalf("bare key redaction wrong:\n%s", gotBare)
 	}
 
 	// First line without preceding newline and last line without trailing newline.

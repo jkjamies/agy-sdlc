@@ -33,4 +33,23 @@ func TestGroupDuplicateChecksAndCheckList(t *testing.T) {
 	if !strings.Contains(out, "C5: lint\n") {
 		t.Fatalf("unique check format changed:\n%s", out)
 	}
+
+	// Distinct filenames under macOS /var/folders/<x>/<y>/T/ must stay separate.
+	macGroups := GroupDuplicateChecks([]task.Check{
+		{ID: "M1", Name: "test (a)", Summary: "exit 1", Text: "open /var/folders/ab/cd/T/config-alpha.json: no such file"},
+		{ID: "M2", Name: "test (b)", Summary: "exit 1", Text: "open /var/folders/xy/zw/T/config-beta.json: no such file"},
+	})
+	if len(macGroups) != 2 {
+		t.Fatalf("distinct /var/folders files falsely collapsed: %+v", macGroups)
+	}
+
+	// Empty-Text generic summaries collapse matrix legs of the same job, not unrelated jobs.
+	sumGroups := GroupDuplicateChecks([]task.Check{
+		{ID: "S1", Name: "test (ubuntu)", Summary: "exit 1"},
+		{ID: "S2", Name: "test (macos)", Summary: "exit 1"},
+		{ID: "S3", Name: "lint (go)", Summary: "exit 1"},
+	})
+	if len(sumGroups) != 2 || len(sumGroups[0].Members) != 2 || sumGroups[1].Primary.ID != "S3" {
+		t.Fatalf("empty-Text generic summary grouping unexpected: %+v", sumGroups)
+	}
 }

@@ -54,7 +54,7 @@ func DefaultPRAuthor(agyBin string) func(context.Context, publish.AuthorRequest)
 			"toolPermission": "request-review",
 			"permissions": map[string]any{
 				"allow": []string{},
-				"deny":  []string{"*", "bash(*)", "command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "execute_url(*)"},
+				"deny":  []string{"*", "bash(*)", "command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "execute_url(*)", "read_url(*)", "download_url(*)"},
 			},
 		})
 		if err != nil {

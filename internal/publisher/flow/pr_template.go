@@ -66,7 +66,11 @@ func collectDiffStat(ctx context.Context, repoDir, baseSHA string) string {
 	text := strings.TrimSpace(out)
 	text, _ = secretscan.RedactLines(text)
 	if len(text) > maxDiffStatBytes {
-		text = text[:maxDiffStatBytes]
+		end := maxDiffStatBytes
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
 	}
 	return text
 }

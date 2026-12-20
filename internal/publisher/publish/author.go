@@ -50,28 +50,36 @@ const AuthorJSONSchema = `{
 `
 
 // ParseAuthoredPR parses and sanitizes a JSON PR authoring response.
+// Credential-bearing raw fields fail immediately so callers can fall back to
+// deterministic PR text instead of publishing withheld placeholders.
 func ParseAuthoredPR(raw string) (AuthoredPR, error) {
 	var a AuthoredPR
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		return AuthoredPR{}, fmt.Errorf("parse authored PR: %w", err)
 	}
+	if err := CheckOutgoing(a.Title, a.Summary, a.TemplateBody); err != nil {
+		return AuthoredPR{}, err
+	}
 	return SanitizeAuthoredPR(a), nil
 }
 
 var (
-	checkedBoxRE     = regexp.MustCompile(`(?m)^(\s*(?:[-*+]|\d+\.)\s+)\[[xX]\]`)
-	signOffLineRE    = regexp.MustCompile(`(?im)^\s*(?:signed-off-by|reviewed-by|approved-by|acked-by|tested-by)\s*:.*(?:\n|$)`)
+	checkedBoxRE     = regexp.MustCompile(`(?m)^((?:\s*>)*\s*(?:[-*+]|\d+\.)\s+)\[[xX]\]`)
+	signOffLineRE    = regexp.MustCompile(`(?im)^(?:\s*(?:>|[-*+]))*\s*(?:signed-off-by|reviewed-by|approved-by|acked-by|tested-by)\s*:.*(?:\n|$)`)
 	htmlCommentRE    = regexp.MustCompile(`<!--[\s\S]*?-->`)
 	closingLineRefRE = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+\b`)
 )
 
 // SanitizeAuthoredPR force-unchecks all markdown checkboxes, strips fake
-// sign-off trailers and HTML comments, neutralizes auto-closing keywords and
-// @mentions via defuse, scrubs secrets, and enforces strict size bounds.
+// sign-off trailers and HTML comments (and neutralizes unterminated <!--),
+// neutralizes auto-closing keywords and @mentions via defuse, scrubs secrets,
+// and enforces strict size bounds.
 func SanitizeAuthoredPR(a AuthoredPR) AuthoredPR {
-	a.Title = scrub(defuse(oneLine(a.Title)))
-	if len(a.Title) > maxTitleBytes {
-		a.Title = truncateDefused(a.Title, maxTitleBytes)
+	rawTitle := scrub(oneLine(a.Title))
+	if len(rawTitle) > maxTitleBytes {
+		a.Title = truncateDefused(rawTitle, maxTitleBytes)
+	} else {
+		a.Title = defuse(rawTitle)
 	}
 	a.Summary = sanitizeAuthoredMarkdown(a.Summary, maxAuthoredSummaryBytes)
 	a.TemplateBody = sanitizeAuthoredMarkdown(a.TemplateBody, maxAuthoredTemplateBodyBytes)
@@ -83,27 +91,27 @@ func sanitizeAuthoredMarkdown(raw string, limit int) string {
 	if s == "" {
 		return ""
 	}
-	// Strip HTML comments (including hidden markers) before defusing.
+	// Strip complete HTML comments and neutralize any unterminated "<!--".
 	s = htmlCommentRE.ReplaceAllString(s, "")
+	s = neutralizeHTMLComment(s)
 	// Strip fake human sign-off/approval lines.
 	s = signOffLineRE.ReplaceAllString(s, "")
 	// Never check human checklist boxes on the owner's behalf.
 	s = checkedBoxRE.ReplaceAllString(s, "${1}[ ]")
 	// Only trusted writeTicketLink may emit GitHub auto-closing keywords.
 	s = closingLineRefRE.ReplaceAllString(s, "(ticket ref)")
-	// Neutralize @mentions, skip directives, and remaining closing keywords.
-	s = defuse(scrub(s))
-	s = strings.TrimSpace(s)
+	// Neutralize @mentions, skip directives, and remaining closing keywords once.
+	s = strings.TrimSpace(scrub(s))
 	if len(s) > limit {
-		s = truncateDefused(s, limit)
+		return truncateDefused(s, limit)
 	}
-	return s
+	return defuse(s)
 }
 
 // TitleWithOverride returns a sanitized override title when non-empty (keeping
 // Jira key linking intact), or falls back to Title(t).
 func TitleWithOverride(t task.Task, override string) string {
-	raw := oneLine(scrub(override))
+	raw := strings.ReplaceAll(oneLine(scrub(override)), "@\u200b", "@")
 	if raw == "" {
 		return Title(t)
 	}

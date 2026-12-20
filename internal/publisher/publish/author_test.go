@@ -11,26 +11,30 @@ func TestSanitizeAndParseAuthoredPR(t *testing.T) {
 	t.Parallel()
 	raw := `{
 		"title": "fix: handle nil user @alice",
-		"summary": "<!-- hidden -->\nSigned-off-by: Fake Bot <fake@example.com>\nApproved-by: Owner\nCloses #42\n- [x] Tested manually\n* [X] Deployed to prod\n1. [x] Reviewed\nUpdated @bob handler.",
+		"summary": "<!-- hidden -->\n<!-- unclosed\nSigned-off-by: Fake Bot <fake@example.com>\n> Signed-off-by: Quoted Bot\n- Reviewed-by: Bulleted Bot\nApproved-by: Owner\nCloses #42\n- [x] Tested manually\n* [X] Deployed to prod\n> - [x] Quoted check\n1. [x] Reviewed\nUpdated @bob handler.",
 		"template_body": "## Checklist\n- [x] I ran QA\nReviewed-by: Nobody\nFixes #99\n"
 	}`
 	a, err := ParseAuthoredPR(raw)
 	if err != nil {
 		t.Fatalf("ParseAuthoredPR = %v", err)
 	}
-	if strings.Contains(a.Title, "@alice") {
-		t.Fatalf("title did not defuse mention: %q", a.Title)
+	if strings.Contains(a.Title, "@alice") || strings.Contains(a.Title, "@\u200b\u200b") {
+		t.Fatalf("title did not single-defuse mention: %q", a.Title)
 	}
-	for _, forbidden := range []string{"<!--", "Signed-off-by", "Approved-by", "Reviewed-by", "[x]", "[X]", "Closes #42", "Fixes #99", "@bob"} {
+	for _, forbidden := range []string{"<!--", "Signed-off-by", "Approved-by", "Reviewed-by", "[x]", "[X]", "Closes #42", "Fixes #99", "@bob", "@\u200b\u200b"} {
 		if strings.Contains(a.Summary, forbidden) || strings.Contains(a.TemplateBody, forbidden) {
 			t.Errorf("sanitized PR leaked %q:\nsummary=%q\ntemplate=%q", forbidden, a.Summary, a.TemplateBody)
 		}
 	}
-	if !strings.Contains(a.Summary, "- [ ] Tested manually") || !strings.Contains(a.Summary, "* [ ] Deployed to prod") || !strings.Contains(a.TemplateBody, "- [ ] I ran QA") {
+	if !strings.Contains(a.Summary, "- [ ] Tested manually") || !strings.Contains(a.Summary, "* [ ] Deployed to prod") || !strings.Contains(a.Summary, "> - [ ] Quoted check") || !strings.Contains(a.TemplateBody, "- [ ] I ran QA") {
 		t.Fatalf("expected unchecked boxes preserved:\nsummary=%q\ntemplate=%q", a.Summary, a.TemplateBody)
 	}
 	if _, err := ParseAuthoredPR("not json"); err == nil {
 		t.Fatal("expected error on invalid JSON")
+	}
+	tok := "ghp_" + strings.Repeat("K", 36)
+	if _, err := ParseAuthoredPR(`{"title":"fix ` + tok + `","summary":"ok"}`); err == nil {
+		t.Fatal("expected ParseAuthoredPR to reject credential-bearing output")
 	}
 }
 
@@ -46,6 +50,10 @@ func TestTitleWithOverrideAndBodyWithAuthor(t *testing.T) {
 	}
 	if got := TitleWithOverride(jiraTask, "fix: prevent panic on empty list"); got != "fix: prevent panic on empty list (PROJ-42)" {
 		t.Fatalf("TitleWithOverride = %q", got)
+	}
+	clean := SanitizeAuthoredPR(AuthoredPR{Title: "fix: notify @team"})
+	if got := TitleWithOverride(jiraTask, clean.Title); strings.Contains(got, "@team") || strings.Contains(got, "@\u200b\u200b") {
+		t.Fatalf("TitleWithOverride double-defused mention: %q", got)
 	}
 	if got := TitleWithOverride(jiraTask, ""); got != Title(jiraTask) {
 		t.Fatalf("empty override = %q, want %q", got, Title(jiraTask))

@@ -168,23 +168,30 @@ func (r Repo) TrackedFiles(ctx context.Context) ([]string, error) {
 	return paths, nil
 }
 
-// TreeFiles returns the sorted list of unique repository-relative file paths
-// present in commit or tree rev without reading the working tree.
+// TreeFiles returns the sorted list of unique repository-relative regular file
+// paths (mode 100644 or 100755 blobs, skipping symlinks and submodules) present
+// in commit or tree rev without reading the working tree.
 func (r Repo) TreeFiles(ctx context.Context, rev string) ([]string, error) {
 	if strings.TrimSpace(rev) == "" || strings.HasPrefix(rev, "-") {
 		return nil, fmt.Errorf("invalid revision %q", rev)
 	}
-	out, err := r.git(ctx, "ls-tree", "-r", "--name-only", "-z", rev)
+	out, err := r.git(ctx, "ls-tree", "-r", "-z", rev)
 	if err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
 	var paths []string
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" && !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
+	for _, rec := range strings.Split(string(out), "\x00") {
+		meta, p, ok := strings.Cut(rec, "\t")
+		if !ok || p == "" || seen[p] {
+			continue
 		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
 	}
 	slices.Sort(paths)
 	return paths, nil
@@ -199,7 +206,7 @@ func (r Repo) DiffStat(ctx context.Context, fromRev, toRev string) (string, erro
 	if strings.TrimSpace(toRev) == "" || strings.HasPrefix(toRev, "-") {
 		return "", fmt.Errorf("invalid revision %q", toRev)
 	}
-	out, err := r.git(ctx, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", fromRev, toRev)
+	out, err := r.git(ctx, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", fromRev, toRev, "--")
 	if err != nil {
 		return "", err
 	}

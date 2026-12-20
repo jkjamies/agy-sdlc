@@ -131,7 +131,7 @@ func TestBuildPRAuthorPromptAndDefaultPRAuthor(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-agy")
 	script := `#!/bin/sh
-echo "$*" | grep -q '"deny":\["\*","bash(\*)","command(\*)","read_file(\*)","write_file(\*)","mcp(\*)","execute_url(\*)"\]' || exit 3
+echo "$*" | grep -q '"deny":\["\*","bash(\*)","command(\*)","read_file(\*)","write_file(\*)","mcp(\*)","execute_url(\*)","read_url(\*)","download_url(\*)"\]' || exit 3
 printf '{"event":"result","result":{"status":"SUCCESS","structured_output":{"title":"fix: guard nil pointer","summary":"Added nil guard.","template_body":"# Bug Fix\\n- [x] QA"}}}\n'
 `
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -143,6 +143,17 @@ printf '{"event":"result","result":{"status":"SUCCESS","structured_output":{"tit
 	}
 	if got.Title != "fix: guard nil pointer" || !strings.Contains(got.TemplateBody, "- [ ] QA") || strings.Contains(got.TemplateBody, "- [x]") {
 		t.Fatalf("unexpected DefaultPRAuthor output: %+v", got)
+	}
+
+	// Credential-bearing output returns an error so callers fail open cleanly.
+	secBin := filepath.Join(dir, "sec-agy")
+	secTok := "ghp_" + strings.Repeat("S", 36)
+	secScript := fmt.Sprintf("#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"structured_output\":{\"title\":\"fix %s\",\"summary\":\"ok\"}}}\\n'\n", secTok)
+	if err := os.WriteFile(secBin, []byte(secScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DefaultPRAuthor(secBin)(t.Context(), req); err == nil {
+		t.Fatal("DefaultPRAuthor(secret output) succeeded, want error")
 	}
 
 	// Missing structured output returns an error.
