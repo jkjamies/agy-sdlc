@@ -11,7 +11,7 @@ func TestSanitizeAndParseAuthoredPR(t *testing.T) {
 	t.Parallel()
 	raw := `{
 		"title": "fix: handle nil user @alice",
-		"summary": "<!-- hidden -->\n<!-- unclosed\nSigned-off-by: Fake Bot <fake@example.com>\n> Signed-off-by: Quoted Bot\n- Reviewed-by: Bulleted Bot\nApproved-by: Owner\nCloses #42\n- [x] Tested manually\n* [X] Deployed to prod\n> - [x] Quoted check\n1. [x] Reviewed\nUpdated @bob handler.",
+		"summary": "<!-- hidden -->\n<!-- unclosed\nSigned-off-by: Fake Bot <fake@example.com>\n> Signed-off-by: Quoted Bot\n- Reviewed-by: Bulleted Bot\n1. Signed-off-by: Numbered Bot\nApproved-by: Owner\nCloses #42\n- [x] Tested manually\n* [X] Deployed to prod\n> - [x] Quoted check\n1) [x] Paren check\n- - [x] Nested check\n1. - [x] Num nested\n1. [x] Reviewed\nUpdated @bob handler.",
 		"template_body": "## Checklist\n- [x] I ran QA\nReviewed-by: Nobody\nFixes #99\n"
 	}`
 	a, err := ParseAuthoredPR(raw)
@@ -26,7 +26,7 @@ func TestSanitizeAndParseAuthoredPR(t *testing.T) {
 			t.Errorf("sanitized PR leaked %q:\nsummary=%q\ntemplate=%q", forbidden, a.Summary, a.TemplateBody)
 		}
 	}
-	if !strings.Contains(a.Summary, "- [ ] Tested manually") || !strings.Contains(a.Summary, "* [ ] Deployed to prod") || !strings.Contains(a.Summary, "> - [ ] Quoted check") || !strings.Contains(a.TemplateBody, "- [ ] I ran QA") {
+	if !strings.Contains(a.Summary, "- [ ] Tested manually") || !strings.Contains(a.Summary, "1) [ ] Paren check") || !strings.Contains(a.Summary, "- - [ ] Nested check") || !strings.Contains(a.Summary, "1. - [ ] Num nested") || !strings.Contains(a.Summary, "> - [ ] Quoted check") || !strings.Contains(a.TemplateBody, "- [ ] I ran QA") {
 		t.Fatalf("expected unchecked boxes preserved:\nsummary=%q\ntemplate=%q", a.Summary, a.TemplateBody)
 	}
 	if _, err := ParseAuthoredPR("not json"); err == nil {
@@ -51,7 +51,7 @@ func TestTitleWithOverrideAndBodyWithAuthor(t *testing.T) {
 	if got := TitleWithOverride(jiraTask, "fix: prevent panic on empty list"); got != "fix: prevent panic on empty list (PROJ-42)" {
 		t.Fatalf("TitleWithOverride = %q", got)
 	}
-	clean := SanitizeAuthoredPR(AuthoredPR{Title: "fix: notify @team"})
+	clean := SanitizeAuthoredPR(AuthoredPR{Title: "fix: notify @team", Summary: "Pinged @ops"})
 	if got := TitleWithOverride(jiraTask, clean.Title); strings.Contains(got, "@team") || strings.Contains(got, "@\u200b\u200b") {
 		t.Fatalf("TitleWithOverride double-defused mention: %q", got)
 	}
@@ -63,6 +63,9 @@ func TestTitleWithOverrideAndBodyWithAuthor(t *testing.T) {
 	base := Body(jiraTask, res, nil, []string{"critical"}, 5, true)
 	if got := BodyWithAuthor(jiraTask, res, nil, []string{"critical"}, 5, true, nil); got != base {
 		t.Fatal("nil AuthoredPR must match Body byte-for-byte")
+	}
+	if gotBody := BodyWithAuthor(jiraTask, res, nil, []string{"critical"}, 5, true, &clean); strings.Contains(gotBody, "@ops") || strings.Contains(gotBody, "@\u200b\u200b") {
+		t.Fatalf("BodyWithAuthor double-defused mention:\n%s", gotBody)
 	}
 
 	authored := &AuthoredPR{Title: "fix: foo", Summary: "Crisp reviewer walkthrough."}

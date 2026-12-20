@@ -96,7 +96,7 @@ func expandToLineBounds(s string, start, end int) (int, int) {
 			start = 0
 		}
 	}
-	if end > start && s[end-1] == '\n' {
+	for end > start && (s[end-1] == '\n' || s[end-1] == '\r') {
 		end--
 	}
 	if end < len(s) {

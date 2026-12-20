@@ -747,7 +747,7 @@ type CheckGroup struct {
 
 var (
 	ciTimestampRE = regexp.MustCompile(`(?m)^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+)+`)
-	runnerTmpRE   = regexp.MustCompile(`/tmp/[A-Za-z0-9._-]+|/var/folders/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/T|/home/runner/work/[^\s:/]+/[^\s:/]+`)
+	runnerTmpRE   = regexp.MustCompile(`/tmp/[A-Za-z0-9._-]+|/var/folders/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/T(?:/|\b|$)|/home/runner/work/[^\s:/]+/[^\s:/]+`)
 )
 
 func normalizedCheckSig(c task.Check) string {
@@ -761,15 +761,17 @@ func normalizedCheckSig(c task.Check) string {
 		raw = runnerTmpRE.ReplaceAllString(raw, "<tmp>")
 		return strings.Join(strings.Fields(raw), " ")
 	}
+	ns := norm(s)
+	nt := norm(txt)
 	var baseName string
-	if txt == "" {
+	if nt == "" {
 		baseName = strings.TrimSpace(c.Name)
 		if idx := strings.LastIndex(baseName, " ("); idx > 0 && strings.HasSuffix(baseName, ")") {
 			baseName = strings.TrimSpace(baseName[:idx])
 		}
 		baseName = strings.ToLower(strings.Join(strings.Fields(baseName), " "))
 	}
-	return baseName + "\x00" + norm(s) + "\x00" + norm(txt)
+	return baseName + "\x00" + ns + "\x00" + nt
 }
 
 // GroupDuplicateChecks collapses checks with identical normalized non-empty

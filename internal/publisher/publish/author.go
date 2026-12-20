@@ -64,8 +64,8 @@ func ParseAuthoredPR(raw string) (AuthoredPR, error) {
 }
 
 var (
-	checkedBoxRE     = regexp.MustCompile(`(?m)^((?:\s*>)*\s*(?:[-*+]|\d+\.)\s+)\[[xX]\]`)
-	signOffLineRE    = regexp.MustCompile(`(?im)^(?:\s*(?:>|[-*+]))*\s*(?:signed-off-by|reviewed-by|approved-by|acked-by|tested-by)\s*:.*(?:\n|$)`)
+	checkedBoxRE     = regexp.MustCompile(`(?m)^((?:\s*(?:>|[-*+]|\d+[.)]))*\s*(?:[-*+]|\d+[.)])\s+)\[[xX]\]`)
+	signOffLineRE    = regexp.MustCompile(`(?im)^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*(?:signed-off-by|reviewed-by|approved-by|acked-by|tested-by)\s*:.*(?:\n|$)`)
 	htmlCommentRE    = regexp.MustCompile(`<!--[\s\S]*?-->`)
 	closingLineRefRE = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+\b`)
 )
@@ -100,8 +100,8 @@ func sanitizeAuthoredMarkdown(raw string, limit int) string {
 	s = checkedBoxRE.ReplaceAllString(s, "${1}[ ]")
 	// Only trusted writeTicketLink may emit GitHub auto-closing keywords.
 	s = closingLineRefRE.ReplaceAllString(s, "(ticket ref)")
-	// Neutralize @mentions, skip directives, and remaining closing keywords once.
-	s = strings.TrimSpace(scrub(s))
+	// Neutralize @mentions, skip directives, and remaining closing keywords once (idempotently).
+	s = strings.ReplaceAll(strings.TrimSpace(scrub(s)), "@\u200b", "@")
 	if len(s) > limit {
 		return truncateDefused(s, limit)
 	}
