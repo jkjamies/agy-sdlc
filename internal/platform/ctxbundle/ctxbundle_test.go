@@ -884,3 +884,30 @@ func TestInlineBoundedProtectsDiscussionItems(t *testing.T) {
 		t.Fatalf("discussion item body should stay inline (tight preview) with Truncated=true, got=%+v", disc)
 	}
 }
+
+func TestInlineBoundedEvictsNonDiscussionOverflowFirst(t *testing.T) {
+	t.Parallel()
+	fp := strings.Repeat("a", 64)
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-DISC-OV",
+		Items: []Item{
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: "ok", StagedFile: "bbbbbbbbbbbb-discussion-1.md"},
+		},
+		Attachments: []Attachment{
+			{Name: "aaaaaaaaaaaa-old.md", SourceID: "overflow:c1", Kind: "text", SHA256: fp},
+			// Newly appended discussion overflow attachment at the END of the slice.
+			{Name: "bbbbbbbbbbbb-discussion-1.md", SourceID: "overflow:discussion-1", Kind: "text", SHA256: fp},
+		},
+	}
+	target := encodedSize(b) - 100
+	bounded := b.InlineBounded(target)
+	if len(bounded.Items) != 1 || bounded.Items[0].StagedFile != "bbbbbbbbbbbb-discussion-1.md" {
+		t.Fatalf("discussion StagedFile should survive non-discussion overflow eviction: %+v", bounded.Items)
+	}
+	for _, att := range bounded.Attachments {
+		if att.Name == "aaaaaaaaaaaa-old.md" {
+			t.Fatalf("older non-discussion overflow should have been evicted first: %+v", bounded.Attachments)
+		}
+	}
+}

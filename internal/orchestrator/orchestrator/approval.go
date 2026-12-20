@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -418,6 +419,31 @@ func nextDiscussionRoundID(rec *store.Record) string {
 	return fmt.Sprintf("discussion-%d", next)
 }
 
+func parseLegacyDiscussionEntry(clean string) (questions []string, reply string) {
+	if after, ok := strings.CutPrefix(clean, "Questions asked:\n"); ok {
+		if qPart, rPart, ok := strings.Cut(after, "\n\nOwner's reply:\n"); ok {
+			for _, line := range strings.Split(qPart, "\n") {
+				line = strings.TrimSpace(line)
+				i := 0
+				for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+					i++
+				}
+				if i > 0 && strings.HasPrefix(line[i:], ". ") {
+					line = strings.TrimSpace(line[i+2:])
+				}
+				if line != "" {
+					questions = append(questions, line)
+				}
+			}
+			return questions, strings.TrimSpace(rPart)
+		}
+	}
+	if after, ok := strings.CutPrefix(clean, "Owner's feedback on plan:\n"); ok {
+		return nil, strings.TrimSpace(after)
+	}
+	return nil, clean
+}
+
 func appendDiscussionRound(rec *store.Record, reply string, commentIDs []string, stageFn func(recordID, roundID, fullText string) (string, string, int64, error), now time.Time) {
 	if len(rec.DiscussionRounds) == 0 && len(rec.Discussion) > 0 {
 		for i, legacy := range rec.Discussion {
@@ -425,13 +451,29 @@ func appendDiscussionRound(rec *store.Record, reply string, commentIDs []string,
 			if clean == "" {
 				continue
 			}
-			preview := store.ClipBytes(clean, ctxbundle.DiscussionInlineBytes)
-			rec.DiscussionRounds = append(rec.DiscussionRounds, store.DiscussionRound{
+			qs, rawReply := parseLegacyDiscussionEntry(clean)
+			preview := store.ClipBytes(rawReply, ctxbundle.DiscussionInlineBytes)
+			rd := store.DiscussionRound{
 				ID:        fmt.Sprintf("discussion-%d", i+1),
 				At:        now,
+				Questions: qs,
 				Reply:     preview,
-				Truncated: len(clean) > len(preview),
-			})
+				Truncated: len(rawReply) > len(preview),
+			}
+			full := store.FormatDiscussionRound(rd, rawReply)
+			if len(full) > maxDiscussionRawBytes {
+				rd.Truncated = true
+			}
+			if stageFn != nil && full != "" && len(rawReply) > len(preview) {
+				if stagedFile, sha, size, err := stageFn(rec.ID, rd.ID, full); err != nil {
+					log.Printf("orchestrator: stage legacy discussion %s/%s: %v", rec.ID, rd.ID, err)
+				} else if stagedFile != "" {
+					rd.StagedFile = stagedFile
+					rd.SHA256 = sha
+					rd.Size = size
+				}
+			}
+			rec.DiscussionRounds = append(rec.DiscussionRounds, rd)
 		}
 		rec.Discussion = nil
 	}
@@ -454,11 +496,16 @@ func appendDiscussionRound(rec *store.Record, reply string, commentIDs []string,
 		CommentIDs: slices.Clone(commentIDs),
 		Questions:  cleanQ,
 		Reply:      preview,
-		Truncated:  rawTruncated || len(cleanReply) > len(preview),
 	}
 	fullText := store.FormatDiscussionRound(rd, cleanReply)
+	if len(fullText) > maxDiscussionRawBytes {
+		rawTruncated = true
+	}
+	rd.Truncated = rawTruncated || len(cleanReply) > len(preview)
 	if stageFn != nil && fullText != "" {
-		if stagedFile, sha, size, err := stageFn(rec.ID, rd.ID, fullText); err == nil && stagedFile != "" {
+		if stagedFile, sha, size, err := stageFn(rec.ID, rd.ID, fullText); err != nil {
+			log.Printf("orchestrator: stage discussion %s/%s: %v", rec.ID, rd.ID, err)
+		} else if stagedFile != "" {
 			rd.StagedFile = stagedFile
 			rd.SHA256 = sha
 			rd.Size = size

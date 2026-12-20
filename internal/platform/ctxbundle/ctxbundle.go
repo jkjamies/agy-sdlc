@@ -350,6 +350,22 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	}
 	for len(cp.Items) > 0 && encodedSize(cp) > maxBytes {
 		idx := nextEvictIndex(cp.Items)
+		if IsDiscussionItem(cp.Items[idx]) {
+			if dropNonDiscussionOverflow(&cp, maxBytes) {
+				if encodedSize(cp) <= maxBytes {
+					break
+				}
+			}
+			for len(cp.UnresolvedLinks) > 0 && encodedSize(cp) > maxBytes {
+				cp.UnresolvedLinks = cp.UnresolvedLinks[:len(cp.UnresolvedLinks)-1]
+			}
+			for len(cp.Warnings) > 0 && encodedSize(cp) > maxBytes {
+				cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
+			}
+			if encodedSize(cp) <= maxBytes {
+				break
+			}
+		}
 		dropped := cp.Items[idx]
 		cp.Items = append(cp.Items[:idx], cp.Items[idx+1:]...)
 		if dropped.StagedFile != "" {
@@ -368,11 +384,26 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
 	}
 	for encodedSize(cp) > maxBytes {
+		discFiles := map[string]bool{}
+		for _, it := range cp.Items {
+			if IsDiscussionItem(it) && it.StagedFile != "" {
+				discFiles[it.StagedFile] = true
+			}
+		}
 		idx := -1
 		for i := len(cp.Attachments) - 1; i >= 0; i-- {
-			if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+			att := cp.Attachments[i]
+			if strings.HasPrefix(att.SourceID, "overflow:") && !discFiles[att.Name] {
 				idx = i
 				break
+			}
+		}
+		if idx < 0 {
+			for i := range cp.Attachments {
+				if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+					idx = i
+					break
+				}
 			}
 		}
 		if idx < 0 {
@@ -587,4 +618,36 @@ func sanitizeToken(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), ".-_")
+}
+
+func dropNonDiscussionOverflow(cp *Bundle, maxBytes int) bool {
+	removedAny := false
+	for encodedSize(*cp) > maxBytes {
+		discFiles := map[string]bool{}
+		for _, it := range cp.Items {
+			if IsDiscussionItem(it) && it.StagedFile != "" {
+				discFiles[it.StagedFile] = true
+			}
+		}
+		idx := -1
+		for i := len(cp.Attachments) - 1; i >= 0; i-- {
+			att := cp.Attachments[i]
+			if strings.HasPrefix(att.SourceID, "overflow:") && !discFiles[att.Name] {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		removed := cp.Attachments[idx].Name
+		cp.Attachments = append(cp.Attachments[:idx], cp.Attachments[idx+1:]...)
+		for i := range cp.Items {
+			if cp.Items[i].StagedFile == removed {
+				cp.Items[i].StagedFile = ""
+			}
+		}
+		removedAny = true
+	}
+	return removedAny
 }
