@@ -200,7 +200,7 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 			SyncVideo:        mcpVideoEnabled,
 			StateRoot:        req.StateRoot,
 			WorkRoot:         req.WorkRoot,
-			Timeout:          req.Timeout,
+			Timeout:          0,
 			MaxDuration:      req.Timeout,
 			Steps:            req.Steps,
 			OnProgress:       func(p agy.TurnProgress) { rec.onProgress(ctx, p) },

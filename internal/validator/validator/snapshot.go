@@ -321,13 +321,50 @@ func walkWildcardsInRoot(ctx context.Context, osRoot *os.Root, physDir string, b
 				}
 			}
 		}
-		if e.IsDir() {
+		if e.IsDir() && !shouldSkipWildcardDir(e.Name(), baseWildcards, pathWildcards) {
 			if err := walkWildcardsInRoot(ctx, osRoot, childPhys, baseWildcards, pathWildcards, budget, maxVisits, recordMatch); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// defaultWildcardSkipDirs names common large dependency and build output
+// directories skipped while recursing for custom **/ wildcards unless the
+// caller explicitly targets that directory name in a wildcard pattern.
+var defaultWildcardSkipDirs = map[string]bool{
+	"node_modules": true,
+	".venv":        true,
+	"venv":         true,
+	"target":       true,
+	"dist":         true,
+	"build":        true,
+	".next":        true,
+	".nuxt":        true,
+	".gradle":      true,
+	"pods":         true,
+	"deriveddata":  true,
+}
+
+func shouldSkipWildcardDir(name string, baseWildcards []string, pathWildcards [][]string) bool {
+	lower := strings.ToLower(name)
+	if !defaultWildcardSkipDirs[lower] {
+		return false
+	}
+	for _, bw := range baseWildcards {
+		if strings.EqualFold(bw, name) {
+			return false
+		}
+	}
+	for _, parts := range pathWildcards {
+		for _, seg := range parts {
+			if strings.EqualFold(seg, name) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isGitDirName(name string) bool {

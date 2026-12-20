@@ -26,6 +26,7 @@ type ReproState struct {
 	Video        string                    `json:"video,omitempty"`
 	AskedAt      time.Time                 `json:"asked_at,omitzero"`
 	AskedLocalAt time.Time                 `json:"asked_local_at,omitzero"`
+	CheckedAt    time.Time                 `json:"checked_at,omitzero"`
 	Attempts     int                       `json:"attempts,omitempty"`
 	Fingerprint  string                    `json:"fingerprint,omitempty"`
 	Skipped      bool                      `json:"skipped,omitempty"`
@@ -70,6 +71,7 @@ func EqualReproState(a, b *ReproState) bool {
 		a.Video == b.Video &&
 		a.AskedAt.Equal(b.AskedAt) &&
 		a.AskedLocalAt.Equal(b.AskedLocalAt) &&
+		a.CheckedAt.Equal(b.CheckedAt) &&
 		a.Attempts == b.Attempts &&
 		a.Fingerprint == b.Fingerprint &&
 		a.Skipped == b.Skipped

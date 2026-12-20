@@ -134,7 +134,10 @@ and target instructions from `Session.PromptHints()`, and skipping
   `DefaultReproFlowFile()` record `reproduced` without deterministic flow
   replay (`ReplayConfirmedRed: false`). Target metadata (`AppID`, `URL`,
   `Device.ID`) is [secretscan](/modules/secretscan.md)-scrubbed before prompt
-  interpolation, and `repro.json` is written atomically (`0600`).
+  interpolation, and `repro.json` is written atomically (`0600`). Both
+  `Verifier.Reproduce` and `Verifier.Verify` pass `MaxDuration: req.Timeout`
+  with `Timeout: 0` so `driver` enforces its `5m` sliding inactivity timeout
+  inside the overall turn ceiling.
 - **Post-edit blind UI verification (`Verifier.Verify`, `phase: "verify"`):**
   builds a blind prompt fencing only sanitized ticket metadata, the frozen
   upfront `uiverify.Plan`, optional PR fix-round `ReviewDeltas`, and—when a

@@ -239,7 +239,7 @@ Path guards split into two tiers ([repoconfig](/modules/repoconfig.md)):
   Any edit stops the worker immediately as `needs_human` and is refused by
   `publish.Push`.
 - **Review-held paths** (`AllHeld`: the repo's `instruction_files`—`AGENTS.md`,
-  `CLAUDE.md`, `GEMINI.md` by default—plus `**/CODEOWNERS`, `.agents/`,
+  `CLAUDE.md`, `GEMINI.md` by default—plus `CODEOWNERS`, `docs/CODEOWNERS`, `.github/CODEOWNERS` (when `.github/` is not hard-protected), `.agents/`,
   `.coderabbit.yaml`, and `.coderabbit.yml`, unless also listed in
   `protected_paths`): the agent may edit them when a ticket or owner comment
   calls for it, because instruction files, skill docs, ownership rules, and

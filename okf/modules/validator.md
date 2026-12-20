@@ -27,11 +27,17 @@ validator verification through typed values.
    committed repository-internal symlink aliases (`SymlinkMappings`), detects
    case-insensitive checkouts (`CheckoutCaseInsensitive`, `SameTrackedHeldFile`),
    checks symlink confinement (`Symlinks`), and runs baseline-aware credential
-   scans (`secretscan.Baseline`).
+   scans (`secretscan.Baseline`). For explicitly configured custom `**/`
+   wildcard patterns, `walkWildcardsInRoot` prunes common large dependency and
+   build directories (`node_modules`, `.venv`, `venv`, `target`, `dist`,
+   `build`, `.next`, `.nuxt`, `.gradle`, `Pods`, `DerivedData`) unless
+   explicitly targeted by a configured wildcard pattern, without skipping
+   `.gitignore`-hidden files.
 2. **Pre-check tree integrity (`Validator.VerifyRound`).** Checks the agent's
    `Report.Outcome`, verifies `HEAD` has not moved, detects hard-protected path
    modifications (stopping `KindNeedsHuman`), verifies whether the tree changed
-   (handling same-tree finding triage and `KindResolve` thread-only answers),
+   (handling same-tree finding triage—still running `runUIVerifyGate` when
+   `finishVerified` passes—and `KindResolve` thread-only answers),
    checks unresolved 3-way conflict markers, leftover conflict-introduced
    separator lines (from `MergePrep.ConflictSeparators` and resumed
    `SeedSeparators`), and markerless conflicts (`UnresolvedConflicts`, with

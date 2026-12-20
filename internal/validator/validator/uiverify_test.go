@@ -464,3 +464,40 @@ func TestUIVerifyRunsAfterCodeRabbitReviewAndPreservesUnreviewed(t *testing.T) {
 		t.Fatalf("round 3 after completed review out = %+v, want ReadyForPR", rl3)
 	}
 }
+
+func TestUIVerifyRunsOnSameTreeReviewTriage(t *testing.T) {
+	ui := &fakeUIVerifier{
+		resps: []UIVerifyResponse{{
+			Result:  uiverify.Result{Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, Phase: uiverify.PhaseVerify, Status: uiverify.StatusPassed, Summary: "UI passed"},
+			Elapsed: time.Second,
+		}},
+	}
+	v, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
+	}, ui, false)
+	v.Config.CodeRabbitOff = false
+	v.Task.Risk = task.RiskMedium
+	v.Reviewer = &fakeReviewer{results: []coderabbit.Result{{
+		Complete: &coderabbit.Complete{Status: "review_completed", Findings: 1},
+		Findings: []coderabbit.Finding{{Severity: "major", FileName: "app.txt", StartLine: 1, Title: "False positive"}},
+	}}}
+
+	out1 := v.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if out1.Kind != KindRetry || len(ui.calls) != 0 {
+		t.Fatalf("round 1 out=%+v uiCalls=%d, want retry with 0 UI verify calls", out1, len(ui.calls))
+	}
+
+	// Round 2 declines finding with zero edits (sameTree == true) -> UI verify MUST still run once.
+	out2 := v.VerifyRound(t.Context(), &task.Round{N: 2}, RoundInput{
+		Report: agy.Report{
+			Outcome:  "done",
+			Findings: []agy.ThreadReport{{ID: "F1", Verdict: task.VerdictInvalid, Note: "Not reachable"}},
+		},
+	})
+	if out2.Kind != KindPass || out2.TaskOutcome != task.ReadyForPR {
+		t.Fatalf("round 2 out = %+v, want ReadyForPR", out2)
+	}
+	if len(ui.calls) != 1 {
+		t.Fatalf("expected 1 UI verify call on sameTree review triage, got %d", len(ui.calls))
+	}
+}

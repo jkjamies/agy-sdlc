@@ -86,7 +86,8 @@ Path guards are split between hard-blocked `protected_paths` (`AllProtected` /
   `protected_paths` always takes precedence over `AllHeld`, so adding
   `AGENTS.md` or `**/CODEOWNERS` to `protected_paths` makes it hard-blocked.
 - **Review-held paths (`DefaultHeldPaths` + `AlwaysHeld` + `instruction_files`):**
-  `**/CODEOWNERS`, `.agents/`, `.coderabbit.yaml`, `.coderabbit.yml`, and the
+  `CODEOWNERS`, `docs/CODEOWNERS`, `.github/CODEOWNERS` (when `.github/` is not
+  hard-protected), `.agents/`, `.coderabbit.yaml`, `.coderabbit.yml`, and the
   effective `instruction_files` (`DefaultInstructionFiles` when `instruction_files`
   is `nil`), excluding any path already covered by `AllProtected`. Worker runs
   may modify review-held paths when a ticket or owner comment calls for it,
@@ -96,7 +97,7 @@ Path guards are split between hard-blocked `protected_paths` (`AllProtected` /
   files for the owner (refusing on branch-only `no_pr` tasks):
   - **Instruction files and `.agents/`:** the agent follows them, and in a fix
     round reads them from its own pull request, so edits stay held for the owner.
-  - **`**/CODEOWNERS` and CodeRabbit's config (`.coderabbit.yaml`/`.yml`):**
+  - **`CODEOWNERS` (`CODEOWNERS`, `docs/CODEOWNERS`, `.github/CODEOWNERS`) and CodeRabbit's config (`.coderabbit.yaml`/`.yml`):**
     ownership rules and local CLI review config govern who reviews a change, so
     edits stay held as a draft for the owner; modifying `AlwaysHeld`
     (`.coderabbit.yaml` or `.coderabbit.yml`) also marks the run `unreviewed`
@@ -128,7 +129,7 @@ When `setup` and `checks` are not overridden in `orchestrator.json`,
 - **Swift** (`Package.swift`): `swift build` and `swift test`.
 - **Defaults** (`WithDefaults`): `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` as
   `instruction_files`; `.github/`, `.claude/`, `.gemini/`, `.cursor/` and
-  `.vscode/` as `protected_paths` (while `**/CODEOWNERS`, `.agents/`,
+  `.vscode/` as `protected_paths` (while `CODEOWNERS`, `docs/CODEOWNERS`, `.github/CODEOWNERS`, `.agents/`,
   `.coderabbit.yaml`, `.coderabbit.yml` and `instruction_files` form `AllHeld`,
   with `patternCoveredByProtected` subsuming held dirs under protected prefixes);
   `critical` and `major` as `blocking_severities`; and built-in model defaults

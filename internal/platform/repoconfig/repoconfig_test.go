@@ -189,6 +189,12 @@ func TestReviewerConfigAndDefaultHeldPathsAreAlwaysHeldUnlessHardProtected(t *te
 	if got := c.Held(append(append([]string{}, wantHeld...), "src/x.ts", ".github/workflows/ci.yml")); !reflect.DeepEqual(got, wantHeld) {
 		t.Fatalf("Held() = %v, want %v", got, wantHeld)
 	}
+	if !IsAlwaysHeld([]string{".coderabbit.yaml"}) || IsAlwaysHeld([]string{"AGENTS.md"}) {
+		t.Fatal("IsAlwaysHeld() returned unexpected result")
+	}
+	if patternCoveredByProtected("**/CODEOWNERS", []string{".github/"}) {
+		t.Fatal("patternCoveredByProtected unexpectedly matched wildcard under dir prefix")
+	}
 }
 
 func TestReviewersAreLoginsOrTeamsAndNeverTheOwner(t *testing.T) {
@@ -234,7 +240,7 @@ func TestEachProtectedAndHeldPathIsListedOnce(t *testing.T) {
 	if got := c.AllProtected(); !reflect.DeepEqual(got, wantHard) {
 		t.Fatalf("AllProtected() = %v, want %v", got, wantHard)
 	}
-	wantHeld := []string{"AGENTS.md", "**/CODEOWNERS", ".agents/", ".coderabbit.yml"}
+	wantHeld := []string{"AGENTS.md", "CODEOWNERS", "docs/CODEOWNERS", ".agents/", ".coderabbit.yml"}
 	if got := c.AllHeld(); !reflect.DeepEqual(got, wantHeld) {
 		t.Fatalf("AllHeld() = %v, want %v", got, wantHeld)
 	}
