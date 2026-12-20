@@ -270,10 +270,12 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		chooseModel:    e.agentModel,
 		sandbox:        true,
 	})
+	prDirs := dirs
+	prDirs.PRAuthor = flow.DefaultPRAuthor("agy")
 	o := &orchestrator.Orchestrator{
 		Table:               table,
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
-		GitHub:              githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
+		GitHub:              githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: prDirs},
 		Sources:             sourcesFn,
 		Repos:               repos,
 		RepoList:            e.repoConfigs,

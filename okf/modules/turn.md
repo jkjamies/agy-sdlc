@@ -32,7 +32,7 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `DIFF-MANIFEST` embedded once in the review feedback without duplicating it
   or duplicating `FollowUp` trailers), sync sections
   (`FormatSyncSection` — noting deferred setup on conflicted merges when `HasSetup` is true — and `FormatResumeSyncSection`),
-  `CheckList`, `PRCommentList`, `WriteChunkManifest` (delegating to
+  `CheckList` (collapsing identical matrix CI failures via `GroupDuplicateChecks`), `PRCommentList`, `WriteChunkManifest` (delegating to
   `gitx.WriteChunkManifest`), `ThreadReminder`,
   `SyncReminder`, `ContinuationText`, `DenialRecovery`, and idempotent
   `FollowUp`, wrapping all untrusted

@@ -112,6 +112,10 @@ type Change struct {
 	// BeforePush, when non-nil, runs after the commit is built and verified
 	// locally and before git push updates the remote branch.
 	BeforePush func(held []string) error
+	// OnBaseClone, when non-nil, runs once on a single-parent clone before push
+	// so callers can read immutable files from Parent (BaseSHA) without a
+	// second clone or trusting the agent's working tree.
+	OnBaseClone func(repoDir, baseSHA string)
 }
 
 // ErrBranchMoved is a fix round's push refused because the branch is no
@@ -169,6 +173,9 @@ func Push(ctx context.Context, token string, author, committer Account, ch Chang
 	}
 	if err != nil {
 		return Pushed{}, err
+	}
+	if ch.MergeParent == "" && ch.OnBaseClone != nil {
+		ch.OnBaseClone(dir, ch.Parent)
 	}
 	if ch.BeforePush != nil {
 		adopted, ok, err := g.prepareBeforePush(ctx, ch, files, held, cleanMerge)

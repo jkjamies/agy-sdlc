@@ -665,7 +665,8 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	resumed := rec.Resume
 	rec.Task = task.Task{
 		ID: rec.ID, Kind: task.KindNew, Repo: cfg.Name, BaseRef: baseRef,
-		Risk: taskRisk(rec.Risk),
+		Risk:       taskRisk(rec.Risk),
+		TriageKind: rec.Kind,
 		Ticket: task.Ticket{Source: rec.Ticket.Source, Key: rec.Ticket.Key, URL: rec.Ticket.URL,
 			Title: rec.Ticket.Title, Body: rec.Ticket.Body},
 		Plan:             rec.Plan,

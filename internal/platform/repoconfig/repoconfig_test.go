@@ -494,3 +494,46 @@ func TestAccountAndFullNameValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPRAuthorAndTemplateValidation(t *testing.T) {
+	base := Config{
+		CloneURL:           "git@github.com:o/r.git",
+		BaseBranch:         "main",
+		Checks:             []Check{{Name: "t", Command: Command{"true"}}},
+		BlockingSeverities: []string{"major"},
+	}
+
+	if m, ok := base.EffectivePRAuthorModel(); !ok || m != DefaultPRAuthorModel {
+		t.Fatalf("EffectivePRAuthorModel(default) = %q, %v", m, ok)
+	}
+	off := base
+	off.PRAuthor = "OFF"
+	if m, ok := off.EffectivePRAuthorModel(); ok || m != "" {
+		t.Fatalf("EffectivePRAuthorModel(off) = %q, %v", m, ok)
+	}
+	custom := base
+	custom.PRAuthor = "  gemini-custom  "
+	if m, ok := custom.EffectivePRAuthorModel(); !ok || m != "gemini-custom" {
+		t.Fatalf("EffectivePRAuthorModel(custom) = %q, %v", m, ok)
+	}
+	badAuthor := base
+	badAuthor.PRAuthor = "bad\nmodel"
+	if err := badAuthor.Validate(); err == nil {
+		t.Fatal("Validate(bad pr_author) succeeded, want error")
+	}
+
+	for _, good := range []string{"", "bug_fix.md", ".github/PULL_REQUEST_TEMPLATE/feature.md"} {
+		c := base
+		c.PRTemplate = good
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate(pr_template=%q) = %v", good, err)
+		}
+	}
+	for _, bad := range []string{"/abs.md", `dir\tpl.md`, "../escape.md", "a/../b.md", "bad\x00.md", strings.Repeat("a", 201)} {
+		c := base
+		c.PRTemplate = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("Validate(pr_template=%q) succeeded, want error", bad)
+		}
+	}
+}

@@ -298,7 +298,7 @@ func TestARoundAnswersTopLevelPRCommentsAndRedactsCredentials(t *testing.T) {
 		t.Fatalf("PRComments[1] = %+v", res.PRComments)
 	}
 	brief := agent.prompts[0]
-	if strings.Contains(brief, secret) || !strings.Contains(brief, "[credential withheld:") || !strings.Contains(brief, "P2: jkjamies (the owner) wrote:") {
+	if strings.Contains(brief, secret) || !strings.Contains(brief, "[REDACTED:") || !strings.Contains(brief, "P2: jkjamies (the owner) wrote:") {
 		t.Fatalf("brief failed to fence/redact PR comments:\n%s", brief)
 	}
 }

@@ -51,7 +51,7 @@ failed check runs within a shared 30-second hydration budget
 whose `detailsUrl` matches a GitHub Actions job in the same `owner/repo`
 (`^https://github\.com/([^/]+)/([^/]+)/actions/runs/[0-9]+/job/([0-9]+)(?:\?[^#]*)?$`;
 legacy `/actions/runs/<id>` URLs lack a job ID and remain unsupported),
-scrubbing any credentials with [secretscan](/modules/secretscan.md) before
+redacting credential lines with `secretscan.RedactLines` ([secretscan](/modules/secretscan.md)) before
 storing the bounded 64 KiB log tail in `Check.Text` and falling back cleanly
 to the GraphQL `Summary` (preserving all already-read GraphQL checks) on
 `403`/`404`, shared hydration budget exhaustion, per-request HTTP timeouts

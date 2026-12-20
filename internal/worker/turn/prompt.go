@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -736,13 +737,81 @@ func rules(b *strings.Builder, cfg repoconfig.Config, checkout string, readOnlyD
 	fmt.Fprintf(b, rulesTemplate, editScope, readScopeRule(checkout, readOnlyDirs), protectedScopeRule(cfg), commandScopeRuleForMode(cfg, unsandboxed))
 }
 
-// CheckList formats failing CI checks for the agent prompt, reporting whether
-// the unclipped list exceeded MaxThreads.
+// CheckGroup groups failing checks that share an identical normalized
+// non-empty failure signature (such as matrix CI legs failing on the same test
+// or compiler error). Checks with empty Summary and Text stay ungrouped.
+type CheckGroup struct {
+	Primary task.Check
+	Members []task.Check
+}
+
+var (
+	ciTimestampRE = regexp.MustCompile(`(?m)^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+)+`)
+	runnerTmpRE   = regexp.MustCompile(`/tmp/[A-Za-z0-9._-]+|/var/folders/[A-Za-z0-9._/-]+|/home/runner/work/[^\s:/]+/[^\s:/]+`)
+)
+
+func normalizedCheckSig(c task.Check) string {
+	s := strings.TrimSpace(c.Summary)
+	txt := strings.TrimSpace(c.Text)
+	if s == "" && txt == "" {
+		return ""
+	}
+	norm := func(raw string) string {
+		raw = ciTimestampRE.ReplaceAllString(raw, "")
+		raw = runnerTmpRE.ReplaceAllString(raw, "<tmp>")
+		return strings.Join(strings.Fields(raw), " ")
+	}
+	return norm(s) + "\x00" + norm(txt)
+}
+
+// GroupDuplicateChecks collapses checks with identical normalized non-empty
+// failure signatures while preserving input order.
+func GroupDuplicateChecks(checks []task.Check) []CheckGroup {
+	var groups []CheckGroup
+	idxBySig := map[string]int{}
+	for _, c := range checks {
+		sig := normalizedCheckSig(c)
+		if sig == "" {
+			groups = append(groups, CheckGroup{Primary: c, Members: []task.Check{c}})
+			continue
+		}
+		if idx, ok := idxBySig[sig]; ok {
+			groups[idx].Members = append(groups[idx].Members, c)
+			continue
+		}
+		idxBySig[sig] = len(groups)
+		groups = append(groups, CheckGroup{Primary: c, Members: []task.Check{c}})
+	}
+	return groups
+}
+
+// CheckList formats failing CI checks for the agent prompt, collapsing
+// identical matrix failures and reporting whether the unclipped list exceeded
+// MaxThreads.
 func CheckList(checks []task.Check, staged map[string]string) (string, bool) {
+	groups := GroupDuplicateChecks(checks)
 	render := func(summaryLimit int) (string, bool) {
 		var b strings.Builder
-		for _, c := range checks {
-			fmt.Fprintf(&b, "%s: %s\n", c.ID, strings.Join(strings.Fields(c.Name), " "))
+		for _, g := range groups {
+			c := g.Primary
+			if len(g.Members) == 1 {
+				fmt.Fprintf(&b, "%s: %s\n", c.ID, strings.Join(strings.Fields(c.Name), " "))
+			} else {
+				ids := make([]string, len(g.Members))
+				others := make([]string, 0, len(g.Members)-1)
+				for i, m := range g.Members {
+					ids[i] = m.ID
+					if i > 0 {
+						others = append(others, strings.Join(strings.Fields(m.Name), " "))
+					}
+				}
+				fmt.Fprintf(&b, "%s: %s [+%d identical: %s]\n",
+					strings.Join(ids, ", "),
+					strings.Join(strings.Fields(c.Name), " "),
+					len(others),
+					strings.Join(others, ", "),
+				)
+			}
 			if summaryLimit > 0 {
 				if s := strings.TrimSpace(Clip(c.Summary, summaryLimit)); s != "" {
 					fmt.Fprintf(&b, "  It said:\n    %s\n", strings.ReplaceAll(s, "\n", "\n    "))
@@ -762,7 +831,7 @@ func CheckList(checks []task.Check, staged map[string]string) (string, bool) {
 	if !clipped {
 		return out, false
 	}
-	perCheck := max(256, (MaxThreads/max(len(checks), 1))-256)
+	perCheck := max(256, (MaxThreads/max(len(groups), 1))-256)
 	if perCheck < MaxCheckSummary {
 		if compact, stillClipped := render(perCheck); !stillClipped {
 			return compact, true

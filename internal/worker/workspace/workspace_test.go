@@ -454,8 +454,9 @@ func TestLogStagingRedactionTruncationAndFIFO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(stagedBytes), "[credential withheld: private key]") || strings.Contains(string(stagedBytes), "PRIVATE KEY") {
-		t.Fatalf("StageLogFile leaked PEM:\n%s", stagedBytes)
+	gotStaged := string(stagedBytes)
+	if !strings.Contains(gotStaged, "[REDACTED: private key]") || strings.Contains(gotStaged, "PRIVATE KEY") || !strings.Contains(gotStaged, "BEFORE") || !strings.Contains(gotStaged, "AFTER") {
+		t.Fatalf("StageLogFile unexpected PEM redaction:\n%s", stagedBytes)
 	}
 
 	wRes := &Workspace{
@@ -469,7 +470,7 @@ func TestLogStagingRedactionTruncationAndFIFO(t *testing.T) {
 		},
 	}
 	cleanTask, paths := wRes.PrepareResolveChecks()
-	if cleanTask.PR.Checks[0].Text != "[credential withheld: private key]" || paths["C1"] == "" || paths["P1"] == "" {
+	if cleanTask.PR.Checks[0].Text != "BEFORE\n[REDACTED: private key]\nAFTER\n" || paths["C1"] == "" || paths["P1"] == "" {
 		t.Fatalf("PrepareResolveChecks = text:%q paths:%v", cleanTask.PR.Checks[0].Text, paths)
 	}
 

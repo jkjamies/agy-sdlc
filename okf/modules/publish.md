@@ -217,6 +217,7 @@ directive) and sizes the outer backtick fence from the final body
 | a link or image is injected | quoted text goes in code blocks or spans, with fences longer than any backtick run inside; table cells escape their pipes |
 | a malformed key or URL | keys must match a pattern, and only plain https URLs become links |
 | a credential in the agent's text | `CheckOutgoing` refuses it before the push; `Handoff` and the replies withhold that text |
+| a fast-model PR authoring pass checks human checklist boxes or adds fake sign-offs | `SanitizeAuthoredPR` force-unchecks all markdown checkboxes to `[ ]`, strips `Signed-off-by`/`Reviewed-by`/`Approved-by`/HTML comments/`Closes #N` lines, and `BodyWithAuthor` wraps output in trusted `AgentMarker`, `Banner`, verified ticket link, and worker-verified sections; `SelectPRTemplate` matches GitHub native single/multi-template dirs (`MatchTemplatePaths`) read via `Change.OnBaseClone` from `BaseSHA` without modifying target repos |
 
 The agent answers review threads by its verdict, quoting its own words as
 code ([publish](/workflows/publish.md)):

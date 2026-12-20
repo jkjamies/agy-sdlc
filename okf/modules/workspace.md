@@ -80,7 +80,11 @@ verification ([validator](/modules/validator.md)).
   `StageSeedCheckLog`, `PrepareResolveChecks`, and `StageLogFile` stream-scan
   unclipped logs with [secretscan](/modules/secretscan.md) up to
   `MaxLogScanBytes` (`64 MiB`, withholding logs that exceed the scan budget),
-  bound oversized output to `8 MiB`, withhold credentials by rule name only,
-  and write fenced `0600` files into `LogDir`. `MakeContextDir` creates a
+  redact matching lines via `secretscan.RedactLines` (with whole-block
+  fallback for surviving multi-line matches), return a smart head+error+tail
+  inline excerpt (`smartLogExcerpt`), deduplicate identical matrix CI failure
+  staged logs via `turn.GroupDuplicateChecks` (preserving all entries on
+  `Task.PR.Checks`), bound oversized output to `8 MiB`, and write fenced `0600`
+  files into `LogDir`. `MakeContextDir` creates a
   task-scoped `/tmp/agy-ctx-*` directory (`0700`) for staging read-only
   hydrated ticket attachments ([hydrator](/modules/hydrator.md)).
