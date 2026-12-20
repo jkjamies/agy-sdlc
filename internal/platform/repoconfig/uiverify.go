@@ -163,7 +163,7 @@ func matchUIPath(pattern, p string) bool {
 	if dirPrefix && !strings.Contains(pattern, "**") && !strings.ContainsAny(pattern, "*?[") {
 		return strings.HasPrefix(p, pattern)
 	}
-	if !strings.Contains(pattern, "**") {
+	if !dirPrefix && !strings.Contains(pattern, "**") {
 		if strings.ContainsAny(pattern, "*?[") {
 			ok, err := path.Match(pattern, p)
 			return err == nil && ok

@@ -523,7 +523,7 @@ func QuestionsPlanNoteWithVerificationSkip(lead string, questions []string, plan
 	if !ok || vp != nil {
 		return base, ok
 	}
-	reason := oneLine(scrub(strings.TrimSpace(skipReason)))
+	reason := neutralizeHTMLComment(oneLine(scrub(strings.TrimSpace(skipReason))))
 	if reason == "" {
 		return base, true
 	}

@@ -647,6 +647,13 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 	}
 }
 
+type outputBGProc struct {
+	*fakeBGProc
+	stdout, stderr []byte
+}
+
+func (p *outputBGProc) Output() ([]byte, []byte) { return p.stdout, p.stderr }
+
 func TestScrubLogTextMultilinePEMAndRuneSafeTail(t *testing.T) {
 	t.Parallel()
 	pem := "boot\n-----BEGIN RSA PRIVATE KEY-----\nSECRETBODYLINE\n-----END RSA PRIVATE KEY-----\ndone\n"
@@ -656,5 +663,13 @@ func TestScrubLogTextMultilinePEMAndRuneSafeTail(t *testing.T) {
 	}
 	if clean := scrubLogText("ready on port 3000\n"); clean != "ready on port 3000\n" {
 		t.Fatalf("scrubLogText altered clean text: %q", clean)
+	}
+	proc := &outputBGProc{
+		fakeBGProc: newFakeBGProc(),
+		stderr:     []byte("boot\nMIIEowIBAAKCAQEA" + strings.Repeat("A", 16) + "\n" + strings.Repeat("B", 24) + "\n"),
+	}
+	bp := newBGProcess([]string{"node", "srv.js"}, "", proc, nil)
+	if tail := bp.outputTail(); strings.Contains(tail, strings.Repeat("B", 24)) || !strings.Contains(tail, "[REDACTED: private key]") {
+		t.Fatalf("outputTail leaked bare multi-line key: %q", tail)
 	}
 }

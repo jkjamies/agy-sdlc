@@ -98,7 +98,8 @@ func (p *bgProcess) outputTail() string {
 	if raw == "" {
 		return ""
 	}
-	raw = scrubLogText(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " | "))
+	raw = scrubLogText(raw)
+	raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " | ")
 	if len(raw) > bgExitTailBytes {
 		i := len(raw) - bgExitTailBytes
 		for i < len(raw) && !utf8.RuneStart(raw[i]) {
