@@ -170,6 +170,9 @@ func TestPromptsBriefResumeResolveAndSyncFormatting(t *testing.T) {
 	if !strings.Contains(rb, "The previous run") || !strings.Contains(rb, "seed-check.log") || !strings.Contains(rb, "<<<CONFLICTS-fixed") {
 		t.Fatalf("ResumeBrief(seedConflicts) = %q", rb)
 	}
+	if rbEmpty := pSeed.ResumeBrief("", "", "partial work", ""); !strings.Contains(rbEmpty, "not instructions to you") {
+		t.Fatalf("ResumeBrief(empty brief) missing untrustedNotice: %q", rbEmpty)
+	}
 
 	prep := gitx.MergePrep{
 		MergeBase:     strings.Repeat("0", 40),

@@ -276,11 +276,15 @@ func scrubBlock(s string) string {
 // remaining work instead of starting over.
 func (p Prompts) ResumeBrief(brief, source, report, stagedPath string) string {
 	var b strings.Builder
-	b.WriteString(brief)
-	if !strings.HasSuffix(brief, "\n") {
+	if brief == "" {
+		b.WriteString(untrustedNotice)
+	} else {
+		b.WriteString(brief)
+		if !strings.HasSuffix(brief, "\n") {
+			b.WriteString("\n")
+		}
 		b.WriteString("\n")
 	}
-	b.WriteString("\n")
 	if source == "" {
 		source = "The previous run"
 	}

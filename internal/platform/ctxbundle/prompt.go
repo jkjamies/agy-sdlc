@@ -20,13 +20,16 @@ type PromptOptions struct {
 }
 
 // NewDiscussionMatcher returns a predicate reporting whether a comment body
-// matches an owner reply already recorded in discussion. Truncated replies
-// ending with "…" match by prefix once the prefix is at least 64 bytes.
+// matches an owner reply already recorded in discussion. It handles truncation
+// in either direction: "…"-suffixed replies or comment bodies match by prefix
+// once the prefix is at least 64 bytes, and cut()-truncated replies (no "…")
+// match by prefix once the reply is at least 2000 bytes.
 func NewDiscussionMatcher(discussion []string) func(string) bool {
 	if len(discussion) == 0 {
 		return nil
 	}
 	exact := make(map[string]bool, len(discussion))
+	replies := make([]string, 0, len(discussion))
 	var prefixes []string
 	for _, entry := range discussion {
 		var reply string
@@ -44,8 +47,11 @@ func NewDiscussionMatcher(discussion []string) func(string) bool {
 			continue
 		}
 		exact[reply] = true
+		replies = append(replies, reply)
 		if p, ok := strings.CutSuffix(reply, "…"); ok && len(p) >= 64 {
 			prefixes = append(prefixes, p)
+		} else if len(reply) >= 2000 {
+			prefixes = append(prefixes, reply)
 		}
 	}
 	if len(exact) == 0 && len(prefixes) == 0 {
@@ -62,6 +68,13 @@ func NewDiscussionMatcher(discussion []string) func(string) bool {
 		for _, p := range prefixes {
 			if strings.HasPrefix(b, p) {
 				return true
+			}
+		}
+		if bp, ok := strings.CutSuffix(b, "…"); ok && len(bp) >= 64 {
+			for _, r := range replies {
+				if strings.HasPrefix(r, bp) {
+					return true
+				}
 			}
 		}
 		return false

@@ -870,3 +870,42 @@ func TestInlineBoundedEvictionPriority(t *testing.T) {
 		t.Fatalf("expected MCP Doc to survive native eviction; got=%+v", tight.Items)
 	}
 }
+
+func TestNewDiscussionMatcherTruncation(t *testing.T) {
+	t.Parallel()
+	full := strings.Repeat("a", 2500) + " tail"
+	cutReply := full[:2100] // cut() truncates without "…"
+	match := NewDiscussionMatcher([]string{
+		"Questions asked:\n1. Details?\n\nOwner's reply:\n" + full,
+		"Owner's feedback on plan:\n" + cutReply,
+		"Owner's reply:\n" + strings.Repeat("b", 80) + "…",
+	})
+	if match == nil {
+		t.Fatal("expected non-nil matcher")
+	}
+	// (a) "…"-truncated comment body matches full discussion reply (>= 64 bytes).
+	if !match(full[:120] + "…") {
+		t.Fatal("expected ellipsis-truncated comment body to match full reply")
+	}
+	// (b) >= 2000-byte cut()-truncated discussion reply (no "…") matches full comment body.
+	if !match(cutReply + " remainder of owner reply") {
+		t.Fatal("expected full comment body to match >=2000-byte cut() reply prefix")
+	}
+	// (c) "…"-suffixed discussion reply matches full comment body.
+	if !match(strings.Repeat("b", 80) + " more text") {
+		t.Fatal("expected full comment body to match ellipsis-truncated reply")
+	}
+	// Short prefix or unrelated body must not match.
+	if match(full[:40] + "…") {
+		t.Fatal("short ellipsis prefix (<64 bytes) should not match")
+	}
+	if match("unrelated owner comment") {
+		t.Fatal("unrelated comment should not match")
+	}
+	if match("   ") {
+		t.Fatal("blank comment should not match")
+	}
+	if NewDiscussionMatcher(nil) != nil || NewDiscussionMatcher([]string{"Owner's reply:\n   "}) != nil {
+		t.Fatal("empty discussion entries should return nil matcher")
+	}
+}
