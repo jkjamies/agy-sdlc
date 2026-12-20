@@ -131,7 +131,9 @@ var DefaultProtectedPaths = []string{
 // agent may update when the work requires it, holding the resulting pull
 // request as a draft with needs-human for owner review.
 var DefaultHeldPaths = []string{
-	"**/CODEOWNERS",
+	"CODEOWNERS",
+	"docs/CODEOWNERS",
+	".github/CODEOWNERS",
 	".agents/",
 }
 

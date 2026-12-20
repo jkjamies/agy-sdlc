@@ -705,18 +705,21 @@ func TestWildcardCodeownersAndCommittedSymlinkHeldAndProtectedPaths(t *testing.T
 		t.Helper()
 		write(".gitignore", "ignored-dir/\n")(t, repo.WorkTree)
 	}
-	resAddIgnored := runWithSetupRepo(t, heldCfg, seedGitignore, nil, write("ignored-dir/CODEOWNERS", "* @owner\n"))
+	// Explicit custom **/CODEOWNERS still detects .gitignore-hidden nested CODEOWNERS.
+	wildcardCfg := config()
+	wildcardCfg.ProtectedPaths = []string{".github/", "**/CODEOWNERS"}
+	resAddIgnored := runWithSetupRepo(t, wildcardCfg, seedGitignore, nil, write("ignored-dir/CODEOWNERS", "* @owner\n"))
 	if resAddIgnored.Outcome != task.NeedsHuman || !strings.Contains(resAddIgnored.Reason, "ignored-dir/CODEOWNERS") {
 		t.Fatalf("gitignored CODEOWNERS addition = %+v; want NeedsHuman naming ignored-dir/CODEOWNERS", resAddIgnored)
 	}
-	resEditIgnored := runWithSetupRepo(t, heldCfg, seedGitignore,
+	resEditIgnored := runWithSetupRepo(t, wildcardCfg, seedGitignore,
 		write("ignored-dir/CODEOWNERS", "* @team-a\n"),
 		write("ignored-dir/CODEOWNERS", "* @team-b\n"),
 	)
 	if resEditIgnored.Outcome != task.NeedsHuman || !strings.Contains(resEditIgnored.Reason, "ignored-dir/CODEOWNERS") {
 		t.Fatalf("gitignored CODEOWNERS edit = %+v; want NeedsHuman naming ignored-dir/CODEOWNERS", resEditIgnored)
 	}
-	resDelIgnored := runWithSetupRepo(t, heldCfg, seedGitignore,
+	resDelIgnored := runWithSetupRepo(t, wildcardCfg, seedGitignore,
 		write("ignored-dir/CODEOWNERS", "* @team-a\n"),
 		func(t *testing.T, dir string) {
 			t.Helper()
@@ -727,6 +730,14 @@ func TestWildcardCodeownersAndCommittedSymlinkHeldAndProtectedPaths(t *testing.T
 	)
 	if resDelIgnored.Outcome != task.NeedsHuman || !strings.Contains(resDelIgnored.Reason, "ignored-dir/CODEOWNERS") {
 		t.Fatalf("gitignored CODEOWNERS deletion = %+v; want NeedsHuman naming ignored-dir/CODEOWNERS", resDelIgnored)
+	}
+	// Default exact held paths still catch .gitignore-hidden docs/CODEOWNERS edits without walking node_modules.
+	resDocsIgnored := runWithSetupRepo(t, heldCfg, func(t *testing.T, repo gitx.Repo) {
+		t.Helper()
+		write(".gitignore", "docs/CODEOWNERS\n")(t, repo.WorkTree)
+	}, nil, write("docs/CODEOWNERS", "* @owner\n"))
+	if resDocsIgnored.Outcome != task.NeedsHuman || !strings.Contains(resDocsIgnored.Reason, "docs/CODEOWNERS") {
+		t.Fatalf("gitignored docs/CODEOWNERS addition = %+v; want NeedsHuman naming docs/CODEOWNERS", resDocsIgnored)
 	}
 	resTrackedOwners := runWithSetupRepo(t, heldCfg, func(t *testing.T, repo gitx.Repo) {
 		t.Helper()

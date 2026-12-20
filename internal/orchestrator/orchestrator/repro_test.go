@@ -16,6 +16,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
+	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 )
 
 type reproTriager struct {
@@ -912,5 +913,149 @@ func TestApplyReproRejectsStaleIssuanceKeepOutputsAndBadSHA(t *testing.T) {
 	}
 	if err := e.o.SkipRepro("KW-DONE"); err == nil {
 		t.Fatal("expected SkipRepro to reject Waiting record with Status=reproduced")
+	}
+}
+
+func TestReproOverflowExcludedCheckedAtWatermarkAndResolveReproFlow(t *testing.T) {
+	baseTime := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tk := tickets.Ticket{Key: "KW-99", Title: "Bug", Body: "Fails", Repo: "kodalitywasm", Updated: baseTime.Add(5 * time.Minute)}
+	baseBundle := &ctxbundle.Bundle{
+		Version:     1,
+		Attachments: []ctxbundle.Attachment{{Name: "real.png", SourceID: "att-1", Kind: "image", Size: 100, SHA256: "aaaa"}},
+	}
+	fp1 := reproInputFingerprint(tk, baseBundle)
+	withOverflow := baseBundle.Clone()
+	withOverflow.Attachments = append(withOverflow.Attachments, ctxbundle.Attachment{
+		Name: "overflow-random-1.md", SourceID: "overflow:item-1", Kind: "text", Size: 200, SHA256: "bbbb",
+	})
+	fp2 := reproInputFingerprint(tk, &withOverflow)
+	if fp1 != fp2 {
+		t.Fatalf("overflow: attachment changed reproInputFingerprint: %s vs %s", fp1, fp2)
+	}
+	withOverflow.Attachments[1].SHA256 = "cccc"
+	withOverflow.Attachments[1].Name = "overflow-random-2.md"
+	if fp1 != reproInputFingerprint(tk, &withOverflow) {
+		t.Fatal("mutated overflow: attachment changed reproInputFingerprint")
+	}
+
+	// CheckedAt watermark prevents repeated hydrateRecord calls on the same tk.Updated timestamp.
+	e := newEnv(t)
+	hydrateCalls := 0
+	e.o.Hydrate = func(_ context.Context, _ store.Record, _ planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error) {
+		hydrateCalls++
+		return &withOverflow, nil, "ok", nil
+	}
+	rec := &store.Record{
+		ID:     "KW-99",
+		Source: e.src.Name(),
+		State:  store.Waiting,
+		Ticket: tk,
+		Repro: &store.ReproState{
+			Needed:      true,
+			Status:      uiverify.ReproStatusNotReproduced,
+			AskedAt:     baseTime,
+			Fingerprint: fp1,
+		},
+	}
+	if e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(6*time.Minute)) {
+		t.Fatal("overflow-only update should not report changed attachments")
+	}
+	if hydrateCalls != 1 || !rec.Repro.CheckedAt.Equal(tk.Updated) {
+		t.Fatalf("after first check: hydrateCalls=%d checkedAt=%v want 1 and %v", hydrateCalls, rec.Repro.CheckedAt, tk.Updated)
+	}
+	// Second check with same tk.Updated must not call Hydrate again.
+	if e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(8*time.Minute)) {
+		t.Fatal("unchanged tk.Updated should not report changed attachments")
+	}
+	if hydrateCalls != 1 {
+		t.Fatalf("expected 1 hydrate call after watermark, got %d", hydrateCalls)
+	}
+	// Advancing tk.Updated triggers a single new check.
+	tk.Updated = baseTime.Add(10 * time.Minute)
+	if e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(11*time.Minute)) {
+		t.Fatal("overflow-only update after newer tk.Updated should still match fingerprint")
+	}
+	if hydrateCalls != 2 || !rec.Repro.CheckedAt.Equal(tk.Updated) {
+		t.Fatalf("after newer tk.Updated: hydrateCalls=%d checkedAt=%v want 2 and %v", hydrateCalls, rec.Repro.CheckedAt, tk.Updated)
+	}
+
+	// applyPlanRound copies ReproFlow onto KindResolve tasks when VerificationPlan is present.
+	planRec := &store.Record{
+		ID:    "KW-99",
+		State: store.Published,
+		PR:    42,
+		VerificationPlan: &uiverify.Plan{
+			Summary:   "Check login",
+			Scenarios: []uiverify.Scenario{{ID: "V1", Title: "Login", Kind: uiverify.ScenarioBugRepro, Expected: []string{"works"}}},
+		},
+		Repro: &store.ReproState{
+			Status:   uiverify.ReproStatusReproduced,
+			FlowYAML: "appId: com.example.app\n---\n- launchApp\n",
+		},
+	}
+	resolveTask := &task.Task{
+		ID:   "KW-99-pr42-r1",
+		Kind: task.KindResolve,
+		PR:   &task.PullRequest{Number: 42, Round: 1},
+	}
+	applyPlanRound(planRec, flow.Plan{Task: resolveTask, Reason: "address review"}, baseTime)
+	if planRec.Task.VerificationPlan == nil {
+		t.Fatal("expected VerificationPlan copied onto KindResolve task")
+	}
+	if planRec.Task.ReproFlow != planRec.Repro.FlowYAML {
+		t.Fatalf("ReproFlow = %q, want %q", planRec.Task.ReproFlow, planRec.Repro.FlowYAML)
+	}
+
+	// Transient hydration error must NOT advance CheckedAt and must return false;
+	// subsequent call retries and detects a newly added attachment.
+	tk.Updated = baseTime.Add(15 * time.Minute)
+	prevChecked := rec.Repro.CheckedAt
+	hydErr := os.ErrDeadlineExceeded
+	e.o.Hydrate = func(_ context.Context, _ store.Record, _ planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error) {
+		hydrateCalls++
+		if hydErr != nil {
+			return nil, &StageRun{FinishedAt: baseTime.Add(16 * time.Minute)}, "failed", hydErr
+		}
+		updated := baseBundle.Clone()
+		updated.Attachments = append(updated.Attachments, ctxbundle.Attachment{
+			Name: "new.png", SourceID: "att-2", Kind: "image", Size: 50, SHA256: "dddd",
+		})
+		return &updated, nil, "ok", nil
+	}
+	if e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(16*time.Minute)) {
+		t.Fatal("transient hydrate error should not trigger retry")
+	}
+	if !rec.Repro.CheckedAt.Equal(prevChecked) {
+		t.Fatalf("transient hydrate error advanced CheckedAt to %v, want %v", rec.Repro.CheckedAt, prevChecked)
+	}
+	hydErr = nil
+	if !e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(17*time.Minute)) {
+		t.Fatal("expected retry after transient error to detect new attachment")
+	}
+	if !rec.Repro.CheckedAt.Equal(tk.Updated) || hydrateCalls != 4 {
+		t.Fatalf("after recovery: CheckedAt=%v hydrateCalls=%d, want %v and 4", rec.Repro.CheckedAt, hydrateCalls, tk.Updated)
+	}
+
+	// startRepro must clear any stale CheckedAt watermark.
+	enableReproConfig(e, true)
+	startRec := &store.Record{
+		ID:     "KW-START",
+		Source: e.src.Name(),
+		State:  store.Triaged,
+		Kind:   "bugfix",
+		Ticket: tickets.Ticket{Key: "KW-START", Title: "Bug", Body: "Fails", Repo: "demo"},
+		Repro: &store.ReproState{
+			Needed:       true,
+			Status:       uiverify.ReproStatusNotReproduced,
+			AskedAt:      baseTime,
+			AskedLocalAt: baseTime,
+			CheckedAt:    baseTime.Add(time.Minute),
+		},
+	}
+	if err := e.o.startRepro(context.Background(), startRec, baseTime.Add(2*time.Minute)); err != nil {
+		t.Fatalf("startRepro() = %v", err)
+	}
+	if !startRec.Repro.CheckedAt.IsZero() {
+		t.Fatalf("startRepro kept stale CheckedAt=%v", startRec.Repro.CheckedAt)
 	}
 }

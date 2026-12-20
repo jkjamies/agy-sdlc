@@ -15,6 +15,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
@@ -428,6 +429,9 @@ func applyPlanRound(rec *store.Record, plan flow.Plan, now time.Time) planRoundE
 		rec.Task, rec.Attempts = *plan.Task, 0
 		if rec.Task.VerificationPlan == nil && rec.VerificationPlan != nil {
 			rec.Task.VerificationPlan = rec.VerificationPlan.Clone()
+		}
+		if rec.Task.VerificationPlan != nil && rec.Task.ReproFlow == "" && rec.Repro != nil && rec.Repro.Status == uiverify.ReproStatusReproduced && rec.Repro.FlowYAML != "" {
+			rec.Task.ReproFlow = rec.Repro.FlowYAML
 		}
 		kind := "fix round"
 		if plan.Task.PR != nil && plan.Task.PR.IsPureSync() {

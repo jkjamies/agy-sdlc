@@ -99,6 +99,7 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	rec.Repro.Status = ""
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
+	rec.Repro.CheckedAt = time.Time{}
 	rec.Repro.Fingerprint = reproInputFingerprint(rec.Ticket, cb)
 	rec.Repro.Attempts++
 	rec.Attempts = 0
@@ -370,6 +371,7 @@ func (o *Orchestrator) stepWaitingRepro(ctx context.Context, rec *store.Record, 
 	rec.Repro.Status = ""
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
+	rec.Repro.CheckedAt = time.Time{}
 	rec.Repro.Needed = true
 	rec.Repro.Skipped = false
 	rec.Move(store.Triaged, triggerReason, now)
@@ -406,12 +408,27 @@ func (o *Orchestrator) reproAttachmentsUpdated(ctx context.Context, rec *store.R
 	if rec.Repro == nil || rec.Repro.Fingerprint == "" {
 		return false
 	}
-	cb := o.loadContext(rec.ID)
-	if !tk.Updated.IsZero() && !rec.Repro.AskedAt.IsZero() && tk.Updated.After(rec.Repro.AskedAt) && o.Hydrate != nil {
-		if refreshed := o.hydrateRecord(ctx, rec, planner.HydrateScopeTriage, now); refreshed != nil {
-			cb = refreshed
-		}
+	watermark := rec.Repro.AskedAt
+	if rec.Repro.CheckedAt.After(watermark) {
+		watermark = rec.Repro.CheckedAt
 	}
+	if tk.Updated.IsZero() || watermark.IsZero() || !tk.Updated.After(watermark) {
+		return false
+	}
+	var cb *ctxbundle.Bundle
+	if o.Hydrate != nil && !IsSchedule(*rec) && hasTicket(*rec) {
+		b, sr, outcome, err := o.Hydrate(ctx, *rec, planner.HydrateScopeTriage)
+		if sr != nil {
+			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
+		}
+		if err != nil {
+			return false
+		}
+		cb = b
+	} else {
+		cb = o.loadContext(rec.ID)
+	}
+	rec.Repro.CheckedAt = tk.Updated
 	return reproInputFingerprint(tk, cb) != rec.Repro.Fingerprint
 }
 
@@ -434,6 +451,7 @@ func (o *Orchestrator) RetryRepro(id string) error {
 	rec.Repro.Status = ""
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
+	rec.Repro.CheckedAt = time.Time{}
 	rec.Repro.Skipped = false
 	rec.Repro.Needed = true
 	rec.Repro.Attempts = 0
@@ -473,6 +491,7 @@ func (o *Orchestrator) SkipRepro(id string) error {
 	rec.Repro.Skipped = true
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
+	rec.Repro.CheckedAt = time.Time{}
 	rec.Move(store.Triaged, "owner chose to plan without bug reproduction", o.Now())
 	if err := o.Table.Put(rec); err != nil {
 		return err
@@ -487,7 +506,13 @@ func reproInputFingerprint(tk tickets.Ticket, cb *ctxbundle.Bundle) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "title:%s\nbody:%s\nrepos:%s\n", tk.Title, tk.Body, strings.Join(ticketRepos(tk), ","))
 	if cb != nil {
-		atts := slices.Clone(cb.Attachments)
+		atts := make([]ctxbundle.Attachment, 0, len(cb.Attachments))
+		for _, a := range cb.Attachments {
+			if strings.HasPrefix(a.SourceID, "overflow:") {
+				continue
+			}
+			atts = append(atts, a)
+		}
 		slices.SortFunc(atts, func(a, b ctxbundle.Attachment) int {
 			return strings.Compare(a.Name, b.Name)
 		})

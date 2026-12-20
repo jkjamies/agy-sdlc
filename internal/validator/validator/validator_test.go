@@ -752,6 +752,41 @@ func TestSecretsRedactsFilenameAndWideWildcardRespectsBudget(t *testing.T) {
 	if _, err := snapshotFilteredWithContext(ctx, wide, []string{"**/CODEOWNERS"}, nil, 10); err == nil || !strings.Contains(err.Error(), "visited entries") {
 		t.Fatalf("wide wildcard snapshot error = %v; want visited entries budget error", err)
 	}
+
+	// Default exact held paths never walk node_modules even when it exceeds the visit budget.
+	jsRepo := t.TempDir()
+	for i := range 200 {
+		writeFile(t, jsRepo, fmt.Sprintf("node_modules/pkg-%03d/index.js", i), "module.exports={}\n")
+	}
+	writeFile(t, jsRepo, "docs/CODEOWNERS", "* @owner\n")
+	defaultHeld := repoconfig.Config{}.WithDefaults().AllHeld()
+	fpDefault, err := snapshotFilteredWithContext(ctx, jsRepo, defaultHeld, nil, 100)
+	if err != nil {
+		t.Fatalf("default held snapshot with node_modules failed: %v", err)
+	}
+	if _, ok := fpDefault["docs/CODEOWNERS"]; !ok {
+		t.Fatalf("default held snapshot missing docs/CODEOWNERS: %v", fpDefault)
+	}
+	// Explicit custom **/CODEOWNERS prunes node_modules unless explicitly targeted.
+	writeFile(t, jsRepo, "node_modules/pkg-000/CODEOWNERS", "* @dep\n")
+	fpCustom, err := snapshotFilteredWithContext(ctx, jsRepo, []string{"**/CODEOWNERS"}, nil, 100)
+	if err != nil {
+		t.Fatalf("custom **/CODEOWNERS snapshot with node_modules failed: %v", err)
+	}
+	if _, ok := fpCustom["docs/CODEOWNERS"]; !ok {
+		t.Fatalf("custom wildcard snapshot missing docs/CODEOWNERS: %v", fpCustom)
+	}
+	if _, ok := fpCustom["node_modules/pkg-000/CODEOWNERS"]; ok {
+		t.Fatalf("custom wildcard snapshot unexpectedly walked node_modules: %v", fpCustom)
+	}
+	// Explicitly targeting node_modules in a wildcard pattern disables skipping it.
+	fpTargeted, err := snapshotFilteredWithContext(ctx, jsRepo, []string{"**/node_modules/pkg-000/CODEOWNERS"}, nil, 2000)
+	if err != nil {
+		t.Fatalf("targeted node_modules wildcard snapshot failed: %v", err)
+	}
+	if _, ok := fpTargeted["node_modules/pkg-000/CODEOWNERS"]; !ok {
+		t.Fatalf("targeted node_modules wildcard missed file: %v", fpTargeted)
+	}
 }
 
 func TestPostCheckHeadMoveAndPreCheckPatchInvalidation(t *testing.T) {

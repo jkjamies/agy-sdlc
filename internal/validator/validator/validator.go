@@ -365,7 +365,14 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		if sameTree {
 			v.fixedFindings = nil
 			if v.pendingSettled(pending) {
-				return v.finishVerified(ctx, round, verifiedPatch, verifiedFiles, true)
+				out := v.finishVerified(ctx, round, verifiedPatch, verifiedFiles, true)
+				if out.Kind != KindPass {
+					return out
+				}
+				if uiOut := v.runUIVerifyGate(ctx, round, verifiedPatch, verifiedFiles); uiOut != nil {
+					return *uiOut
+				}
+				return out
 			}
 			if len(in.Denied) > 0 {
 				round.Verdict = "no change"

@@ -138,12 +138,12 @@ func TestReposAreDiscoveredFromTheAppInstallationAndConfigurable(t *testing.T) {
 	if !reflect.DeepEqual(cfg.InstructionFiles, repoconfig.DefaultInstructionFiles) || !reflect.DeepEqual(cfg.ProtectedPaths, repoconfig.DefaultProtectedPaths) {
 		t.Errorf("instructions %q, protected %q", cfg.InstructionFiles, cfg.ProtectedPaths)
 	}
-	samplePaths := []string{".github/workflows/ci.yml", "app/CODEOWNERS", ".gemini/settings.json", ".claude/hooks/x.sh", "AGENTS.md", "src/a.ts"}
+	samplePaths := []string{".github/workflows/ci.yml", "docs/CODEOWNERS", ".gemini/settings.json", ".claude/hooks/x.sh", "AGENTS.md", "src/a.ts"}
 	if got := cfg.Protected(samplePaths); len(got) != 3 {
 		t.Errorf("protected = %q; want .github, .gemini and .claude", got)
 	}
-	if got := cfg.Held(samplePaths); !reflect.DeepEqual(got, []string{"app/CODEOWNERS", "AGENTS.md"}) {
-		t.Errorf("held = %q; want [app/CODEOWNERS AGENTS.md]", got)
+	if got := cfg.Held(samplePaths); !reflect.DeepEqual(got, []string{"docs/CODEOWNERS", "AGENTS.md"}) {
+		t.Errorf("held = %q; want [docs/CODEOWNERS AGENTS.md]", got)
 	}
 
 	// A Go repository on the App installation needs no setup on disk at all.

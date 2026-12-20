@@ -474,3 +474,64 @@ func TestExecutedFlowPathVsProseWarnings(t *testing.T) {
 		t.Fatalf("expected warmup and video start warnings, got %q", respWarn.Result.Warnings)
 	}
 }
+
+func TestVerifyAndReproUseSlidingInactivityTimeout(t *testing.T) {
+	reply := `{
+		"status": "passed",
+		"summary": "Passed.",
+		"criteria": [
+			{"id":"V1","status":"passed","observed":"OK"},
+			{"id":"V2","status":"passed","observed":"OK"}
+		]
+	}`
+	var verifyRunner agy.Runner
+	scfg := makeSessionConfig(t, reply, nil, "")
+	origRun := scfg.RunAgy
+	scfg.RunAgy = func(ctx context.Context, r agy.Runner, dir, prompt string) (agy.Run, error) {
+		verifyRunner = r
+		return origRun(ctx, r, dir, prompt)
+	}
+	vReq := Request{
+		Plan:        samplePlan(),
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Timeout:     15 * time.Minute,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	}
+	if _, err := (Verifier{SessionConfig: scfg}).Verify(t.Context(), vReq); err != nil {
+		t.Fatalf("Verify() = %v", err)
+	}
+	if verifyRunner.Timeout != 5*time.Minute || verifyRunner.MaxDuration != 15*time.Minute {
+		t.Fatalf("Verify runner Timeout=%s MaxDuration=%s, want 5m and 15m", verifyRunner.Timeout, verifyRunner.MaxDuration)
+	}
+
+	reproReply := `{
+		"status": "not_reproduced",
+		"summary": "Could not reproduce.",
+		"observed": "App worked.",
+		"steps_tried": ["Opened app"]
+	}`
+	var reproRunner agy.Runner
+	rcfg := makeSessionConfig(t, reproReply, nil, "")
+	origReproRun := rcfg.RunAgy
+	rcfg.RunAgy = func(ctx context.Context, r agy.Runner, dir, prompt string) (agy.Run, error) {
+		reproRunner = r
+		return origReproRun(ctx, r, dir, prompt)
+	}
+	rReq := ReproRequest{
+		TicketKey:   "BUG-1",
+		TicketTitle: "Crash",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Timeout:     15 * time.Minute,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	}
+	if _, err := (Verifier{SessionConfig: rcfg}).Reproduce(t.Context(), rReq); err != nil {
+		t.Fatalf("Reproduce() = %v", err)
+	}
+	if reproRunner.Timeout != 5*time.Minute || reproRunner.MaxDuration != 15*time.Minute {
+		t.Fatalf("Reproduce runner Timeout=%s MaxDuration=%s, want 5m and 15m", reproRunner.Timeout, reproRunner.MaxDuration)
+	}
+}
