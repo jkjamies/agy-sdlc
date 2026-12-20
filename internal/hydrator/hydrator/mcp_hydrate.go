@@ -40,13 +40,12 @@ const (
 )
 
 // MCPHydrateOptions supplies optional shared-checkout, repo-file, staged-context,
-// discussion, and workflow scope inputs for Hydrator.HydrateMCPWithOptions.
+// and workflow scope inputs for Hydrator.HydrateMCPWithOptions.
 type MCPHydrateOptions struct {
 	Scope      MCPScope
 	Checkout   string
 	ContextDir string
 	RepoFiles  []string
-	Discussion []string
 }
 
 // MCPToolInfo describes one allowlisted MCP tool and its optional cached description.
@@ -55,8 +54,9 @@ type MCPToolInfo struct {
 	Description string
 }
 
-// MCPPassInput describes the ticket, bounded native context, repository scope,
-// optional shared read-only checkout, links, token cap, and enabled tools for one MCP pass.
+// MCPPassInput describes the ticket, bounded native context, discussion items,
+// repository scope, optional shared read-only checkout, links, token cap, and
+// enabled tools for one MCP pass.
 type MCPPassInput struct {
 	Scope          MCPScope
 	RecordID       string
@@ -64,7 +64,7 @@ type MCPPassInput struct {
 	TargetRepos    []string
 	CandidateRepos []string
 	NativeContext  string
-	Discussion     []string
+	DiscussionText string
 	Links          []ctxbundle.Link
 	EnabledTools   []string
 	Tools          []MCPToolInfo
@@ -114,7 +114,7 @@ func (h Hydrator) HydrateMCP(ctx context.Context, ticket Ticket, b ctxbundle.Bun
 
 // HydrateMCPWithOptions runs the opt-in Layer 2b headless MCP hydration pass
 // with optional shared read-only checkout, tracked file index, staged context
-// directory, discussion history, and modular workflow scope.
+// directory, and modular workflow scope.
 func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ctxbundle.Bundle, opts MCPHydrateOptions) (ctxbundle.Bundle, *MCPTelemetry, error) {
 	recordID := cmp.Or(b.RecordID, ticket.RecordID)
 	if !ctxbundle.ValidRecordID(recordID) {
@@ -135,7 +135,8 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 		return full.InlineBounded(limits.MaxInlineBytes), nil, nil
 	}
 	targetRepos, candidateRepos := splitTicketRepos(ticket)
-	fp := mcpHydrationFingerprint(ticket, targetRepos, candidateRepos, opts.Discussion, full, activeSpecs, func(it ctxbundle.Item) string {
+	discussionText := h.buildDiscussionContextSummary(recordID, full)
+	fp := mcpHydrationFingerprint(ticket, targetRepos, candidateRepos, discussionText, full, activeSpecs, func(it ctxbundle.Item) string {
 		return h.nativeItemFingerprintBody(recordID, it)
 	})
 	if full.MCPFingerprint != "" && full.MCPFingerprint == fp {
@@ -157,7 +158,7 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 		TargetRepos:    targetRepos,
 		CandidateRepos: candidateRepos,
 		NativeContext:  nativeSummary,
-		Discussion:     opts.Discussion,
+		DiscussionText: discussionText,
 		Links:          targets,
 		EnabledTools:   activeSpecs,
 		Tools:          activeTools,
@@ -251,11 +252,14 @@ func (h Hydrator) nativeItemFingerprintBody(recordID string, it ctxbundle.Item) 
 		if body, ok := stripOuterFence(raw, "CONTEXT-ITEM"); ok {
 			return body
 		}
+		if body, ok := stripOuterFence(raw, discussionFencePrefix); ok {
+			return body
+		}
 	}
 	return it.Body
 }
 
-func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos, discussion []string, b ctxbundle.Bundle, enabledSpecs []string, itemBody func(ctxbundle.Item) string) string {
+func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos []string, discussionText string, b ctxbundle.Bundle, enabledSpecs []string, itemBody func(ctxbundle.Item) string) string {
 	h := sha256.New()
 	writeField := func(label, val string) {
 		_, _ = fmt.Fprintf(h, "%s:%d:%s\n", label, len(val), val)
@@ -276,9 +280,9 @@ func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos, discuss
 	writeField("body", strings.TrimSpace(ticket.Body))
 	writeSorted("repo", targetRepos)
 	writeSorted("candidate_repo", candidateRepos)
-	writeField("disc", formatMCPDiscussion(discussion))
+	writeField("disc", discussionText)
 	for _, it := range b.Items {
-		if isMCPItem(it) {
+		if isMCPItem(it) || ctxbundle.IsDiscussionItem(it) {
 			continue
 		}
 		body := it.Body

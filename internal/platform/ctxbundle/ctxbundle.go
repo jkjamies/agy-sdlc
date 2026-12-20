@@ -34,9 +34,14 @@ const (
 	MaxConfigTokens  = 10_000_000
 )
 
+// DiscussionInlineBytes bounds the inline preview kept for a Kind "discussion"
+// item in prompts and bundles; the lossless text lives in StagedFile.
+const DiscussionInlineBytes = 4096
+
 const (
 	inlineBodyClipBytes    = 512
 	inlineBodyTightBytes   = 120
+	discussionTightBytes   = 1024
 	attachmentSHAPrefixLen = 12
 	maxAttachmentNameLen   = 128
 	maxAttachmentExtLen    = 12
@@ -299,6 +304,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for i := range cp.Items {
+		if IsDiscussionItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > DiscussionInlineBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, DiscussionInlineBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
 		if len(cp.Items[i].Body) > inlineBodyClipBytes {
 			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyClipBytes) + "…"
 			cp.Items[i].Truncated = true
@@ -308,6 +320,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for i := range cp.Items {
+		if IsDiscussionItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > discussionTightBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, discussionTightBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
 		if cp.Items[i].StagedFile != "" {
 			if cp.Items[i].Body != "" {
 				cp.Items[i].Body = ""
@@ -401,6 +420,11 @@ func encodedSize(v any) int {
 	return len(data)
 }
 
+// IsDiscussionItem reports whether it holds an owner Q&A or replan discussion round.
+func IsDiscussionItem(it Item) bool {
+	return strings.EqualFold(strings.TrimSpace(it.Kind), "discussion")
+}
+
 func isMCPItem(it Item) bool {
 	src := strings.ToLower(strings.TrimSpace(it.Source))
 	kind := strings.ToLower(strings.TrimSpace(it.Kind))
@@ -408,16 +432,22 @@ func isMCPItem(it Item) bool {
 }
 
 // nextEvictIndex picks the next item to drop when shrinking a bundle:
-// oldest native comment first, then oldest other native item, and MCP items
-// oldest-first last so hydrated external docs survive noisy comment threads.
+// oldest native comment first, then oldest other non-discussion native item,
+// then oldest MCP item, and oldest discussion round last so owner Q&A
+// decisions survive noisy comment threads and large MCP payloads.
 func nextEvictIndex(items []Item) int {
 	for i, it := range items {
-		if !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
+		if !IsDiscussionItem(it) && !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
 			return i
 		}
 	}
 	for i, it := range items {
-		if !isMCPItem(it) {
+		if !IsDiscussionItem(it) && !isMCPItem(it) {
+			return i
+		}
+	}
+	for i, it := range items {
+		if !IsDiscussionItem(it) {
 			return i
 		}
 	}

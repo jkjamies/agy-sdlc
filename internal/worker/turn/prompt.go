@@ -119,8 +119,6 @@ var ThreadReminder string
 const (
 	// MaxReport caps how much failure text goes back to the agent per round.
 	MaxReport = 24 * 1024
-	// MaxDiscussion caps prior Q&A and replanning feedback in the brief.
-	MaxDiscussion = 12 * 1024
 	// MaxQuestions caps approved open questions and defaults in the brief.
 	MaxQuestions = 8 * 1024
 	// MaxAsk caps one reviewer comment, and MaxThreads all of them together.
@@ -201,12 +199,6 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 	fmt.Fprintf(&b, "The ticket's title and text are between the lines <<<%s and %s>>> below. They describe the work.\n", fence, fence)
 	b.WriteString(ticket)
 	b.WriteString("\n")
-	if len(t.Discussion) > 0 {
-		df, disc := p.Fenced("DISCUSSION", ClipDiscussion(t.Discussion, MaxDiscussion))
-		fmt.Fprintf(&b, "Prior open questions and the ticket owner's replies from planning are between the lines <<<%s and %s>>> below.\n", df, df)
-		b.WriteString(disc)
-		b.WriteString("\n")
-	}
 	if qBody := formatApprovedQuestions(t.Questions); qBody != "" {
 		qf, qs := p.Fenced("APPROVED-DEFAULTS", Clip(qBody, MaxQuestions))
 		fmt.Fprintf(&b, strings.TrimSpace(approvedDefaultsTemplate)+"\n", qf, qf, qs)
@@ -231,7 +223,7 @@ func (p Prompts) Brief(t task.Task, cfg repoconfig.Config, checkout string, inst
 	if len(p.PlanTargets) > 0 {
 		b.WriteString(p.formatPlanTargetsSection(t))
 	}
-	b.WriteString(p.formatContextSectionWithOpts(t, ctxbundle.PromptOptions{ManifestOnly: true, ExcludeDiscussion: t.Discussion}))
+	b.WriteString(p.formatContextSectionWithOpts(t, ctxbundle.PromptOptions{ManifestOnly: true}))
 	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, ticketEditScope)
 	b.WriteString(briefFooter)
 	return b.String()
@@ -345,7 +337,7 @@ func (p Prompts) ResolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 	if t.PR.BaseSHA != "" && p.MergePrep != nil {
 		b.WriteString(p.FormatSyncSection(t, *p.MergePrep, p.DiffDir))
 	}
-	b.WriteString(p.formatContextSectionWithOpts(t, ctxbundle.PromptOptions{ManifestOnly: true, ExcludeDiscussion: t.Discussion}))
+	b.WriteString(p.formatContextSectionWithOpts(t, ctxbundle.PromptOptions{ManifestOnly: true}))
 	rules(&b, cfg, checkout, p.ReadOnlyDirs, p.UnsandboxedAgent, resolveEditScope)
 	if len(t.PR.Threads) == 0 && len(t.PR.Checks) == 0 && len(t.PR.Comments) == 0 && t.PR.BaseSHA != "" {
 		b.WriteString(syncRulesOnly)
@@ -865,56 +857,6 @@ func Clip(s string, n int) string {
 		n--
 	}
 	return s[:n] + "\n…(truncated)"
-}
-
-// ClipDiscussion retains the newest discussion entries that fit in n bytes in
-// chronological order, prepending an omission marker when earlier text is cut.
-func ClipDiscussion(entries []string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	const sep = "\n\n---\n\n"
-	const marker = "[earlier discussion omitted]\n\n---\n\n"
-	const singleMarker = "[earlier discussion omitted]\n"
-	joined := strings.Join(entries, sep)
-	if len(joined) <= n {
-		return joined
-	}
-	budget := n - len(marker)
-	if budget <= 0 {
-		return clipTailUTF8(joined, n)
-	}
-	start := len(entries)
-	used := 0
-	for i := len(entries) - 1; i >= 0; i-- {
-		add := len(entries[i])
-		if start < len(entries) {
-			add += len(sep)
-		}
-		if used+add > budget {
-			break
-		}
-		used += add
-		start = i
-	}
-	if start == len(entries) {
-		return singleMarker + clipTailUTF8(entries[len(entries)-1], n-len(singleMarker))
-	}
-	return marker + strings.Join(entries[start:], sep)
-}
-
-func clipTailUTF8(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if len(s) <= n {
-		return s
-	}
-	start := len(s) - n
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
 }
 
 func shortSHA(sha string) string {

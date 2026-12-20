@@ -172,19 +172,20 @@ func serveCmd(args []string) (int, error) {
 		catPath := hydrator.MCPCatalogPath(dirs.Own)
 		plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
 		uh := newUnifiedHydrator(unifiedHydratorOptions{
-			orchPath:    e.orchPath,
-			baseConfig:  c,
-			ctxStore:    ctxStore,
-			sourcesFn:   o.Sources,
-			ghAPIFor:    e.githubAPIForRepo,
-			localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
-			catalogPath: catPath,
-			plansDir:    plansDir,
-			stateRoot:   dirs.Outputs.State,
-			workRoot:    w.Layout.Work,
-			ownRoot:     dirs.Own,
-			chooseModel: e.agentModel,
-			sandbox:     *sandbox,
+			orchPath:       e.orchPath,
+			baseConfig:     c,
+			ctxStore:       ctxStore,
+			sourcesFn:      o.Sources,
+			ghAPIFor:       e.githubAPIForRepo,
+			localBlob:      localBlobLookup(e.repoConfigs, dirs.Outputs.State),
+			loadDiscussion: loadDiscussionFromTable(store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}),
+			catalogPath:    catPath,
+			plansDir:       plansDir,
+			stateRoot:      dirs.Outputs.State,
+			workRoot:       w.Layout.Work,
+			ownRoot:        dirs.Own,
+			chooseModel:    e.agentModel,
+			sandbox:        *sandbox,
 		})
 		p.Hydrate = uh.checkoutFunc()
 		o.Triager, o.Planner = p, p

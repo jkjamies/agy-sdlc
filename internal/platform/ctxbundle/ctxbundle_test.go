@@ -538,35 +538,33 @@ func TestLimitsMaxTokensFingerprintInlineAndManifestOnly(t *testing.T) {
 		t.Fatalf("manifest prompt without stagedDir lost bounded inline preview:\n%s", manifestNoDir)
 	}
 
-	// ExcludeDiscussion drops matching native comments (including truncated replies >= 64B)
-	// while keeping MCP items and non-matching comments; Hydrated: true links are omitted.
-	longReply := strings.Repeat("a", 80) + " tail-of-reply"
+	// Kind "discussion" items always render inline first with their staged read_file
+	// pointer when truncated, even under ManifestOnly; non-discussion items stay
+	// manifest-only; Hydrated: true links are omitted.
 	discBundle := Bundle{
 		Version:  1,
 		RecordID: "KW-DISC",
 		Items: []Item{
-			{ID: "c1", Kind: "comment", Source: "jira", Body: "Owner answer here", StagedFile: "01-c1.md"},
-			{ID: "c2", Kind: "comment", Source: "jira", Body: longReply, StagedFile: "02-c2.md"},
-			{ID: "c3", Kind: "comment", Source: "jira", Body: "Keep this unrelated comment", StagedFile: "03-c3.md"},
-			{ID: "m1", Kind: "mcp", Source: "mcp:docs/search", Body: "Owner answer here", StagedFile: "04-m1.md"},
+			{ID: "c1", Kind: "comment", Source: "jira", Body: "NOISY_COMMENT_BODY", StagedFile: "01-c1.md"},
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Author: "owner", Body: "OWNER_ANSWER_INLINE", Truncated: true, StagedFile: "02-discussion-1.md"},
+			{ID: "m1", Kind: "mcp", Source: "mcp:docs/search", Body: "MCP_BODY", StagedFile: "04-m1.md"},
 		},
 		UnresolvedLinks: []Link{
 			{URL: "https://docs.example.com/done", Host: "docs.example.com", Hydrated: true},
 			{URL: "https://docs.example.com/todo", Host: "docs.example.com", Title: "Pending"},
 		},
 	}
-	discOut := FormatPromptOpts(discBundle, "/tmp/ctx", PromptOptions{
-		ManifestOnly: true,
-		ExcludeDiscussion: []string{
-			"Questions asked:\n1. Mode?\n\nOwner's reply:\nOwner answer here",
-			"Owner's feedback on plan:\n" + longReply[:70] + "…",
-		},
-	})
-	if strings.Contains(discOut, "01-c1.md") || strings.Contains(discOut, "02-c2.md") {
-		t.Fatalf("ExcludeDiscussion failed to omit duplicate native comments:\n%s", discOut)
+	discOut := FormatPromptOpts(discBundle, "/tmp/ctx", PromptOptions{ManifestOnly: true})
+	discIdx := strings.Index(discOut, "Owner Q&A and replan decisions:")
+	ctxIdx := strings.Index(discOut, "Hydrated ticket context:")
+	if discIdx < 0 || ctxIdx < 0 || discIdx >= ctxIdx {
+		t.Fatalf("discussion section must appear before Hydrated ticket context:\n%s", discOut)
 	}
-	if !strings.Contains(discOut, "03-c3.md") || !strings.Contains(discOut, "04-m1.md") {
-		t.Fatalf("ExcludeDiscussion dropped unrelated comment or MCP item:\n%s", discOut)
+	if !strings.Contains(discOut, "OWNER_ANSWER_INLINE") || !strings.Contains(discOut, "/tmp/ctx/02-discussion-1.md") {
+		t.Fatalf("discussion item missing inline body or staged pointer:\n%s", discOut)
+	}
+	if strings.Contains(discOut, "NOISY_COMMENT_BODY") || !strings.Contains(discOut, "01-c1.md") || strings.Contains(discOut, "MCP_BODY") || !strings.Contains(discOut, "04-m1.md") {
+		t.Fatalf("non-discussion items should stay manifest-only:\n%s", discOut)
 	}
 	if strings.Contains(discOut, "docs.example.com/done") || !strings.Contains(discOut, "docs.example.com/todo (not fetched)") {
 		t.Fatalf("External links filter failed:\n%s", discOut)
@@ -578,12 +576,6 @@ func TestLimitsMaxTokensFingerprintInlineAndManifestOnly(t *testing.T) {
 	}
 	if got := FormatPromptOpts(onlyHydrated, "/tmp/ctx", PromptOptions{ManifestOnly: true}); got != "" {
 		t.Fatalf("bundle with only hydrated links rendered %q, want empty", got)
-	}
-	if NewDiscussionMatcher([]string{"   "}) != nil || NewDiscussionMatcher(nil) != nil {
-		t.Fatal("NewDiscussionMatcher(empty/blank) != nil")
-	}
-	if NewDiscussionMatcher([]string{"direct reply"})("") {
-		t.Fatal("discussion matcher matched empty body")
 	}
 
 	// InlineBounded trims optional metadata before touching user attachments and
@@ -871,41 +863,24 @@ func TestInlineBoundedEvictionPriority(t *testing.T) {
 	}
 }
 
-func TestNewDiscussionMatcherTruncation(t *testing.T) {
+func TestInlineBoundedProtectsDiscussionItems(t *testing.T) {
 	t.Parallel()
-	full := strings.Repeat("a", 2500) + " tail"
-	cutReply := full[:2100] // cut() truncates without "…"
-	match := NewDiscussionMatcher([]string{
-		"Questions asked:\n1. Details?\n\nOwner's reply:\n" + full,
-		"Owner's feedback on plan:\n" + cutReply,
-		"Owner's reply:\n" + strings.Repeat("b", 80) + "…",
-	})
-	if match == nil {
-		t.Fatal("expected non-nil matcher")
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-DISC-EVICT",
+		Items: []Item{
+			{ID: "c1", Kind: "comment", Source: "jira", Body: strings.Repeat("c", 600), StagedFile: "01-c1.md"},
+			{ID: "doc1", Kind: "linked_issue", Source: "jira", Body: strings.Repeat("d", 600), StagedFile: "02-doc1.md"},
+			{ID: "m1", Kind: "mcp", Source: "mcp:docs/get", Body: strings.Repeat("m", 600), StagedFile: "03-m1.md"},
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Author: "owner", Body: "KEEP_OWNER_QA_PREVIEW " + strings.Repeat("q", 1200), StagedFile: "04-discussion-1.md"},
+		},
 	}
-	// (a) "…"-truncated comment body matches full discussion reply (>= 64 bytes).
-	if !match(full[:120] + "…") {
-		t.Fatal("expected ellipsis-truncated comment body to match full reply")
+	tight := b.InlineBounded(1400)
+	if len(tight.Items) == 0 || !IsDiscussionItem(tight.Items[len(tight.Items)-1]) {
+		t.Fatalf("expected discussion item to survive eviction last; got=%+v", tight.Items)
 	}
-	// (b) >= 2000-byte cut()-truncated discussion reply (no "…") matches full comment body.
-	if !match(cutReply + " remainder of owner reply") {
-		t.Fatal("expected full comment body to match >=2000-byte cut() reply prefix")
-	}
-	// (c) "…"-suffixed discussion reply matches full comment body.
-	if !match(strings.Repeat("b", 80) + " more text") {
-		t.Fatal("expected full comment body to match ellipsis-truncated reply")
-	}
-	// Short prefix or unrelated body must not match.
-	if match(full[:40] + "…") {
-		t.Fatal("short ellipsis prefix (<64 bytes) should not match")
-	}
-	if match("unrelated owner comment") {
-		t.Fatal("unrelated comment should not match")
-	}
-	if match("   ") {
-		t.Fatal("blank comment should not match")
-	}
-	if NewDiscussionMatcher(nil) != nil || NewDiscussionMatcher([]string{"Owner's reply:\n   "}) != nil {
-		t.Fatal("empty discussion entries should return nil matcher")
+	disc := tight.Items[len(tight.Items)-1]
+	if !strings.HasPrefix(disc.Body, "KEEP_OWNER_QA_PREVIEW") || !disc.Truncated {
+		t.Fatalf("discussion item body should stay inline (tight preview) with Truncated=true, got=%+v", disc)
 	}
 }

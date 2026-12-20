@@ -296,7 +296,18 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 	baseRec := record("Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6")
 	baseRec.PriorPlan = "1. Edit sitemap.go\n2. Add unit test"
 	baseRec.PriorTicket = TicketSnapshot(baseRec.Title, baseRec.Body)
-	baseRec.Discussion = []string{"Questions asked:\n1. Format?\n\nOwner's reply:\nUse RFC3339."}
+	baseRec.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: baseRec.ID,
+		Items: []ctxbundle.Item{{
+			ID:     "discussion-1",
+			Kind:   "discussion",
+			Source: "discussion",
+			Title:  "Open questions & reply #1",
+			Author: "owner",
+			Body:   "Questions asked:\n1. Format?\n\nOwner's reply:\nUse RFC3339.",
+		}},
+	}
 
 	// 1. Q&A-only replan (ticket unchanged): includes PRIOR-PLAN, PRIOR-TARGETS, and DISCUSSION, omits TICKET-DIFF and PRIOR-TICKET.
 	baseRec.PriorTargets = []task.PlanTarget{
@@ -310,8 +321,8 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 	if !strings.Contains(qaMsg, "<<<PRIOR-TARGETS-") || !strings.Contains(qaMsg, "- main.go — symbols: parseFlags, main — why: add --verbose") || !strings.Contains(qaMsg, "- flags_test.go [planned new file] — symbols: TestParseFlags — why: unit test") {
 		t.Fatalf("Q&A message missing PRIOR-TARGETS:\n%s", qaMsg)
 	}
-	if !strings.Contains(qaMsg, "<<<DISCUSSION-") || !strings.Contains(qaMsg, "Use RFC3339.") {
-		t.Fatalf("Q&A message missing DISCUSSION:\n%s", qaMsg)
+	if !strings.Contains(qaMsg, "Owner Q&A and replan decisions:") || !strings.Contains(qaMsg, "Use RFC3339.") {
+		t.Fatalf("Q&A message missing unified discussion section:\n%s", qaMsg)
 	}
 	if strings.Contains(qaMsg, "<<<TICKET-DIFF-") || strings.Contains(qaMsg, "<<<PRIOR-TICKET-") {
 		t.Fatalf("Q&A message duplicated unchanged ticket:\n%s", qaMsg)
@@ -566,49 +577,31 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 	if fallbackMsg := fencedMessage(ctxNoDir, "plan", "FIXED"); !strings.Contains(fallbackMsg, "INLINE_BODY_MARKER") {
 		t.Fatalf("plan fencedMessage without ContextDir should keep bounded inline preview:\n%s", fallbackMsg)
 	}
-	ctxDup := ctxIn
-	ctxDup.Discussion = []string{"Questions asked:\n1. Note?\n\nOwner's reply:\nINLINE_BODY_MARKER"}
-	if dupMsg := fencedMessage(ctxDup, "plan", "FIXED"); strings.Contains(dupMsg, "01-c1.md") {
-		t.Fatalf("plan fencedMessage should exclude duplicate Discussion comment from CONTEXT:\n%s", dupMsg)
-	}
 }
 
-func TestClipDiscussionTailKeep(t *testing.T) {
+func TestPromptRendersUnifiedDiscussionInlineAndStagedPointer(t *testing.T) {
 	t.Parallel()
-	entries := []string{
-		"oldest-round-1 " + strings.Repeat("a", 80),
-		"middle-round-2",
-		"newest-round-3",
+	in := Input{
+		Key:   "KW-42",
+		Title: "Unified Q&A",
+		Context: &ctxbundle.Bundle{
+			Version:  1,
+			RecordID: "KW-42",
+			Items: []ctxbundle.Item{
+				{ID: "c1", Kind: "comment", Source: "jira", Title: "Comment #1", Body: "NOISY_COMMENT", StagedFile: "01-c1.md"},
+				{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Author: "owner", Body: "OWNER_DECISION_INLINE", Truncated: true, StagedFile: "02-discussion-1.md"},
+			},
+		},
+		ContextDir: "/tmp/agy-ctx-42",
 	}
-	got := clipDiscussion(entries, 90)
-	if !strings.HasPrefix(got, "[earlier discussion omitted]\n\n---\n\n") {
-		t.Fatalf("missing omission marker: %q", got)
+	msg := fencedMessage(in, "plan", "ABCD")
+	if strings.Contains(msg, "DISCUSSION-ABCD") {
+		t.Fatalf("separate DISCUSSION fence should be gone:\n%s", msg)
 	}
-	if strings.Contains(got, "oldest-round-1") {
-		t.Fatalf("oldest entry should be dropped: %q", got)
+	if !strings.Contains(msg, "Owner Q&A and replan decisions:") || !strings.Contains(msg, "OWNER_DECISION_INLINE") || !strings.Contains(msg, "/tmp/agy-ctx-42/02-discussion-1.md") {
+		t.Fatalf("discussion item missing inline body or staged pointer:\n%s", msg)
 	}
-	midIdx, newIdx := strings.Index(got, "middle-round-2"), strings.Index(got, "newest-round-3")
-	if midIdx < 0 || newIdx < 0 || midIdx >= newIdx {
-		t.Fatalf("kept entries not chronological: %q", got)
-	}
-	// Single oversized newest entry is tail-clipped preserving end and UTF-8 boundary.
-	single := clipDiscussion([]string{strings.Repeat("x", 60) + "éFINAL-ANSWER"}, 45)
-	if !strings.Contains(single, "FINAL-ANSWER") || len(single) > 45 {
-		t.Fatalf("single oversized tail clip = %q (len %d)", single, len(single))
-	}
-	if tiny := clipDiscussion([]string{"abcdef"}, 3); tiny != "def" {
-		t.Fatalf("tiny cap = %q, want def", tiny)
-	}
-	if got := clipDiscussion([]string{"abcdef"}, 0); got != "" {
-		t.Fatalf("clipDiscussion(0) = %q, want empty", got)
-	}
-	if got := clipDiscussion([]string{"abcdef"}, -5); got != "" {
-		t.Fatalf("clipDiscussion(-5) = %q, want empty", got)
-	}
-	if got := clipTail("abcdef", 0); got != "" {
-		t.Fatalf("clipTail(0) = %q, want empty", got)
-	}
-	if got := clipTail("abcdef", -3); got != "" {
-		t.Fatalf("clipTail(-3) = %q, want empty", got)
+	if strings.Contains(msg, "NOISY_COMMENT") || !strings.Contains(msg, "/tmp/agy-ctx-42/01-c1.md") {
+		t.Fatalf("non-discussion item should remain manifest-only:\n%s", msg)
 	}
 }

@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
-	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -675,8 +673,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		PlanTargets:      task.ClonePlanTargets(rec.PlanTargets),
 		VerificationPlan: rec.VerificationPlan.Clone(),
 		Questions:        cleanTaskQuestions(rec.Questions),
-		Discussion:       slices.Clone(rec.Discussion),
-		Context:          o.loadContext(rec.ID),
+		Context:          ensureDiscussionContext(*rec, o.loadContext(rec.ID)),
 		Resume:           resumed,
 		Budget:           cfg.Budget,
 		NoPR:             rec.NoPR,
@@ -822,13 +819,19 @@ func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store
 				return fmt.Errorf("prepare mirror: %w", err)
 			}
 		}
-		fitTaskContext(&rec.Task)
 		if rec.Task.Kind == task.KindResolve {
+			fitTaskContextPreserveDiscussion(&rec.Task)
 			if !flow.FitResolveTask(&rec.Task) {
-				return fmt.Errorf("resolve task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+				fitTaskContext(&rec.Task)
+				if !flow.FitResolveTask(&rec.Task) {
+					return fmt.Errorf("resolve task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+				}
 			}
-		} else if !taskContextFits(rec.Task) {
-			return fmt.Errorf("task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+		} else {
+			fitTaskContext(&rec.Task)
+			if !taskContextFits(rec.Task) {
+				return fmt.Errorf("task %s exceeds queue item cap (%d bytes)", rec.Task.ID, queue.MaxItem)
+			}
 		}
 		if err := o.Queue.Push(rec.Task); err != nil {
 			return err
@@ -855,47 +858,6 @@ func isHexSHA40(s string) bool {
 		}
 	}
 	return true
-}
-
-func fitTaskContext(t *task.Task) {
-	if t.Context == nil {
-		return
-	}
-	if taskContextFits(*t) {
-		return
-	}
-	for _, limit := range []int{16 << 10, 4 << 10, 1 << 10} {
-		bounded := t.Context.InlineBounded(limit)
-		t.Context = &bounded
-		if taskContextFits(*t) {
-			return
-		}
-	}
-	if len(t.Context.Attachments) > 0 {
-		trimmed := ctxbundle.Bundle{
-			Version:     1,
-			RecordID:    t.Context.RecordID,
-			Attachments: slices.Clone(t.Context.Attachments),
-		}
-		t.Context = &trimmed
-		if taskContextFits(*t) {
-			return
-		}
-	}
-	t.Context = nil
-}
-
-func taskContextFits(t task.Task) bool {
-	item := queue.Item{Task: t, Enqueued: t.Issued, Claims: 3}
-	b, err := queue.EncodeItem(item)
-	if err != nil || len(b) > queue.MaxItem {
-		return false
-	}
-	if t.Context == nil {
-		return true
-	}
-	cb, err := json.Marshal(t.Context)
-	return err == nil && len(cb) <= ctxbundle.MaxInlineJSONBytes
 }
 
 func closePR(rec *store.Record, state flow.PRState, now time.Time) bool {

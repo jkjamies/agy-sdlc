@@ -1204,15 +1204,15 @@ func TestAsyncPoolEdgeBranches(t *testing.T) {
 	defer p7.Close()
 	e7.o.Pool = p7
 	snap7 := snapshotTicket(e7.src.tickets["KW-12"])
-	r7 := store.Record{ID: "KW-12", State: store.Triaged, Kind: "bugfix", Risk: "low", Discussion: []string{"d1"}, Ticket: e7.src.tickets["KW-12"]}
+	r7 := store.Record{ID: "KW-12", State: store.Triaged, Kind: "bugfix", Risk: "low", DiscussionRev: 2, DiscussionRounds: []store.DiscussionRound{{ID: "discussion-1", Reply: "d1"}}, Ticket: e7.src.tickets["KW-12"]}
 	if e7.o.modelResultMatches(r7, modelResult{id: "KW-12", kind: store.Found, snap: snap7}) {
 		t.Fatal("modelResultMatches accepted wrong state")
 	}
-	if e7.o.modelResultMatches(r7, modelResult{id: "KW-12", kind: store.Triaged, snap: snap7, recKind: "feature", recRisk: "low", disc: []string{"d1"}}) {
+	if e7.o.modelResultMatches(r7, modelResult{id: "KW-12", kind: store.Triaged, snap: snap7, recKind: "feature", recRisk: "low", discRev: 2}) {
 		t.Fatal("modelResultMatches accepted mismatched Kind")
 	}
-	if e7.o.modelResultMatches(r7, modelResult{id: "KW-12", kind: store.Triaged, snap: snap7, recKind: "bugfix", recRisk: "low", disc: []string{"other"}}) {
-		t.Fatal("modelResultMatches accepted mismatched Discussion")
+	if e7.o.modelResultMatches(r7, modelResult{id: "KW-12", kind: store.Triaged, snap: snap7, recKind: "bugfix", recRisk: "low", discRev: 1}) {
+		t.Fatal("modelResultMatches accepted mismatched DiscussionRev")
 	}
 	p7.mu.Lock()
 	p7.results = append(p7.results, modelResult{id: "NO-SUCH-RECORD", kind: store.Found, snap: snap7})

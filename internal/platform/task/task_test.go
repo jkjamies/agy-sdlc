@@ -38,7 +38,7 @@ func TestValidate(t *testing.T) {
 	}
 	resumed := ok
 	resumed.Resume = true
-	resumed.Discussion = []string{"Questions asked:\n1. Which port?\n\nOwner's reply:\n8080"}
+	resumed.Context = &ctxbundle.Bundle{Version: 1, RecordID: "T-1", Items: []ctxbundle.Item{{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: "Questions asked:\n1. Which port?\n\nOwner's reply:\n8080"}}}
 	if err := resumed.Validate(); err != nil {
 		t.Fatalf("valid resumed task rejected: %v", err)
 	}

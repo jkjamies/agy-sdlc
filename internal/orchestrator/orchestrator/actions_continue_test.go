@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -47,7 +49,7 @@ func TestContinueResumesFromSavedPatchPreservingPlanAndDiscussionWithoutReapprov
 	}
 	e.tick(t) // Approval -> Queued (posts pickup note #2)
 	firstQueued := e.want(t, store.Queued)
-	if firstQueued.Task.Resume || len(firstQueued.Task.Discussion) != 1 {
+	if firstQueued.Task.Resume || firstQueued.Task.Context == nil || !slices.ContainsFunc(firstQueued.Task.Context.Items, ctxbundle.IsDiscussionItem) {
 		t.Fatalf("first task = %+v", firstQueued.Task)
 	}
 	e.uses("KW-12", 750_000, 1)
@@ -80,7 +82,7 @@ func TestContinueResumesFromSavedPatchPreservingPlanAndDiscussionWithoutReapprov
 
 	e.tick(t) // Planned -> Queued directly (no Approval, no new ticket comment)
 	queued := e.want(t, store.Queued)
-	if !queued.Task.Resume || queued.Task.Plan != planned.Plan || len(queued.Task.Discussion) != 1 || queued.Reason != "handed to the worker, continuing from the last run's patch" {
+	if !queued.Task.Resume || queued.Task.Plan != planned.Plan || queued.Task.Context == nil || !slices.ContainsFunc(queued.Task.Context.Items, ctxbundle.IsDiscussionItem) || queued.Reason != "handed to the worker, continuing from the last run's patch" {
 		t.Fatalf("continued task = %+v, reason = %q", queued.Task, queued.Reason)
 	}
 	if len(e.src.comments) != commentsBefore {

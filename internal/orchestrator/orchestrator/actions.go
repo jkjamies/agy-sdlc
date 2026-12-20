@@ -44,7 +44,8 @@ func (o *Orchestrator) Retry(id string) error {
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
 	rec.Repro = nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
-	rec.Questions, rec.Discussion = nil, nil
+	rec.Questions = nil
+	rec.ClearDiscussion()
 	rec.KeepPlan = false
 	rec.Task = task.Task{}
 	rec.Move(store.Found, "retried by the owner", o.Now())

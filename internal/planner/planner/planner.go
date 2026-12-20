@@ -125,7 +125,6 @@ type Input struct {
 	PriorTicket           string
 	PriorTargets          []task.PlanTarget
 	PriorVerificationPlan *uiverify.Plan
-	Discussion            []string
 	Context               *ctxbundle.Bundle
 	ContextDir            string
 	HydrateScope          HydrateScope

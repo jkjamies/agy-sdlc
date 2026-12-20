@@ -254,22 +254,24 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 	ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 	sourcesFn := sourcesWithHTTP(e.orchPath, c, reg, e.registry, e.applySingleLoginOverride, e.passRepoResolver, e.jiraHTTP)
 	plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
+	table := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}
 	fallbackHyd := newUnifiedHydrator(unifiedHydratorOptions{
-		orchPath:    e.orchPath,
-		baseConfig:  c,
-		ctxStore:    ctxStore,
-		sourcesFn:   sourcesFn,
-		ghAPIFor:    e.githubAPIForRepo,
-		localBlob:   localBlobLookup(e.repoConfigs, dirs.Outputs.State),
-		catalogPath: hydrator.MCPCatalogPath(dirs.Own),
-		plansDir:    plansDir,
-		stateRoot:   dirs.Outputs.State,
-		ownRoot:     dirs.Own,
-		chooseModel: e.agentModel,
-		sandbox:     true,
+		orchPath:       e.orchPath,
+		baseConfig:     c,
+		ctxStore:       ctxStore,
+		sourcesFn:      sourcesFn,
+		ghAPIFor:       e.githubAPIForRepo,
+		localBlob:      localBlobLookup(e.repoConfigs, dirs.Outputs.State),
+		loadDiscussion: loadDiscussionFromTable(table),
+		catalogPath:    hydrator.MCPCatalogPath(dirs.Own),
+		plansDir:       plansDir,
+		stateRoot:      dirs.Outputs.State,
+		ownRoot:        dirs.Own,
+		chooseModel:    e.agentModel,
+		sandbox:        true,
 	})
 	o := &orchestrator.Orchestrator{
-		Table:               store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
+		Table:               table,
 		Queue:               queue.Dir{Root: e.queueDir, Lock: e.queueLock},
 		GitHub:              githubFlows{reg: reg, loadReg: e.registry, loginOf: e.applySingleLoginOverride, repos: repos, dirs: dirs},
 		Sources:             sourcesFn,
@@ -303,6 +305,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		BranchExistsFor: e.branchExistsFor,
 		PrepareMirror:   e.prepareMirror(dirs.Outputs.State),
 		Hydrate:         fallbackHyd.fallbackFunc(),
+		StageDiscussion: ctxStore.StageDiscussionRound,
 		LoadContext:     loadCachedContext(ctxStore),
 		ReproDir:        dirs.ReproDir,
 	}

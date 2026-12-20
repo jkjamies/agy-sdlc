@@ -768,15 +768,18 @@ open questions).` and quotes the plan.
   has open questions (`rec.Questions`) and a non-zero `AskedAt`,
   any other non-empty comment from the owner after `AskedAt` (excluding the
   agent's own notes and malformed `/approve` or `/replan` comments) is recorded
-  in `rec.Discussion` along with the questions asked (capping question text
-  first so the owner's reply is preserved within `maxDiscussionRound`), clears
+  in `rec.DiscussionRounds` (scrubbed separately for questions and reply, capped
+  at `1 MiB` raw, staged losslessly as an immutable fenced file via
+  `Orchestrator.StageDiscussion` without touching `bundle.json`, carrying a
+  `4 KiB` inline preview in `Reply`, captured comment IDs in `CommentIDs`, and
+  a monotonic `DiscussionRev` guard), clears
   `Questions`, `AskedAt`, and `AskedLocalAt`, increments `Replans` (up to
   `maxReplans`, 5), and sends the record
   back to `triaged` so `GrillPlan` runs a fresh `agy` session with the answers.
   Whether or not open questions exist, an owner comment starting with `/replan`
-  (with optional feedback) appends the feedback to `rec.Discussion` and sends
+  (with optional feedback) appends a `DiscussionRound` and sends
   the record back to `triaged` the same way; `--reset` / **Start over** clears
-  both `Questions` and `Discussion` (and `Plan`). A
+  `Questions`, `Plan`, and calls `ClearDiscussion()` (advancing `DiscussionRev`). A
   quote of `/approve`, an example in code, a comment someone else edited, and on
   GitHub any edited comment or one an app posted for the owner, don't count
   ([tickets](/modules/tickets.md)). An approval never carries over to a later

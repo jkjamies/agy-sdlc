@@ -79,6 +79,7 @@ type jiraHydrateIssue struct {
 		} `json:"status"`
 		Comment struct {
 			Comments []struct {
+				ID           string          `json:"id"`
 				Author       *jiraUser       `json:"author"`
 				UpdateAuthor *jiraUser       `json:"updateAuthor"`
 				Body         json.RawMessage `json:"body"`
@@ -227,7 +228,7 @@ func (j *Jira) fetchLinkedIssue(ctx context.Context, key, relation string) (Jira
 		}
 		created, _ := jiraTime(c.Created)
 		mine := j.owner != "" && c.Author != nil && c.Author.AccountID == j.owner && (c.UpdateAuthor == nil || c.UpdateAuthor.AccountID == j.owner)
-		comments = append(comments, Remark{ByOwner: mine, Body: body, Created: created})
+		comments = append(comments, Remark{ID: strings.TrimSpace(c.ID), ByOwner: mine, Body: body, Created: created})
 		links = append(links, cLinks...)
 	}
 	return JiraLinkedIssue{
@@ -371,6 +372,7 @@ func (j *Jira) commentsWithLinks(ctx context.Context, key string, since time.Tim
 		var resp struct {
 			Total    int `json:"total"`
 			Comments []struct {
+				ID           string          `json:"id"`
 				Author       *jiraUser       `json:"author"`
 				UpdateAuthor *jiraUser       `json:"updateAuthor"`
 				Body         json.RawMessage `json:"body"`
@@ -395,7 +397,7 @@ func (j *Jira) commentsWithLinks(ctx context.Context, key string, since time.Tim
 			}
 			mine := c.Author != nil && c.Author.AccountID == owner && (c.UpdateAuthor == nil || c.UpdateAuthor.AccountID == owner)
 			body, cLinks, _ := adfExtract(c.Body)
-			out = append(out, Remark{ByOwner: mine, Body: body, Created: created})
+			out = append(out, Remark{ID: strings.TrimSpace(c.ID), ByOwner: mine, Body: body, Created: created})
 			links = append(links, cLinks...)
 		}
 		last := len(resp.Comments) < jiraCommentPage || (resp.Total > 0 && (page+1)*jiraCommentPage >= resp.Total)

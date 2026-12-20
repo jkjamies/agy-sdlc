@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,19 +166,19 @@ func TestEvaluateTicketRemarksAndEditInvalidation(t *testing.T) {
 	t.Parallel()
 	askedAt := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	remarks := []tickets.Remark{
-		{ByOwner: false, Created: askedAt.Add(time.Minute), Body: "/approve"},
-		{ByOwner: true, Created: askedAt, Body: "/approve"},
-		{ByOwner: true, Created: askedAt.Add(2 * time.Minute), Body: askWithQuestions},
-		{ByOwner: true, Created: askedAt.Add(3 * time.Minute), Body: "Use option 2."},
-		{ByOwner: true, Created: askedAt.Add(4 * time.Minute), Body: "/replan focus on errors"},
+		{ID: "1", ByOwner: false, Created: askedAt.Add(time.Minute), Body: "/approve"},
+		{ID: "2", ByOwner: true, Created: askedAt, Body: "/approve"},
+		{ID: "3", ByOwner: true, Created: askedAt.Add(2 * time.Minute), Body: askWithQuestions},
+		{ID: "4", ByOwner: true, Created: askedAt.Add(3 * time.Minute), Body: "Use option 2."},
+		{ID: "5", ByOwner: true, Created: askedAt.Add(4 * time.Minute), Body: "/replan focus on errors"},
 	}
-	approved, reply := evaluateTicketRemarks(remarks, askedAt, true)
-	if approved || reply != "Use option 2.\n\nfocus on errors" {
-		t.Fatalf("evaluateTicketRemarks = (%v, %q)", approved, reply)
+	approved, reply, commentIDs := evaluateTicketRemarks(remarks, askedAt, true)
+	if approved || reply != "Use option 2.\n\nfocus on errors" || !slices.Equal(commentIDs, []string{"4", "5"}) {
+		t.Fatalf("evaluateTicketRemarks = (%v, %q, %v)", approved, reply, commentIDs)
 	}
-	approved, reply = evaluateTicketRemarks([]tickets.Remark{{ByOwner: true, Created: askedAt.Add(time.Minute), Body: "/approve"}}, askedAt, false)
-	if !approved || reply != "" {
-		t.Fatalf("evaluateTicketRemarks approve = (%v, %q)", approved, reply)
+	approved, reply, commentIDs = evaluateTicketRemarks([]tickets.Remark{{ID: "6", ByOwner: true, Created: askedAt.Add(time.Minute), Body: "/approve"}}, askedAt, false)
+	if !approved || reply != "" || len(commentIDs) != 0 {
+		t.Fatalf("evaluateTicketRemarks approve = (%v, %q, %v)", approved, reply, commentIDs)
 	}
 
 	rec := store.Record{

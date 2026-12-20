@@ -103,6 +103,8 @@ func TriggerLabel(src Source) string {
 
 // Remark is one comment on a ticket. Its body is untrusted.
 type Remark struct {
+	// ID is the ticket system's stable identifier for this comment when available.
+	ID string
 	// ByOwner is true only for a comment the owner wrote and nobody else
 	// changed. Each source checks what its system shows.
 	ByOwner bool

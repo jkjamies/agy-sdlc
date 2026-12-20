@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,9 +30,25 @@ type Ticket struct {
 
 // Remark is one pre-pickup comment on a ticket.
 type Remark struct {
+	ID      string
 	ByOwner bool
 	Body    string
 	Created time.Time
+}
+
+// DiscussionRound carries one owner Q&A or /replan round recorded by the
+// orchestrator approval loop.
+type DiscussionRound struct {
+	ID         string
+	AskedAt    time.Time
+	At         time.Time
+	CommentIDs []string
+	Questions  []string
+	Reply      string
+	Truncated  bool
+	StagedFile string
+	SHA256     string
+	Size       int64
 }
 
 // LinkRef is a structured hyperlink discovered in ticket content.
@@ -156,29 +171,31 @@ type GitHubRefSource interface {
 	ResolveURLs(ctx context.Context, urls []string) (GitHubRefData, error)
 }
 
-// Input bundles the ticket descriptor, optional source readers, and discussion text for Hydrate.
+// Input bundles the ticket descriptor, optional source readers, and discussion rounds for Hydrate.
 type Input struct {
-	Ticket     Ticket
-	Jira       JiraSource
-	GitHub     GitHubSource
-	GitHubRefs GitHubRefSource
-	ExtraTexts []string
-	Discussion []string
+	Ticket           Ticket
+	Jira             JiraSource
+	GitHub           GitHubSource
+	GitHubRefs       GitHubRefSource
+	ExtraTexts       []string
+	DiscussionRounds []DiscussionRound
+	LegacyDiscussion []string
 }
 
 // AllInput bundles native source readers and optional Layer 2 MCP options for
 // a single post-route black-box HydrateAll pass.
 type AllInput struct {
-	Ticket     Ticket
-	Jira       JiraSource
-	GitHub     GitHubSource
-	GitHubRefs GitHubRefSource
-	ExtraTexts []string
-	Scope      MCPScope
-	Checkout   string
-	ContextDir string
-	RepoFiles  []string
-	Discussion []string
+	Ticket           Ticket
+	Jira             JiraSource
+	GitHub           GitHubSource
+	GitHubRefs       GitHubRefSource
+	ExtraTexts       []string
+	Scope            MCPScope
+	Checkout         string
+	ContextDir       string
+	RepoFiles        []string
+	DiscussionRounds []DiscussionRound
+	LegacyDiscussion []string
 }
 
 // Hydrator fetches, scrubs, caches, and bounds native ticket context.
@@ -249,18 +266,23 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 	}
 	cachedAtt := indexCachedAttachments(h.Store, rec.RecordID, existing)
 	pass := &nativePass{
-		ticket:          rec,
-		existing:        existing,
-		haveExisting:    haveExisting,
-		dl:              &downloadState{limits: limits, attDir: attDir, cached: cachedAtt},
-		knownURLs:       knownURLs,
-		bundle:          &b,
-		discussionMatch: ctxbundle.NewDiscussionMatcher(in.Discussion),
+		ticket:              rec,
+		existing:            existing,
+		haveExisting:        haveExisting,
+		dl:                  &downloadState{limits: limits, attDir: attDir, cached: cachedAtt},
+		knownURLs:           knownURLs,
+		bundle:              &b,
+		capturedCommentIDs:  map[string]bool{},
+		capturedReplyBodies: map[string]bool{},
 	}
 	pass.addTextLinks(rec.Body, "ticket")
 	for _, extra := range in.ExtraTexts {
 		pass.addTextLinks(extra, "discussion")
 	}
+	// Stage immutable discussion items and record captured comment IDs BEFORE
+	// reading live ticket remarks so post-hoc edits on captured comments cannot
+	// smuggle URLs or duplicate Q&A rounds.
+	h.addDiscussionItems(rec.RecordID, in.DiscussionRounds, in.LegacyDiscussion, pass)
 
 	switch {
 	case rec.Source == task.SourceJira && in.Jira != nil:
@@ -278,6 +300,9 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 		b.Warnings = append(b.Warnings, redactText("overflow staging: "+err.Error()))
 	}
 	b.Attachments = dedupeAttachments(b.Attachments)
+	if err := ctx.Err(); err != nil {
+		return ctxbundle.Bundle{}, err
+	}
 	if err := h.Store.Save(rec.RecordID, b); err != nil {
 		return ctxbundle.Bundle{}, err
 	}
@@ -285,19 +310,19 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 }
 
 // HydrateAll runs Layer 1 deterministic native hydration followed by Layer 2
-// opt-in read-only MCP hydration in a single black-box pass. Discussion entries
-// are folded into ExtraTexts so URLs added during Q&A or /replan are extracted
-// natively, owner remarks already in Discussion are not duplicated as comment
-// items, and Layer 2 fast-skips with zero tokens when no MCP tools are
-// enabled or Bundle.MCPFingerprint is unchanged.
+// opt-in read-only MCP hydration in a single black-box pass. Discussion rounds
+// are materialized directly as unified Kind "discussion" items (reading full
+// immutable text from disk when staged), and Layer 2 fast-skips with zero
+// tokens when no MCP tools are enabled or Bundle.MCPFingerprint is unchanged.
 func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle, *MCPTelemetry, error) {
 	b, err := h.Hydrate(ctx, Input{
-		Ticket:     in.Ticket,
-		Jira:       in.Jira,
-		GitHub:     in.GitHub,
-		GitHubRefs: in.GitHubRefs,
-		ExtraTexts: slices.Concat(in.ExtraTexts, in.Discussion),
-		Discussion: in.Discussion,
+		Ticket:           in.Ticket,
+		Jira:             in.Jira,
+		GitHub:           in.GitHub,
+		GitHubRefs:       in.GitHubRefs,
+		ExtraTexts:       in.ExtraTexts,
+		DiscussionRounds: in.DiscussionRounds,
+		LegacyDiscussion: in.LegacyDiscussion,
 	})
 	if err != nil {
 		return ctxbundle.Bundle{}, nil, err
@@ -307,8 +332,131 @@ func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle
 		Checkout:   in.Checkout,
 		ContextDir: in.ContextDir,
 		RepoFiles:  in.RepoFiles,
-		Discussion: in.Discussion,
 	})
+}
+
+func formatHydratorDiscussionRound(rd DiscussionRound, replyOverride string) string {
+	reply := strings.TrimSpace(replyOverride)
+	if reply == "" {
+		reply = strings.TrimSpace(rd.Reply)
+	}
+	if len(rd.Questions) == 0 {
+		if reply == "" {
+			return ""
+		}
+		return "Owner's feedback on plan:\n" + reply
+	}
+	var qb strings.Builder
+	qb.WriteString("Questions asked:\n")
+	for i, q := range rd.Questions {
+		if i > 0 {
+			qb.WriteByte('\n')
+		}
+		fmt.Fprintf(&qb, "%d. %s", i+1, strings.TrimSpace(q))
+	}
+	qb.WriteString("\n\nOwner's reply:\n")
+	qb.WriteString(reply)
+	return qb.String()
+}
+
+func (h Hydrator) addDiscussionItems(recordID string, rounds []DiscussionRound, legacy []string, p *nativePass) {
+	if len(rounds) > 0 {
+		for i, rd := range rounds {
+			id := cmpOr(strings.TrimSpace(rd.ID), fmt.Sprintf("discussion-%d", i+1))
+			fullText := ""
+			if rd.StagedFile != "" && h.Store.Root != "" {
+				if staged, ok := h.Store.ReadDiscussionRound(recordID, rd.StagedFile); ok && staged != "" {
+					fullText = staged
+				}
+			}
+			if fullText == "" {
+				fullText = formatHydratorDiscussionRound(rd, "")
+			}
+			if fullText == "" {
+				continue
+			}
+			fullText = redactText(fullText)
+			p.addTextLinks(fullText, "discussion")
+			for _, cid := range rd.CommentIDs {
+				if trimmed := strings.TrimSpace(cid); trimmed != "" {
+					p.capturedCommentIDs[trimmed] = true
+				}
+			}
+			if trimmedReply := strings.TrimSpace(redactText(rd.Reply)); trimmedReply != "" && !rd.Truncated {
+				p.capturedReplyBodies[trimmedReply] = true
+			}
+			body := fullText
+			truncated := rd.Truncated
+			if len(body) > ctxbundle.DiscussionInlineBytes {
+				body = clipUTF8(body, ctxbundle.DiscussionInlineBytes) + "…"
+				truncated = true
+			}
+			title := fmt.Sprintf("Discussion round #%d", i+1)
+			if len(rd.Questions) > 0 {
+				title = fmt.Sprintf("Open questions & reply #%d", i+1)
+			}
+			stagedFile := ""
+			if rd.StagedFile != "" && ctxbundle.ValidAttachmentName(rd.StagedFile) && rd.SHA256 != "" && h.Store.AttachmentExists(recordID, rd.StagedFile) {
+				stagedFile = rd.StagedFile
+				p.bundle.Attachments = append(p.bundle.Attachments, ctxbundle.Attachment{
+					Name:     rd.StagedFile,
+					OrigName: id + ".md",
+					SourceID: "overflow:" + id,
+					Source:   "discussion",
+					MIME:     "text/markdown",
+					Kind:     "text",
+					Size:     rd.Size,
+					SHA256:   rd.SHA256,
+					Fenced:   true,
+					Summary:  title,
+				})
+			}
+			p.bundle.Items = append(p.bundle.Items, ctxbundle.Item{
+				ID:         id,
+				Kind:       "discussion",
+				Source:     "discussion",
+				Title:      title,
+				Author:     "owner",
+				Created:    rd.At,
+				Body:       body,
+				Truncated:  truncated,
+				StagedFile: stagedFile,
+			})
+		}
+		return
+	}
+	for i, raw := range legacy {
+		fullText := redactText(strings.TrimSpace(raw))
+		if fullText == "" {
+			continue
+		}
+		p.addTextLinks(fullText, "discussion")
+		p.capturedReplyBodies[fullText] = true
+		if _, after, ok := strings.Cut(fullText, "\n\nOwner's reply:\n"); ok {
+			if r := strings.TrimSpace(after); r != "" {
+				p.capturedReplyBodies[r] = true
+			}
+		} else if after, ok := strings.CutPrefix(fullText, "Owner's feedback on plan:\n"); ok {
+			if r := strings.TrimSpace(after); r != "" {
+				p.capturedReplyBodies[r] = true
+			}
+		}
+		body := fullText
+		truncated := false
+		if len(body) > ctxbundle.DiscussionInlineBytes {
+			body = clipUTF8(body, ctxbundle.DiscussionInlineBytes) + "…"
+			truncated = true
+		}
+		p.bundle.Items = append(p.bundle.Items, ctxbundle.Item{
+			ID:        fmt.Sprintf("discussion-%d", i+1),
+			Kind:      "discussion",
+			Source:    "discussion",
+			Title:     fmt.Sprintf("Discussion round #%d", i+1),
+			Author:    "owner",
+			Body:      body,
+			Truncated: truncated,
+		})
+	}
 }
 
 type linkCandidate struct {
@@ -318,14 +466,15 @@ type linkCandidate struct {
 }
 
 type nativePass struct {
-	ticket          Ticket
-	existing        ctxbundle.Bundle
-	haveExisting    bool
-	dl              *downloadState
-	knownURLs       map[string]bool
-	links           []linkCandidate
-	bundle          *ctxbundle.Bundle
-	discussionMatch func(string) bool
+	ticket              Ticket
+	existing            ctxbundle.Bundle
+	haveExisting        bool
+	dl                  *downloadState
+	knownURLs           map[string]bool
+	links               []linkCandidate
+	bundle              *ctxbundle.Bundle
+	capturedCommentIDs  map[string]bool
+	capturedReplyBodies map[string]bool
 }
 
 func (p *nativePass) addLink(rawURL, title, source string) {
@@ -355,14 +504,21 @@ func (p *nativePass) restoreExisting() {
 func addRemarkItems(source, agentMarker string, remarks []Remark, p *nativePass) {
 	idx := 0
 	for _, r := range remarks {
+		// Check captured comment IDs BEFORE extracting URLs so a post-hoc edit
+		// on an already-captured comment cannot smuggle new links into hydration.
+		if id := strings.TrimSpace(r.ID); id != "" && p.capturedCommentIDs[id] {
+			continue
+		}
 		if isAgentTicketComment(r.Body, agentMarker) {
 			continue
 		}
 		body := redactText(strings.TrimSpace(r.Body))
-		p.addTextLinks(body, source+"-comment")
-		if r.ByOwner && p.discussionMatch != nil && p.discussionMatch(body) {
+		// Exact trimmed-body fallback applies only when the ticket source
+		// omitted a stable comment ID (e.g. legacy records or minimal fakes).
+		if strings.TrimSpace(r.ID) == "" && r.ByOwner && p.capturedReplyBodies[body] {
 			continue
 		}
+		p.addTextLinks(body, source+"-comment")
 		idx++
 		author := "commenter"
 		if r.ByOwner {

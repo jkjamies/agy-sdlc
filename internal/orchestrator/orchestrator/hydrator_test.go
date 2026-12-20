@@ -48,7 +48,7 @@ func TestOrchestratorHydrationAndRecycling(t *testing.T) {
 	e.o.Hydrate = func(_ context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error) {
 		hydrateCalls++
 		gotScopes = append(gotScopes, scope)
-		gotDiscussions = append(gotDiscussions, slices.Clone(rec.Discussion))
+		gotDiscussions = append(gotDiscussions, rec.EffectiveDiscussion())
 		cp := cached.Clone()
 		cp.RecordID = rec.ID
 		return &cp, nil, "", nil
@@ -297,8 +297,8 @@ func TestOrchestratorUnifiedHydrationSyncAndAsync(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			hydrateCalls++
-			if len(rec.Discussion) > lastDiscLen {
-				lastDiscLen = len(rec.Discussion)
+			if rec.DiscussionCount() > lastDiscLen {
+				lastDiscLen = rec.DiscussionCount()
 				cached.UnresolvedLinks = append(cached.UnresolvedLinks, ctxbundle.Link{URL: "https://docs.example.com/replan", Host: "docs.example.com"})
 			}
 			out := cached.Clone()

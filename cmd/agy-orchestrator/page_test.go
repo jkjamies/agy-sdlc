@@ -957,15 +957,37 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctxStore := hydrator.Store{Root: filepath.Join(e.stateRoot, "context")}
+	stagedDisc, discSHA, discSize, err := ctxStore.StageDiscussionRound("KW-1", "discussion-1", "Questions asked:\n1. Mode?\n\nOwner's reply:\n"+strings.Repeat("x", ctxbundle.DiscussionInlineBytes+100)+" FULL-STAGED-DISC-TAIL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kw1Rec, _, err := table.Get("KW-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kw1Rec.DiscussionRounds = []store.DiscussionRound{{
+		ID:         "discussion-1",
+		Questions:  []string{"Mode?"},
+		Reply:      strings.Repeat("x", ctxbundle.DiscussionInlineBytes),
+		Truncated:  true,
+		StagedFile: stagedDisc,
+		SHA256:     discSHA,
+		Size:       discSize,
+	}}
+	if err := table.Put(kw1Rec); err != nil {
+		t.Fatal(err)
+	}
 	err = ctxStore.Save("KW-1", ctxbundle.Bundle{
 		Version:  1,
 		RecordID: "KW-1",
 		Items: []ctxbundle.Item{
 			{ID: "jira-1", Kind: "jira", Source: "jira", Title: "Desc", Body: "details"},
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Body: "preview", Truncated: true, StagedFile: stagedDisc},
 			{ID: "mcp-1", Kind: "mcp", Source: "mcp:docs/search_docs", Title: "Spec", Body: "spec"},
 		},
 		Attachments: []ctxbundle.Attachment{
 			{Name: "trace.log", Kind: "text", SHA256: strings.Repeat("a", 64)},
+			{Name: stagedDisc, SourceID: "overflow:discussion-1", Kind: "text", SHA256: discSHA, Size: discSize, Fenced: true},
 		},
 		UnresolvedLinks: []ctxbundle.Link{
 			{URL: "https://docs.example.com/ok", Host: "docs.example.com", Hydrated: true},
@@ -1011,6 +1033,7 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		`1 item · 1 file`,
 		`1/2 · warn`,
 		`warning`,
+		`FULL-STAGED-DISC-TAIL`,
 	} {
 		if !strings.Contains(bodyStr, want) {
 			t.Errorf("/api/records/KW-1 missing %q:\n%s", want, bodyStr)
