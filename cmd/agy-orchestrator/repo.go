@@ -23,7 +23,7 @@ const (
 	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo verify NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh]"
 	repoSyncUsage             = "usage: agy-orchestrator repo sync [--account ID] [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--coderabbit-pr=true|false] [--coderabbit-min-severity all|minor|major|critical] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
 	repoCodeRabbitDeepUsage   = "usage: agy-orchestrator repo coderabbit-deep NAME on|off"
@@ -175,44 +175,48 @@ func (w *wordList) Set(v string) error {
 }
 
 type repoSetFlags struct {
-	account          *string
-	base             *string
-	cloneURL         *string
-	setupCommands    commandList
-	checks           checkList
-	reviewers        wordList
-	ignore           wordList
-	noIgnore         *bool
-	sandbox          *bool
-	coderabbit       *bool
-	coderabbitDeep   *bool
-	coderabbitVerify *bool
-	model            *string
-	maxCheckFixes    *int
-	minorThreshold   *int
-	maxTokens        *int64
-	maxDuration      *time.Duration
-	spendTokens      *int64
-	spendReviews     *int
+	account               *string
+	base                  *string
+	cloneURL              *string
+	setupCommands         commandList
+	checks                checkList
+	reviewers             wordList
+	ignore                wordList
+	noIgnore              *bool
+	sandbox               *bool
+	coderabbit            *bool
+	coderabbitDeep        *bool
+	coderabbitVerify      *bool
+	coderabbitPR          *bool
+	coderabbitMinSeverity *string
+	model                 *string
+	maxCheckFixes         *int
+	minorThreshold        *int
+	maxTokens             *int64
+	maxDuration           *time.Duration
+	spendTokens           *int64
+	spendReviews          *int
 }
 
 func bindRepoSetFlags(fs *flag.FlagSet) *repoSetFlags {
 	f := &repoSetFlags{
-		account:          fs.String("account", "", "GitHub account ID to bind this repository to"),
-		base:             fs.String("base", "", "the branch its pull requests go to"),
-		cloneURL:         fs.String("clone-url", "", "where to clone it from, over SSH"),
-		noIgnore:         fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks"),
-		sandbox:          fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets"),
-		coderabbit:       fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you"),
-		coderabbitDeep:   fs.Bool("coderabbit-deep", true, "run the local CLI review with --deep (full PR review policy); false runs a standard diff-focused CLI review"),
-		coderabbitVerify: fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per medium/high-risk ready pull request (CodeRabbit-side Verify setup is configured manually per project)"),
-		model:            fs.String("model", "", "the agy model for it"),
-		maxCheckFixes:    fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes)),
-		minorThreshold:   fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, fmt.Sprintf("minor findings that start a local fix round when no blocking finding remains (%d..%d, 0 disables; default %d)", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold, repoconfig.DefaultMinorThreshold)),
-		maxTokens:        fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, fmt.Sprintf("input + output token cap per run (%d..%d; default %d)", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens, repoconfig.DefaultMaxTokens)),
-		maxDuration:      fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)"),
-		spendTokens:      fs.Int64("spend-tokens", repoconfig.DefaultSpendTokens, fmt.Sprintf("ticket-wide token spend cap across runs (%d..%d; default %d)", repoconfig.MinSpendTokens, repoconfig.MaxSpendTokens, repoconfig.DefaultSpendTokens)),
-		spendReviews:     fs.Int("spend-reviews", repoconfig.DefaultSpendReviews, fmt.Sprintf("ticket-wide CodeRabbit CLI review cap across runs (%d..%d; default %d)", repoconfig.MinSpendReviews, repoconfig.MaxSpendReviews, repoconfig.DefaultSpendReviews)),
+		account:               fs.String("account", "", "GitHub account ID to bind this repository to"),
+		base:                  fs.String("base", "", "the branch its pull requests go to"),
+		cloneURL:              fs.String("clone-url", "", "where to clone it from, over SSH"),
+		noIgnore:              fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks"),
+		sandbox:               fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets"),
+		coderabbit:            fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you"),
+		coderabbitDeep:        fs.Bool("coderabbit-deep", true, "run the local CLI review with --deep (full PR review policy); false runs a standard diff-focused CLI review"),
+		coderabbitVerify:      fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per medium/high-risk ready pull request (CodeRabbit-side Verify setup is configured manually per project)"),
+		coderabbitPR:          fs.Bool("coderabbit-pr", true, "post @coderabbitai review on ready heads and wait for CodeRabbit PR review; false skips PR review while keeping local CLI review"),
+		coderabbitMinSeverity: fs.String("coderabbit-min-severity", "", "minimum CodeRabbit PR thread severity to fix: all, minor, major, or critical (all or empty clears the floor)"),
+		model:                 fs.String("model", "", "the agy model for it"),
+		maxCheckFixes:         fs.Int("max-check-fixes", repoconfig.DefaultCheckFixes, fmt.Sprintf("consecutive check-repair turns before a CodeRabbit review (%d..%d; default %d)", repoconfig.MinCheckFixes, repoconfig.MaxCheckFixes, repoconfig.DefaultCheckFixes)),
+		minorThreshold:        fs.Int("minor-threshold", repoconfig.DefaultMinorThreshold, fmt.Sprintf("minor findings that start a local fix round when no blocking finding remains (%d..%d, 0 disables; default %d)", repoconfig.MinMinorThreshold, repoconfig.MaxMinorThreshold, repoconfig.DefaultMinorThreshold)),
+		maxTokens:             fs.Int64("max-tokens", repoconfig.DefaultMaxTokens, fmt.Sprintf("input + output token cap per run (%d..%d; default %d)", repoconfig.MinBudgetTokens, repoconfig.MaxBudgetTokens, repoconfig.DefaultMaxTokens)),
+		maxDuration:           fs.Duration("max-duration", time.Duration(repoconfig.DefaultMaxDuration), "wall-clock cap per run, such as 3h (10m..12h; default 3h)"),
+		spendTokens:           fs.Int64("spend-tokens", repoconfig.DefaultSpendTokens, fmt.Sprintf("ticket-wide token spend cap across runs (%d..%d; default %d)", repoconfig.MinSpendTokens, repoconfig.MaxSpendTokens, repoconfig.DefaultSpendTokens)),
+		spendReviews:          fs.Int("spend-reviews", repoconfig.DefaultSpendReviews, fmt.Sprintf("ticket-wide CodeRabbit CLI review cap across runs (%d..%d; default %d)", repoconfig.MinSpendReviews, repoconfig.MaxSpendReviews, repoconfig.DefaultSpendReviews)),
 	}
 	fs.Var(&f.setupCommands, "setup", "a setup command, its words split at spaces, run before the agent; once per command, in place of those there")
 	fs.Var(&f.checks, "check", "a check, as NAME=COMMAND with the command's words split at spaces; once per check, in place of those there")
@@ -227,7 +231,7 @@ func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 	var flagErr error
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "account", "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "model":
+		case "account", "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "coderabbit-pr", "coderabbit-min-severity", "model":
 			changed++
 			if fl.Name == "coderabbit-deep" {
 				deepSet = true
@@ -246,11 +250,24 @@ func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 	return deepSet, flagErr
 }
 
+func normalizeMinSeverity(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "all" {
+		return ""
+	}
+	return s
+}
+
 func (f *repoSetFlags) validateFlagBound(name string) error {
 	switch name {
 	case "account":
 		if !app.ValidAccountID(*f.account) {
 			return fmt.Errorf("--account %q must match ^[a-z0-9][a-z0-9-]{0,31}$", *f.account)
+		}
+	case "coderabbit-min-severity":
+		norm := normalizeMinSeverity(*f.coderabbitMinSeverity)
+		if !repoconfig.ValidMinSeverity(norm) {
+			return fmt.Errorf("--coderabbit-min-severity %q must be all, minor, major, or critical", *f.coderabbitMinSeverity)
 		}
 	case "max-check-fixes":
 		if *f.maxCheckFixes < repoconfig.MinCheckFixes || *f.maxCheckFixes > repoconfig.MaxCheckFixes {
@@ -329,6 +346,10 @@ func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo, prevWeb, web strin
 			g.CodeRabbitDeepOff = !*f.coderabbitDeep
 		case "coderabbit-verify":
 			g.CodeRabbitVerify = *f.coderabbitVerify
+		case "coderabbit-pr":
+			g.CodeRabbitPROff = !*f.coderabbitPR
+		case "coderabbit-min-severity":
+			g.CodeRabbitMinSeverity = normalizeMinSeverity(*f.coderabbitMinSeverity)
 		case "model":
 			g.Model = *f.model
 		case "max-check-fixes":

@@ -79,6 +79,8 @@ func pendingThreads(pr PR, p Policy) []Thread {
 			}
 			t.Endorsed = how
 			askers = append(append([]string{}, p.Reviewers...), t.Root().Author)
+		} else if skipBotThread(t, p) {
+			continue
 		}
 		if pending := pendingAsks(t, p, askers); len(pending) > 0 {
 			t.Pending = pending

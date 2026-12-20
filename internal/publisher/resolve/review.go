@@ -138,6 +138,21 @@ func CollectReviewTelemetry(pr PR, bot string) ReviewTelemetry {
 // ParseBotSeverity extracts CodeRabbit's header severity badge in linear time
 // and normalizes it to "critical", "major", "minor", or "nitpick".
 func ParseBotSeverity(body string) string {
+	switch botSeverityRank(body) {
+	case 4:
+		return "critical"
+	case 3:
+		return "major"
+	case 2:
+		return "minor"
+	default:
+		return "nitpick"
+	}
+}
+
+// botSeverityRank extracts CodeRabbit's header severity badge rank:
+// 4 critical, 3 major, 2 minor, 1 nitpick/trivial, or 0 when untagged.
+func botSeverityRank(body string) int {
 	bestRank := 0
 	seenLines := 0
 	for len(body) > 0 && seenLines < 2 {
@@ -154,6 +169,9 @@ func ParseBotSeverity(body string) string {
 			}
 			continue
 		}
+		if strings.HasPrefix(line, "<!--") && strings.HasSuffix(line, "-->") {
+			continue
+		}
 		seenLines++
 		if rank := headerSeverityRank(line); rank > bestRank {
 			bestRank = rank
@@ -162,16 +180,56 @@ func ParseBotSeverity(body string) string {
 			break
 		}
 	}
-	switch bestRank {
-	case 4:
-		return "critical"
-	case 3:
-		return "major"
-	case 2:
-		return "minor"
+	return bestRank
+}
+
+func minSeverityRank(floor string) int {
+	switch strings.ToLower(strings.TrimSpace(floor)) {
+	case "critical":
+		return 4
+	case "major":
+		return 3
+	case "minor":
+		return 2
 	default:
-		return "nitpick"
+		return 0
 	}
+}
+
+// isBotQuestion reports whether a bot review comment is a speculative
+// verification probe opening with "Question:" (optionally after HTML comments
+// and up to two leading badge header lines). Critical comments never qualify.
+func isBotQuestion(body string, rank int) bool {
+	if rank == 4 {
+		return false
+	}
+	headerLines := 0
+	for len(body) > 0 {
+		line := body
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+			line, body = body[:nl], body[nl+1:]
+		} else {
+			body = ""
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || (strings.HasPrefix(trimmed, "<!--") && strings.HasSuffix(trimmed, "-->")) {
+			continue
+		}
+		if hasQuestionPrefix(trimmed) {
+			return true
+		}
+		if headerLines < 2 && (headerSeverityRank(trimmed) > 0 || (len(trimmed) >= 2 && trimmed[0] == '_' && trimmed[len(trimmed)-1] == '_')) {
+			headerLines++
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+func hasQuestionPrefix(line string) bool {
+	trimmed := strings.TrimLeft(line, "#*_` \t")
+	return strings.HasPrefix(strings.ToLower(trimmed), "question:")
 }
 
 func headerSeverityRank(line string) int {
@@ -203,7 +261,11 @@ func severityBadgeTextRank(s string) int {
 	for i < len(s) && !isASCIIAlpha(s[i]) {
 		i++
 	}
-	switch strings.ToLower(strings.TrimSpace(s[i:])) {
+	trimmed := strings.TrimSpace(s[i:])
+	if idx := strings.IndexByte(trimmed, '('); idx > 0 && strings.HasSuffix(trimmed, ")") {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	switch strings.ToLower(trimmed) {
 	case "critical":
 		return 4
 	case "major":

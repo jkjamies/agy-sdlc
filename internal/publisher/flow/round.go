@@ -297,8 +297,10 @@ func buildResolvePolicy(ac app.Config, cfg repoconfig.Config, pr resolve.PR, rec
 		CommentMarker: publish.CommentMarker,
 	}
 	// With CodeRabbit enabled, the agent asks CodeRabbit to review each
-	// unreviewed Ready head; with coderabbit_off, it neither asks nor waits.
-	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff
+	// unreviewed Ready head; with coderabbit_off or coderabbit_pr_off, it
+	// neither asks nor waits on PR review.
+	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff && !cfg.CodeRabbitPROff
+	policy.MinBotSeverity = cfg.CodeRabbitMinSeverity
 	// CodeRabbit Verify is opt-in per repository and runs once on Ready for
 	// medium/high risk tickets when CodeRabbit is among the review bots.
 	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify

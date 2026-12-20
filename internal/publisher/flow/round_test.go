@@ -3043,3 +3043,60 @@ func TestRoundArtifactsScopedByPRIdentity(t *testing.T) {
 		t.Fatalf("github.com acme/old task ID %q collided with enterprise IDs (%q, %q)", pGH.Task.ID, oldTaskID, pNew1.Task.ID)
 	}
 }
+
+func TestCodeRabbitPROffAndMinSeverityInPlanRound(t *testing.T) {
+	t.Parallel()
+	// 1. coderabbit_pr_off skips @coderabbitai review while keeping coderabbit_off=false
+	//    and still allows @coderabbitai verify on medium risk when coderabbit_verify=true.
+	f := &fakeGitHub{t: t, pr: readyOnGitHub()}
+	ac, cfg, dirs := appOn(t, f)
+	cfg.CodeRabbitPROff = true
+	cfg.CodeRabbitVerify = true
+	if p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "medium"}); err != nil || !p.Asked || p.Promoted || p.Decision.Ask || !p.Decision.AskVerify {
+		t.Fatalf("Ready (pr_off, verify on, medium) = %+v, %v", p, err)
+	}
+	if bodies := f.commentBodies(); len(bodies) != 1 || !strings.HasPrefix(bodies[0], "@coderabbitai verify\n") {
+		t.Fatalf("Ready (pr_off, verify on) comments = %q; want only verify", bodies)
+	}
+	if p, err := PlanRoundWith(context.Background(), ac, cfg, dirs, 7, RoundOptions{Risk: "medium"}); err != nil || p.Asked || !p.Promoted {
+		t.Fatalf("Ready (pr_off, verify on) second pass = %+v, %v; want immediate handoff", p, err)
+	}
+
+	// 2. coderabbit_min_severity filters out minor/nitpick/Question bot threads while
+	//    still starting a fix round for major threads or owner-endorsed nitpicks.
+	prFiltered := readyOnGitHub(reviewedSummary())
+	prFiltered["reviewThreads"] = map[string]any{"totalCount": 3, "nodes": []any{
+		map[string]any{
+			"id": "PRRT_nit", "isResolved": false, "path": "a.go", "line": 1,
+			"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 1, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🧹 Nitpick (assertive)_\nRename", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+			"recent": map[string]any{"nodes": []any{map[string]any{"databaseId": 1, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🧹 Nitpick (assertive)_\nRename", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+		},
+		map[string]any{
+			"id": "PRRT_min", "isResolved": false, "path": "a.go", "line": 2,
+			"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 2, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟡 Minor_\nCleanup", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+			"recent": map[string]any{"nodes": []any{map[string]any{"databaseId": 2, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟡 Minor_\nCleanup", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+		},
+		map[string]any{
+			"id": "PRRT_q", "isResolved": false, "path": "a.go", "line": 3,
+			"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 3, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟠 Major_\n\nQuestion: Intentional?", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+			"recent": map[string]any{"nodes": []any{map[string]any{"databaseId": 3, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟠 Major_\n\nQuestion: Intentional?", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+		},
+	}}
+	fFloor := &fakeGitHub{t: t, pr: prFiltered}
+	acF, cfgF, dirsF := appOn(t, fFloor)
+	cfgF.CodeRabbitMinSeverity = "major"
+	if p, err := PlanRound(context.Background(), acF, cfgF, dirsF, 7); err != nil || p.Task != nil || p.Decision.Act {
+		t.Fatalf("PlanRound(min_severity=major, only skipped threads) = %+v, %v; want no fix round", p, err)
+	}
+	// Adding a major thread plans a fix round for that thread alone.
+	nodes := prFiltered["reviewThreads"].(map[string]any)["nodes"].([]any)
+	nodes = append(nodes, map[string]any{
+		"id": "PRRT_maj", "isResolved": false, "path": "b.go", "line": 4,
+		"first":  map[string]any{"nodes": []any{map[string]any{"databaseId": 4, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟠 Major_\nFix race", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+		"recent": map[string]any{"nodes": []any{map[string]any{"databaseId": 4, "author": map[string]any{"login": "coderabbitai", "__typename": "Bot"}, "body": "_🟠 Major_\nFix race", "createdAt": "2026-10-13T12:04:00Z", "updatedAt": "2026-10-13T12:04:00Z"}}},
+	})
+	prFiltered["reviewThreads"] = map[string]any{"totalCount": 4, "nodes": nodes}
+	if p, err := PlanRound(context.Background(), acF, cfgF, dirsF, 7); err != nil || p.Task == nil || len(p.Decision.Threads) != 1 || p.Decision.Threads[0].ID != "PRRT_maj" {
+		t.Fatalf("PlanRound(min_severity=major, with major thread) = %+v, %v; want only PRRT_maj", p, err)
+	}
+}

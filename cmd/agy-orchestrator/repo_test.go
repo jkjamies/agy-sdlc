@@ -288,6 +288,22 @@ func TestRepoSetTakesCodeRabbitToo(t *testing.T) {
 	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_deep_off") || strings.Contains(string(b), "coderabbit_off") {
 		t.Fatalf("after --coderabbit=true --coderabbit-deep=true: %s, %v", b, err)
 	}
+	// PR review toggle and severity floor work independently of local CLI review.
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-pr=false", "--coderabbit-min-severity", "MAJOR"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit-pr=false --coderabbit-min-severity MAJOR = %d, %v", code, err)
+	}
+	if cfg, err := e.loadRepo("other"); err != nil || !cfg.CodeRabbitPROff || cfg.CodeRabbitMinSeverity != "major" || cfg.CodeRabbitOff {
+		t.Fatalf("after --coderabbit-pr=false --coderabbit-min-severity MAJOR: %+v, %v", cfg, err)
+	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-pr=true", "--coderabbit-min-severity", "all"}, cliFlags(e)...)); code != 0 || err != nil {
+		t.Fatalf("repo set other --coderabbit-pr=true --coderabbit-min-severity all = %d, %v", code, err)
+	}
+	if b, err := os.ReadFile(e.orchPath); err != nil || strings.Contains(string(b), "coderabbit_pr_off") || strings.Contains(string(b), "coderabbit_min_severity") {
+		t.Fatalf("after clearing pr_off and min_severity: %s, %v", b, err)
+	}
+	if code, err := repoCmd(append([]string{"set", "other", "--coderabbit-min-severity", "nitpick"}, cliFlags(e)...)); code != 1 || err == nil {
+		t.Fatalf("repo set other --coderabbit-min-severity nitpick = %d, %v; want refusal", code, err)
+	}
 }
 
 func TestRepoSetIgnoresChecksByName(t *testing.T) {

@@ -509,14 +509,22 @@ From the App config ([app](/modules/app.md)):
 From the repo config ([repoconfig](/modules/repoconfig.md)): `reviewers`,
 who are asked in Step 2 once a ready pull request's CodeRabbit review and
 checks settle; `coderabbit_off`, with which the agent neither runs local CLI
-review nor asks or waits for `@coderabbitai review` on Ready; `coderabbit_verify`, which is
-PR-comment-only and evaluated independently of `coderabbit_off` (when
-`coderabbitai[bot]` is in `review_bots`, the resolver asks `@coderabbitai verify` at most once per pull
-request on Ready prior to Step 2 handoff when triage risk is `medium` or
-`high`, without blocking reviewer handoff, while CodeRabbit-side Verify setup
-remains manual per project); and `ignore_checks`, the head's checks that count
-for nothing: neither drafts nor ready pull requests wait for them, and they
-start no round.
+review nor asks or waits for `@coderabbitai review` on Ready;
+`coderabbit_pr_off`, which skips Ready `@coderabbitai review` comments and
+waiting while keeping local CLI review enabled; `coderabbit_min_severity`
+(`minor`, `major`, or `critical`; empty means every actionable thread counts),
+which filters bot review threads explicitly tagged below that floor (plus
+non-critical speculative `Question:` probes regardless of floor) unless
+endorsed by the owner; `coderabbit_verify`, which is
+PR-comment-only and evaluated independently of `coderabbit_off` and
+`coderabbit_pr_off` (when `coderabbitai[bot]` is in `review_bots`, the resolver
+asks `@coderabbitai verify` at most once per pull request on Ready prior to Step
+2 handoff when triage risk is `medium` or `high`, without blocking reviewer
+handoff, while CodeRabbit-side Verify setup remains manual per project); and
+`ignore_checks`, the head's checks that count for nothing: neither drafts nor
+ready pull requests wait for them, and they start no round. Short casual
+top-level owner remarks (for example `"LGTM"`, `"thanks! 🚀"`, or `"👍"`)
+neither start a fix round nor lift `needs-human`.
 
 Only a thread that a bot such as CodeRabbit started is resolved, by the
 publisher once its fix is pushed ([publish](/workflows/publish.md)). The
