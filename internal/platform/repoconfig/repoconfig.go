@@ -184,7 +184,7 @@ const (
 	DefaultPlanModel          = "gemini-4-neon-high"
 	DefaultHydratorModel      = "gemini-helium-high"
 	DefaultMaxTokens          = 7_500_000
-	DefaultResetContextTokens = 80_000
+	DefaultResetContextTokens = 200_000
 	DefaultCheckFixes         = 5
 	DefaultMinorThreshold     = 3
 	DefaultAgentTimeout       = 20 * time.Minute

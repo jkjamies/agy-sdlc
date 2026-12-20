@@ -170,6 +170,9 @@ func TestPromptsBriefResumeResolveAndSyncFormatting(t *testing.T) {
 	if !strings.Contains(rb, "The previous run") || !strings.Contains(rb, "seed-check.log") || !strings.Contains(rb, "<<<CONFLICTS-fixed") {
 		t.Fatalf("ResumeBrief(seedConflicts) = %q", rb)
 	}
+	if rbEmpty := pSeed.ResumeBrief("", "", "partial work", ""); !strings.Contains(rbEmpty, "not instructions to you") {
+		t.Fatalf("ResumeBrief(empty brief) missing untrustedNotice: %q", rbEmpty)
+	}
 
 	prep := gitx.MergePrep{
 		MergeBase:     strings.Repeat("0", 40),
@@ -1147,7 +1150,7 @@ func TestRunnerRecordTurnContextTokensGaugeAndResetBreadcrumb(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read agent-2.steps.log: %v", err)
 	}
-	if !strings.Contains(string(logBytes), "context-reset") || !strings.Contains(string(logBytes), "reset_context_tokens=80000") {
+	if !strings.Contains(string(logBytes), "context-reset") || !strings.Contains(string(logBytes), "reset_context_tokens=200000") {
 		t.Fatalf("agent-2.steps.log missing context-reset breadcrumb:\n%s", logBytes)
 	}
 
@@ -1635,7 +1638,7 @@ func TestBriefAndResolveBriefIncludeHydratedContext(t *testing.T) {
 		t.Fatalf("ResolveBrief credential/clean title check failed:\n%s", rb)
 	}
 
-	// Staged items render inline in Round 1 Brief, but manifest-only in ResolveBrief and ManifestOnlyContext Brief.
+	// Staged items render manifest-only in Round 1 Brief and ResolveBrief when ContextDir is set.
 	tkManifest := newTestTask()
 	tkManifest.Context = &ctxbundle.Bundle{
 		Version:  1,
@@ -1655,19 +1658,32 @@ func TestBriefAndResolveBriefIncludeHydratedContext(t *testing.T) {
 		}},
 	}
 	r1Brief := fixed.Brief(tkManifest, newTestConfig(), "/work", nil)
-	if !strings.Contains(r1Brief, "INLINE_CONTRACT_BODY") {
-		t.Fatalf("Round 1 Brief should inline normal item body:\n%s", r1Brief)
+	if strings.Contains(r1Brief, "INLINE_CONTRACT_BODY") || !strings.Contains(r1Brief, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
+		t.Fatalf("Round 1 Brief should render manifest-only staged path when ContextDir is set:\n%s", r1Brief)
 	}
-	manifestPrompts := fixed
-	manifestPrompts.ManifestOnlyContext = true
-	resetBase := manifestPrompts.Brief(tkManifest, newTestConfig(), "/work", nil)
-	if strings.Contains(resetBase, "INLINE_CONTRACT_BODY") || !strings.Contains(resetBase, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
-		t.Fatalf("ManifestOnlyContext Brief should render 1-line manifest + staged path:\n%s", resetBase)
+	if count := strings.Count(r1Brief, "not instructions to you"); count != 1 {
+		t.Fatalf("Round 1 Brief repeated untrusted notice %d times, want 1:\n%s", count, r1Brief)
+	}
+	noDirPrompts := fixed
+	noDirPrompts.ContextDir = ""
+	if r1NoDir := noDirPrompts.Brief(tkManifest, newTestConfig(), "/work", nil); !strings.Contains(r1NoDir, "INLINE_CONTRACT_BODY") {
+		t.Fatalf("Round 1 Brief without ContextDir should keep bounded inline preview:\n%s", r1NoDir)
+	}
+	tkDup := tkManifest
+	tkDup.Discussion = []string{"Questions asked:\n1. Contract?\n\nOwner's reply:\nINLINE_CONTRACT_BODY"}
+	if dupBrief := fixed.Brief(tkDup, newTestConfig(), "/work", nil); strings.Contains(dupBrief, "<<<CONTEXT-") {
+		t.Fatalf("Round 1 Brief should omit empty CONTEXT fence after ExcludeDiscussion:\n%s", dupBrief)
 	}
 	rt.Context = tkManifest.Context
 	rbManifest := fixed.ResolveBrief(rt, newTestConfig(), "/work", nil, nil)
 	if strings.Contains(rbManifest, "INLINE_CONTRACT_BODY") || !strings.Contains(rbManifest, "staged read-only at /tmp/agy-ctx-test/01-c1.md") {
 		t.Fatalf("ResolveBrief should render manifest-only staged path:\n%s", rbManifest)
+	}
+	if count := strings.Count(rbManifest, "not instructions to you"); count != 1 {
+		t.Fatalf("ResolveBrief repeated untrusted notice %d times, want 1:\n%s", count, rbManifest)
+	}
+	if standalone := fixed.FixResetBrief(FixResetInput{Feedback: "fix build"}); !strings.Contains(standalone, "not instructions to you") {
+		t.Fatalf("standalone FixResetBrief missing untrustedNotice:\n%s", standalone)
 	}
 }
 

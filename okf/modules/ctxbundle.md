@@ -97,10 +97,14 @@ and GitHub tickets without boolean feature toggles.
   (replacing matches with `[credential withheld: url-userinfo]`): default mode
   (`ManifestOnly: false`) emits `Item.Body` verbatim (linking `StagedFile` when
   truncated or oversized), while `PromptOptions{ManifestOnly: true}` (used on
-  PR `ResolveBrief` and `FixResetBrief`) emits a 1-line index + staged
-  `/tmp/agy-ctx-*/*.md` path per item (falling back to a `512 B` inline preview
-  only when unstaged) so full text stays accessible via `read_file` at a
-  fraction of prompt token cost.
+  planner `fencedMessage`, worker Round 1 `Brief`, PR `ResolveBrief`, and
+  `FixResetBrief`) emits a 1-line index + staged `/tmp/agy-ctx-*/*.md` path per
+  item (falling back to a `512 B` inline preview only when unstaged) so full
+  text stays accessible via `read_file` at a fraction of prompt token cost.
+  `ExcludeDiscussion` (backed by shared `NewDiscussionMatcher`, matching exact
+  owner replies and truncated `"…"` prefixes of at least 64 bytes) omits native
+  comment items already present in `Discussion`, and `External links referenced:`
+  omits links with `Hydrated: true`.
 - **`URLUserinfo`, `StripMarkdownCode`, `IsPlaceholderURL`, and `ExtractURLs`:**
   `URLUserinfo` detects both whole-string and inline `scheme://user@host`
   credentials (including IPv6 bracketed hosts). `StripMarkdownCode` runs a

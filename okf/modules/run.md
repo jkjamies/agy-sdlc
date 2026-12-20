@@ -95,9 +95,9 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
      local CodeRabbit CLI review pass.
    - Checks `shouldResetContext` when `VerifyRound` requests a retry: if the
      completed round's `ContextTokens >= budget.ResetContext()` (default
-     `80,000`) and `Report.Outcome` is `"done"` or `"blocked"`, `fixResetPrompt`
+     `200,000`) and `Report.Outcome` is `"done"` or `"blocked"`, `fixResetPrompt`
      clears the conversation ID, clears `Prompts.PlanTargets` and resolved
-     conflict hints, sets `Prompts.ManifestOnlyContext = true`, marks
+     conflict hints, marks
      `ContextReset: true`, and seeds a fresh conversation via
      `turn.Prompts.FixResetBrief`.
    - Tracks `r.threads`, `r.failedChecks`, and `r.prComments` across rounds on

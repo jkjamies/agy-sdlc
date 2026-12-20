@@ -701,6 +701,22 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 	if len(b3.UnresolvedLinks) != 2 || !b3.UnresolvedLinks[1].Hydrated {
 		t.Fatalf("pass #3 UnresolvedLinks = %+v, want second Discussion link hydrated", b3.UnresolvedLinks)
 	}
+
+	// Pass 4: owner remark already recorded in Discussion is not duplicated as a comment
+	// item, while any URL inside it is still extracted natively.
+	js.data.Comments = append(js.data.Comments, Remark{ByOwner: true, Body: "Also read https://docs.example.com/v2"})
+	b4, _, err := h.HydrateAll(context.Background(), allIn)
+	if err != nil {
+		t.Fatalf("HydrateAll #4 = %v", err)
+	}
+	for _, it := range b4.Items {
+		if it.Kind == "comment" && strings.Contains(it.Body, "Also read https://docs.example.com/v2") {
+			t.Fatalf("HydrateAll #4 duplicated Discussion owner reply as comment item: %+v", it)
+		}
+	}
+	if len(b4.UnresolvedLinks) != 2 {
+		t.Fatalf("HydrateAll #4 lost URLs from skipped owner reply: %+v", b4.UnresolvedLinks)
+	}
 }
 
 func TestHydrateFiltersPlaceholderAndCodeSpanLinks(t *testing.T) {
