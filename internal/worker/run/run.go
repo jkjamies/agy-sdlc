@@ -191,6 +191,7 @@ type runner struct {
 	lastProgWrite     time.Time
 	progClosed        bool
 	runUsage          task.Usage
+	totalOnlyTokens   int64
 	roundTokens       int64
 	roundUsage        task.Usage
 	intraTokens       int64
@@ -711,11 +712,9 @@ func (r *runner) sleep(ctx context.Context, d time.Duration) error {
 func (r *runner) budgetTokens() int64 {
 	r.progMu.Lock()
 	combined := turn.AddTaskUsage(r.runUsage, turn.AddTaskUsage(r.res.VerifyUsage, r.res.ReproUsage))
+	totalOnly := r.totalOnlyTokens
 	r.progMu.Unlock()
-	if combined.Input > 0 || combined.Output > 0 || combined.Thinking > 0 || combined.CacheRead > 0 {
-		return combined.BudgetTokens()
-	}
-	return r.res.TotalTokens
+	return combined.BudgetTokens() + totalOnly
 }
 
 func short(sha string) string {

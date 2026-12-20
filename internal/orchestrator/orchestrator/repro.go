@@ -422,7 +422,7 @@ func (o *Orchestrator) reproAttachmentsUpdated(ctx context.Context, rec *store.R
 	if o.Hydrate != nil && !IsSchedule(*rec) && hasTicket(*rec) {
 		b, sr, outcome, err := o.Hydrate(ctx, *rec, planner.HydrateScopeTriage)
 		if sr != nil {
-			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
+			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, o.repoBudget(rec.Ticket.Repo), now)
 		}
 		if err != nil {
 			return false

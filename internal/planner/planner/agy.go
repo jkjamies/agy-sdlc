@@ -245,7 +245,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		strings.TrimSpace(fencedMessage(in, "route", "")),
 	)
 	started := time.Now()
-	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), stageMaxTokens("route", repos[0]), tracker)
+	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), stageMaxTokens("route", repoconfig.Config{}), tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return nil, buildStageRun(res, model, why, elapsed), err
