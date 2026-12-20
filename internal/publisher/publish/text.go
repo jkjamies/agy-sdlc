@@ -514,6 +514,27 @@ func QuestionsPlanNoteWithVerification(lead string, questions []string, plan str
 	return b.String(), true
 }
 
+// QuestionsPlanNoteWithVerificationSkip behaves like
+// QuestionsPlanNoteWithVerification, and when vp is nil with a non-empty
+// skipReason it appends a defused note telling the owner why UI verification
+// was skipped.
+func QuestionsPlanNoteWithVerificationSkip(lead string, questions []string, plan string, vp *uiverify.Plan, skipReason string) (note string, ok bool) {
+	base, ok := QuestionsPlanNoteWithVerification(lead, questions, plan, vp)
+	if !ok || vp != nil {
+		return base, ok
+	}
+	reason := oneLine(scrub(strings.TrimSpace(skipReason)))
+	if reason == "" {
+		return base, true
+	}
+	if len(reason) > 400 {
+		reason = truncateDefused(reason, 400)
+	} else {
+		reason = defuse(reason)
+	}
+	return base + "\nUI verification skipped: " + reason + "\n", true
+}
+
 // Quoted text is clipped so that every comment stays far inside GitHub's
 // and Jira's limits, about 65,000 and 32,000 characters. A comment that
 // can't be posted would otherwise stall whatever waits on it.

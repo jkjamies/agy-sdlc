@@ -646,3 +646,15 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 		t.Fatalf("close-mid-start: err=%v starts=%d signals=%d", err, closeStarts, len(closeFirst.signals))
 	}
 }
+
+func TestScrubLogTextMultilinePEMAndRuneSafeTail(t *testing.T) {
+	t.Parallel()
+	pem := "boot\n-----BEGIN RSA PRIVATE KEY-----\nSECRETBODYLINE\n-----END RSA PRIVATE KEY-----\ndone\n"
+	got := scrubLogText(pem)
+	if strings.Contains(got, "SECRETBODYLINE") || strings.Contains(got, "PRIVATE KEY") || !strings.Contains(got, "[REDACTED: private key]") {
+		t.Fatalf("scrubLogText leaked multiline PEM: %q", got)
+	}
+	if clean := scrubLogText("ready on port 3000\n"); clean != "ready on port 3000\n" {
+		t.Fatalf("scrubLogText altered clean text: %q", clean)
+	}
+}

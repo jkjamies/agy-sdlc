@@ -156,43 +156,67 @@ func (u *UIVerifyConfig) MatchesAnyUIPath(files []string) bool {
 }
 
 func matchUIPath(pattern, p string) bool {
-	if pattern == "" {
+	if pattern == "" || p == "" {
 		return false
 	}
-	if after, ok := strings.CutPrefix(pattern, "**/"); ok {
-		if strings.HasSuffix(after, "/") {
-			return strings.HasPrefix(p, after) || strings.Contains(p, "/"+after)
-		}
-		if !strings.Contains(after, "/") {
-			if strings.ContainsAny(after, "*?[") {
-				ok, err := path.Match(after, path.Base(p))
-				return err == nil && ok
-			}
-			return path.Base(p) == after
-		}
-		if strings.ContainsAny(after, "*?[") {
-			if ok, err := path.Match(after, p); err == nil && ok {
-				return true
-			}
-			parts := strings.Split(p, "/")
-			for i := 1; i < len(parts); i++ {
-				sub := strings.Join(parts[i:], "/")
-				if ok, err := path.Match(after, sub); err == nil && ok {
-					return true
-				}
-			}
-			return false
-		}
-		return p == after || strings.HasSuffix(p, "/"+after)
-	}
-	if strings.HasSuffix(pattern, "/") {
+	dirPrefix := strings.HasSuffix(pattern, "/")
+	if dirPrefix && !strings.Contains(pattern, "**") && !strings.ContainsAny(pattern, "*?[") {
 		return strings.HasPrefix(p, pattern)
 	}
-	if strings.ContainsAny(pattern, "*?[") {
-		ok, err := path.Match(pattern, p)
-		return err == nil && ok
+	if !strings.Contains(pattern, "**") {
+		if strings.ContainsAny(pattern, "*?[") {
+			ok, err := path.Match(pattern, p)
+			return err == nil && ok
+		}
+		return p == pattern
 	}
-	return p == pattern
+	patTrim := strings.TrimSuffix(pattern, "/")
+	patSegs := strings.Split(patTrim, "/")
+	pathSegs := strings.Split(p, "/")
+	if dirPrefix {
+		// Directory prefix pattern like "packages/**/ui/" matches any file inside a matching dir prefix.
+		if len(pathSegs) < 2 {
+			return false
+		}
+		for end := 1; end < len(pathSegs); end++ {
+			if matchSegments(patSegs, pathSegs[:end]) {
+				return true
+			}
+		}
+		return false
+	}
+	return matchSegments(patSegs, pathSegs)
+}
+
+func matchSegments(patSegs, pathSegs []string) bool {
+	pi, si := 0, 0
+	starPat, starPath := -1, -1
+	for si < len(pathSegs) {
+		if pi < len(patSegs) && patSegs[pi] == "**" {
+			starPat = pi
+			starPath = si
+			pi++
+			continue
+		}
+		if pi < len(patSegs) {
+			if ok, err := path.Match(patSegs[pi], pathSegs[si]); err == nil && ok {
+				pi++
+				si++
+				continue
+			}
+		}
+		if starPat >= 0 {
+			pi = starPat + 1
+			starPath++
+			si = starPath
+			continue
+		}
+		return false
+	}
+	for pi < len(patSegs) && patSegs[pi] == "**" {
+		pi++
+	}
+	return pi == len(patSegs)
 }
 
 // Clone returns a deep copy of u, or nil when u is nil.

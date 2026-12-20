@@ -192,7 +192,7 @@ func TestUIPathsValidationCloneAndMatch(t *testing.T) {
 		Provider: uiverify.ProviderPlaywright,
 		Platform: uiverify.PlatformWeb,
 		URL:      "http://127.0.0.1:3000",
-		UIPaths:  []string{"web/", "**/*.tsx", "src/components/*.vue", "static/index.html", "**/ui/", "**/nested/path/*.css", "**/exact/subpath.ts", "**/widget.js"},
+		UIPaths:  []string{"web/", "**/*.tsx", "web/**/*.jsx", "src/**/components/*.vue", "packages/**/ui/", "static/index.html", "**/ui/", "**/nested/path/*.css", "**/exact/subpath.ts", "**/widget.js"},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid UIPaths failed: %v", err)
@@ -223,7 +223,13 @@ func TestUIPathsValidationCloneAndMatch(t *testing.T) {
 		{[]string{"web/app.js"}, true},
 		{[]string{"WEB/Styles.css"}, true},
 		{[]string{"packages/app/Button.tsx"}, true},
+		{[]string{"web/Button.jsx"}, true},
+		{[]string{"web/a/b/Button.jsx"}, true},
 		{[]string{"src/components/Modal.vue"}, true},
+		{[]string{"src/features/auth/components/Modal.vue"}, true},
+		{[]string{"packages/ui/button.ts"}, true},
+		{[]string{"packages/apps/admin/ui/panel.ts"}, true},
+		{[]string{"packages/apps/admin/api/panel.ts"}, false},
 		{[]string{"static/index.html"}, true},
 		{[]string{"apps/mobile/ui/screen.kt"}, true},
 		{[]string{"nested/path/app.css"}, true},

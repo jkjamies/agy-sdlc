@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
@@ -309,7 +310,7 @@ func readStartLogsSummary(root *os.Root) string {
 	sort.Strings(names)
 	var b strings.Builder
 	for _, name := range names {
-		data, _, rerr := readRootRegular(root, layout.LogsDir+"/"+name, maxStartLogReadBytes, true)
+		data, truncated, rerr := readRootRegular(root, layout.LogsDir+"/"+name, maxStartLogReadBytes, true)
 		if rerr != nil || len(data) == 0 {
 			continue
 		}
@@ -317,10 +318,13 @@ func readStartLogsSummary(root *os.Root) string {
 		if isPlaceholderStartLog(text) {
 			continue
 		}
-		if rules := secretscan.Found(text); len(rules) > 0 {
+		if truncated {
+			text = "[withheld: server log exceeded secret-scan tail limit]"
+		} else if rules := secretscan.Found(text); len(rules) > 0 {
 			text = "[REDACTED: " + strings.Join(rules, ",") + "]"
 		}
-		remaining := maxStartLogOutBytes - b.Len()
+		header := fmt.Sprintf("Server log (%s):\n", name)
+		remaining := maxStartLogOutBytes - b.Len() - len(header) - 1
 		if remaining <= 64 {
 			break
 		}
@@ -330,7 +334,8 @@ func readStartLogsSummary(root *os.Root) string {
 		if b.Len() > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "Server log (%s):\n%s", name, text)
+		b.WriteString(header)
+		b.WriteString(text)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -361,7 +366,11 @@ func scrubDiagLine(s string) string {
 		return "[REDACTED: " + strings.Join(rules, ",") + "]"
 	}
 	if len(s) > 300 {
-		s = s[:300]
+		end := 300
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		s = s[:end]
 	}
 	return s
 }
