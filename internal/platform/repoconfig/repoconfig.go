@@ -74,6 +74,17 @@ type Config struct {
 	// manual/on-demand) is managed manually per project. Off unless set.
 	CodeRabbitVerify bool `json:"coderabbit_verify,omitempty"`
 
+	// CodeRabbitPROff turns off Ready-for-Review "@coderabbitai review"
+	// comments and waiting while keeping local CodeRabbit CLI review enabled.
+	// Off unless set.
+	CodeRabbitPROff bool `json:"coderabbit_pr_off,omitempty"`
+
+	// CodeRabbitMinSeverity sets the minimum severity floor for CodeRabbit pull
+	// request review threads ("minor", "major", or "critical"; empty means no
+	// floor so every actionable thread counts). Bot threads explicitly tagged
+	// below this floor are ignored unless endorsed by the owner.
+	CodeRabbitMinSeverity string `json:"coderabbit_min_severity,omitempty"`
+
 	// Model is the repo's own agent model, which its tickets' runs use
 	// unless the owner picked one for the ticket or a rule chose one by
 	// its triage. Empty leaves it to the orchestrator config's default.
@@ -581,10 +592,24 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("spend (%d tokens) must allow at least one run's budget (%d tokens)",
 			c.Spend.Tokens(), c.Budget.Tokens()))
 	}
+	if !ValidMinSeverity(c.CodeRabbitMinSeverity) {
+		errs = append(errs, fmt.Errorf("coderabbit_min_severity %q must be minor, major, or critical", c.CodeRabbitMinSeverity))
+	}
 	if err := c.UIVerify.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("ui_verify: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// ValidMinSeverity reports whether s is a valid CodeRabbit PR thread severity
+// floor: empty (no floor), "minor", "major", or "critical".
+func ValidMinSeverity(s string) bool {
+	switch s {
+	case "", "minor", "major", "critical":
+		return true
+	default:
+		return false
+	}
 }
 
 // CredentialedURL reports whether url, such as https://user:token@host/path,

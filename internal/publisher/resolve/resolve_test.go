@@ -1931,6 +1931,163 @@ func TestReadyUnlabelsAfterBareOwnerReviewOnHeldPR(t *testing.T) {
 	}
 }
 
+func TestBotSeverityFloorAndQuestionProbes(t *testing.T) {
+	t.Parallel()
+	// Parenthetical nitpick badges now parse as rank 1 (nitpick) while prose stays untagged (0).
+	if got := botSeverityRank("_🧹 Nitpick (assertive)_\nRename var"); got != 1 {
+		t.Fatalf("botSeverityRank(Nitpick assertive) = %d, want 1", got)
+	}
+	if got := botSeverityRank("_🔵 Trivial (chill)_\nStyle tweak"); got != 1 {
+		t.Fatalf("botSeverityRank(Trivial chill) = %d, want 1", got)
+	}
+	if got := botSeverityRank("Plain comment without badge\nCritical is only in body"); got != 0 {
+		t.Fatalf("botSeverityRank(plain) = %d, want 0", got)
+	}
+	if got := minSeverityRank("critical"); got != 4 {
+		t.Fatalf("minSeverityRank(critical) = %d, want 4", got)
+	}
+	if got := minSeverityRank("MAJOR"); got != 3 {
+		t.Fatalf("minSeverityRank(MAJOR) = %d, want 3", got)
+	}
+	if got := minSeverityRank("minor"); got != 2 {
+		t.Fatalf("minSeverityRank(minor) = %d, want 2", got)
+	}
+	if got := minSeverityRank(""); got != 0 {
+		t.Fatalf("minSeverityRank(empty) = %d, want 0", got)
+	}
+
+	// isBotQuestion covers plain, formatted, HTML-comment-prefixed, and badge-header questions,
+	// while protecting critical findings and actionable bugs that mention Question: later.
+	qCases := []struct {
+		body string
+		want bool
+	}{
+		{"Question: Does this cache expire?", true},
+		{"<!-- coderabbit-meta -->\n\n_🟡 Minor_\n_🔎 Verification_\n\n**Question:** Should foo be nil?", true},
+		{"### Question: confirm fallback", true},
+		{"_⚠️ Potential issue_ | _🔴 Critical_\n\nQuestion: Auth bypass?", false},
+		{"Fix the nil pointer dereference.\n\nQuestion: Also check callers?", false},
+		{"_🟡 Minor_\n_🛠️ Refactor suggestion_\n\nRename var.", false},
+		{"<!-- only comment -->\n", false},
+	}
+	for _, tc := range qCases {
+		if got := isBotQuestion(tc.body, botSeverityRank(tc.body)); got != tc.want {
+			t.Errorf("isBotQuestion(%q) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
+
+	// With MinBotSeverity="major", nitpick, minor, and non-critical Question threads are skipped;
+	// major, critical, untagged bot threads, and human threads remain active.
+	p := policy
+	p.MinBotSeverity = "major"
+	pr := basePR()
+	pr.Threads = []Thread{
+		{ID: "T_NIT", Path: "a.go", Line: 1, Comments: []Comment{comment(1, "coderabbitai", "_🧹 Nitpick (assertive)_\nRename var")}},
+		{ID: "T_MIN", Path: "a.go", Line: 2, Comments: []Comment{comment(2, "coderabbitai", "_🟡 Minor_\nSmall cleanup")}},
+		{ID: "T_Q", Path: "a.go", Line: 3, Comments: []Comment{comment(3, "coderabbitai", "_🟠 Major_\n\nQuestion: Is this intentional?")}},
+		{ID: "T_Q_CRIT", Path: "a.go", Line: 4, Comments: []Comment{comment(4, "coderabbitai", "_🔴 Critical_\n\nQuestion: Auth check missing?")}},
+		{ID: "T_MAJ", Path: "a.go", Line: 5, Comments: []Comment{comment(5, "coderabbitai", "_🟠 Major_\nFix race")}},
+		{ID: "T_UNTAGGED", Path: "a.go", Line: 6, Comments: []Comment{comment(6, "coderabbitai", "Possible nil dereference")}},
+		{ID: "T_OWNER", Path: "a.go", Line: 7, Comments: []Comment{{DatabaseID: 7, Author: "jkjamies", AuthorType: "User", Body: "_🧹 Nitpick_\nQuestion: Please rename this", CreatedAt: at(7), UpdatedAt: at(7)}}},
+		{ID: "T_ENDORSED_REACT", Path: "a.go", Line: 8, Comments: []Comment{{DatabaseID: 8, Author: "coderabbitai", AuthorType: "Bot", Body: "_🧹 Nitpick_\nRename helper", CreatedAt: at(8), Reactions: []Reaction{{Content: "THUMBS_UP", User: "jkjamies", CreatedAt: at(9)}}}}},
+		{ID: "T_ENDORSED_REPLY", Path: "a.go", Line: 9, Comments: []Comment{
+			comment(9, "coderabbitai", "Question: Should we log this?"),
+			{DatabaseID: 10, Author: "jkjamies", AuthorType: "User", Body: "Yes, please log it.", CreatedAt: at(10), UpdatedAt: at(10)},
+		}},
+		{ID: "T_OTHER_REACT", Path: "a.go", Line: 10, Comments: []Comment{{DatabaseID: 11, Author: "coderabbitai", AuthorType: "Bot", Body: "_🟡 Minor_\nOther user liked", CreatedAt: at(11), Reactions: []Reaction{{Content: "HEART", User: "teammate", CreatedAt: at(12)}}}}},
+	}
+	d := Decide(pr, p)
+	if !d.Act {
+		t.Fatalf("Decide() = %+v, want Act=true", d)
+	}
+	var gotIDs []string
+	for _, th := range d.Threads {
+		gotIDs = append(gotIDs, th.ID)
+	}
+	wantIDs := "T_Q_CRIT,T_MAJ,T_UNTAGGED,T_OWNER,T_ENDORSED_REACT,T_ENDORSED_REPLY"
+	if strings.Join(gotIDs, ",") != wantIDs {
+		t.Fatalf("Decide(MinBotSeverity=major) threads = %v, want %s", gotIDs, wantIDs)
+	}
+
+	// Only skipped threads leaves the PR idle.
+	idle := basePR()
+	idle.Threads = []Thread{pr.Threads[0], pr.Threads[1], pr.Threads[2]}
+	if dIdle := Decide(idle, p); dIdle.Act {
+		t.Fatalf("Decide(only below-floor/Question threads) = %+v, want idle", dIdle)
+	}
+
+	// Empty floor keeps nitpick/minor threads while still skipping non-critical Question probes.
+	pNoFloor := policy
+	dNoFloor := Decide(idle, pNoFloor)
+	if !dNoFloor.Act || len(dNoFloor.Threads) != 2 || dNoFloor.Threads[0].ID != "T_NIT" || dNoFloor.Threads[1].ID != "T_MIN" {
+		t.Fatalf("Decide(empty floor) = %+v, want T_NIT and T_MIN", dNoFloor)
+	}
+
+	// An agent reply closes an owner-endorsed below-floor bot thread without reopening on bot reply.
+	closed := basePR()
+	closed.Threads = []Thread{{ID: "T_ENDORSED_CLOSED", Comments: []Comment{
+		comment(1, "coderabbitai", "_🧹 Nitpick_\nRename helper"),
+		{DatabaseID: 2, Author: "jkjamies", AuthorType: "User", Body: "good catch", CreatedAt: at(2), UpdatedAt: at(2)},
+		agentSays(3, "Renamed helper."),
+		comment(4, "coderabbitai", "Thanks!"),
+	}}}
+	if dClosed := Decide(closed, p); dClosed.Act {
+		t.Fatalf("Decide(answered endorsed nitpick) = %+v, want idle", dClosed)
+	}
+}
+
+func TestCasualOwnerRemarksAreIgnored(t *testing.T) {
+	t.Parallel()
+	ignored := []string{
+		"LGTM",
+		"lgtm!",
+		"Looks good to me.",
+		"thanks! 🚀",
+		"👍",
+		"LGTM 👍",
+		"+1",
+		"ship it",
+		"approved!",
+		"👍 ❤️",
+		"ok",
+		"Nice!",
+	}
+	for _, body := range ignored {
+		c := Comment{DatabaseID: 30, Author: "jkjamies", AuthorType: "User", Body: body, CreatedAt: at(30), UpdatedAt: at(30)}
+		if ownerConversationComment(c, policy) {
+			t.Errorf("ownerConversationComment(%q) = true, want false", body)
+		}
+	}
+	actionable := []string{
+		"LGTM, please rename foo",
+		"LGTM?",
+		"LGTM\nplease also update docs",
+		"👎",
+		"fix this 👍",
+		"...",
+		"Please add a test for the empty case.",
+	}
+	for _, body := range actionable {
+		c := Comment{DatabaseID: 31, Author: "jkjamies", AuthorType: "User", Body: body, CreatedAt: at(31), UpdatedAt: at(31)}
+		if !ownerConversationComment(c, policy) {
+			t.Errorf("ownerConversationComment(%q) = false, want true", body)
+		}
+	}
+
+	// Casual owner remarks neither lift needs-human nor start a fix round.
+	pr := draftPR(reviewed)
+	pr.Labels, pr.CapLabeledAt = []string{"needs-human"}, at(15)
+	pr.Commits = []Commit{round(1, 11), round(2, 12), round(3, 13)}
+	pr.Comments = []Comment{
+		askedFor(reviewed, 2),
+		{DatabaseID: 25, Author: "jkjamies", AuthorType: "User", Body: "LGTM 👍", CreatedAt: at(25), UpdatedAt: at(25)},
+	}
+	p := heldPolicy(40, reviewed)
+	if d := Decide(pr, p); d.Act || d.Unlabel || d.Reason != "the pull request is waiting for a person" {
+		t.Fatalf("Decide(casual owner remark on capped PR) = %+v; want waiting for a person", d)
+	}
+}
+
 type pagedCommentsGQL struct {
 	calls         int
 	firstPayload  string

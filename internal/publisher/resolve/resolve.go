@@ -202,6 +202,11 @@ type Policy struct {
 	// Without one, a ready pull request hands off to reviewers as soon as
 	// checks settle and nothing is left to fix.
 	ReviewBot string
+	// MinBotSeverity sets the minimum severity floor for bot review threads
+	// ("minor", "major", or "critical"; empty means no floor). Bot threads
+	// explicitly tagged below the floor and non-critical speculative
+	// "Question:" probes are skipped unless endorsed by the owner.
+	MinBotSeverity string
 	// IgnoreChecks are checks, by name, that count for nothing, such as
 	// flaky or unrelated ones, from the repo config. CheckGrace is how long
 	// a draft waits from HeadSeen before going ready, or a ready pull request

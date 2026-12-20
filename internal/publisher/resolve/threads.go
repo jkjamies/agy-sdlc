@@ -59,13 +59,53 @@ func isStandaloneSyncText(body string) bool {
 // fix round takes up; any beyond wait for the next round.
 const maxCommentsARound = 10
 
+var casualRemarks = map[string]bool{
+	"lgtm": true, "looks good": true, "looks good to me": true,
+	"looks great": true, "looks great to me": true, "sgtm": true,
+	"sounds good": true, "sounds good to me": true, "good to go": true,
+	"gtg": true, "ship it": true, "shipit": true, "approved": true,
+	"approve": true, "ack": true, "ok": true, "okay": true, "cool": true,
+	"nice": true, "great": true, "awesome": true, "thanks": true,
+	"thank you": true, "thx": true, "ty": true, "merging": true,
+	"merging now": true, "+1": true, ":+1:": true, ":lgtm:": true,
+	":shipit:": true, ":tada:": true, ":rocket:": true, ":white_check_mark:": true,
+}
+
+var ackEmojiTokens = []string{"👍", "❤️", "❤", "🚀", "✅", "🎉", "🙌", "👏", "💯", "🔥", "👌", "🙏"}
+
+func isCasualOwnerRemark(trimmed string) bool {
+	if strings.ContainsAny(trimmed, "\r\n") || strings.Contains(trimmed, "?") {
+		return false
+	}
+	s := strings.Join(strings.Fields(strings.ToLower(trimmed)), " ")
+	hadEmoji := false
+	for {
+		s = strings.TrimRight(s, " \t!.,")
+		matched := false
+		for _, tok := range ackEmojiTokens {
+			if strings.HasSuffix(s, tok) {
+				s = strings.TrimSuffix(s, tok)
+				hadEmoji, matched = true, true
+				break
+			}
+		}
+		if !matched {
+			break
+		}
+	}
+	if s == "" {
+		return hadEmoji
+	}
+	return casualRemarks[s]
+}
+
 func ownerConversationComment(c Comment, p Policy) bool {
 	unedited := !c.Edited && !c.CreatedAt.IsZero() && c.UpdatedAt.Equal(c.CreatedAt)
 	if c.DatabaseID <= 0 || !byOwner(c, p) || !unedited {
 		return false
 	}
 	trimmed := strings.TrimSpace(c.Body)
-	if trimmed == "" || isSyncCommand(c.Body) || isStandaloneSyncText(c.Body) {
+	if trimmed == "" || isSyncCommand(c.Body) || isStandaloneSyncText(c.Body) || isCasualOwnerRemark(trimmed) {
 		return false
 	}
 	if !strings.ContainsAny(trimmed, "\r\n") {
@@ -220,6 +260,38 @@ func endorsementDetail(t Thread, p Policy) (string, int) {
 		}
 	}
 	return "", -1
+}
+
+func isBotReviewer(c Comment, p Policy) bool {
+	return c.AuthorType == "Bot" && !sameLogin(c.Author, p.Owner) && counts(c.Author, p.Reviewers)
+}
+
+func ownerEndorsed(t Thread, p Policy) bool {
+	for _, r := range t.Root().Reactions {
+		if sameLogin(r.User, p.Owner) && (r.Content == "THUMBS_UP" || r.Content == "HEART") {
+			return true
+		}
+	}
+	for _, c := range t.Comments[1:] {
+		if c.AuthorType == "User" && sameLogin(c.Author, p.Owner) && !byAgent(c, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func skipBotThread(t Thread, p Policy) bool {
+	root := t.Root()
+	if !isBotReviewer(root, p) {
+		return false
+	}
+	rank := botSeverityRank(root.Body)
+	minRank := minSeverityRank(p.MinBotSeverity)
+	belowFloor := minRank > 0 && rank > 0 && rank < minRank
+	if !belowFloor && !isBotQuestion(root.Body, rank) {
+		return false
+	}
+	return !ownerEndorsed(t, p)
 }
 
 // liveOwnerReview is when the owner last submitted a review or posted a

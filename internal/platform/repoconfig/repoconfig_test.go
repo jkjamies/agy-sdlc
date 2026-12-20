@@ -321,6 +321,39 @@ func TestCodeRabbitDeepOffDefaultsFalseAndParses(t *testing.T) {
 	}
 }
 
+func TestCodeRabbitPROffAndMinSeverity(t *testing.T) {
+	c, err := Parse([]byte(sampleConfig), "kodalitywasm")
+	if err != nil || c.CodeRabbitPROff || c.CodeRabbitMinSeverity != "" {
+		t.Fatalf("Parse(default) = %v, pr_off=%v min_severity=%q", err, c.CodeRabbitPROff, c.CodeRabbitMinSeverity)
+	}
+	if b, err := json.Marshal(c); err != nil || strings.Contains(string(b), "coderabbit_pr_off") || strings.Contains(string(b), "coderabbit_min_severity") {
+		t.Fatalf("Marshal(default) = %s, %v; empty/false omit fields", b, err)
+	}
+	prOff := strings.Replace(sampleConfig, `"model"`, `"coderabbit_pr_off": true, "model"`, 1)
+	c, err = Parse([]byte(prOff), "kodalitywasm")
+	if err != nil || !c.CodeRabbitPROff {
+		t.Fatalf("Parse(coderabbit_pr_off) = %v, pr_off=%v", err, c.CodeRabbitPROff)
+	}
+	for _, sev := range []string{"", "minor", "major", "critical"} {
+		if !ValidMinSeverity(sev) {
+			t.Errorf("ValidMinSeverity(%q) = false, want true", sev)
+		}
+		raw := strings.Replace(sampleConfig, `"model"`, `"coderabbit_min_severity": "`+sev+`", "model"`, 1)
+		if got, err := Parse([]byte(raw), "kodalitywasm"); err != nil || got.CodeRabbitMinSeverity != sev {
+			t.Errorf("Parse(min_severity=%q) = %q, %v", sev, got.CodeRabbitMinSeverity, err)
+		}
+	}
+	for _, bad := range []string{"nitpick", "trivial", "MAJOR", "high", "all"} {
+		if ValidMinSeverity(bad) {
+			t.Errorf("ValidMinSeverity(%q) = true, want false", bad)
+		}
+		raw := strings.Replace(sampleConfig, `"model"`, `"coderabbit_min_severity": "`+bad+`", "model"`, 1)
+		if _, err := Parse([]byte(raw), "kodalitywasm"); err == nil || !strings.Contains(err.Error(), "coderabbit_min_severity") {
+			t.Errorf("Parse(min_severity=%q) = %v; want coderabbit_min_severity error", bad, err)
+		}
+	}
+}
+
 func TestTheModelIsAModelsName(t *testing.T) {
 	for model, ok := range map[string]bool{"gemini-4-argon": true, "": true, "--sandbox=false": false, "two words": false} {
 		var m map[string]any

@@ -117,12 +117,13 @@ The order:
    of `PR.Checks` not yet answered on the head, and any pending unedited
    top-level owner conversation comments (`pendingOwnerComments`, up to 10 per
    round: authored by the owner as a `User` without `AgentMarker`, non-empty,
-   not a `/sync` command or single-line `@coderabbitai` command,
+   not a `/sync` command, single-line `@coderabbitai` command, or short casual
+   acknowledgment such as `"LGTM"`, `"thanks! 🚀"`, or `"👍"`,
    `!Edited && updatedAt == createdAt`, with a positive
    `DatabaseID > Policy.OwnerCommentID`, not listed in
    `Policy.AnsweredCommentIDs`, and no unedited agent reply (`!Edited &&
    updatedAt == createdAt`) carrying `Policy.CommentMarker(DatabaseID)` on its
-   own header line before `AgentMarker`). A thread counts when one of `Reviewers` started it,
+   own header line before `AgentMarker`). A thread counts when one of `Reviewers` started it (unless it is a bot-authored reviewer thread skipped by `skipBotThread` because it is explicitly tagged below `Policy.MinBotSeverity`—untagged bot threads are preserved—or opens with a non-critical speculative `Question:` probe, with no owner `👍`/`❤️` reaction or non-agent reply endorsing it),
    or when `endorsement` says how it was backed, which it records in
    `Thread.Endorsed`:
    - the owner reacted to its first comment with 👍 (`THUMBS_UP`) or ❤️
@@ -223,7 +224,7 @@ again.
   comment matching `ReadyMarkerPrefix` / `ReadyMarker`), has CodeRabbit review
   coverage (or `Grace` elapsed from `max(HeadSeen, ReadyAt, askedAt)`,
   `Policy.CleanMerge`, `Policy.ReviewBot == ""`, or `!Policy.AskReview` under
-  `coderabbit_off`), and counted running checks have settled (or `CheckGrace`
+  `coderabbit_off` / `coderabbit_pr_off`), and counted running checks have settled (or `CheckGrace`
   elapsed from `max(HeadSeen, ReadyAt)`), `Decide` returns
   `Decision.HandOffReview` with `Note`.
 - **Who it waits for:** `Policy.ReviewBot`, which `ReviewBotFrom(bots)` sets
