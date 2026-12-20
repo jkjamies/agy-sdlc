@@ -1943,6 +1943,15 @@ func TestBotSeverityFloorAndQuestionProbes(t *testing.T) {
 	if got := botSeverityRank("Plain comment without badge\nCritical is only in body"); got != 0 {
 		t.Fatalf("botSeverityRank(plain) = %d, want 0", got)
 	}
+	if got := botSeverityRank("<!-- fingerprinting:meta -->\n\n_⚠️ Potential issue_ | _🔴 Critical_\n\nQuestion: Auth bypass?"); got != 4 {
+		t.Fatalf("botSeverityRank(HTML comment + critical) = %d, want 4", got)
+	}
+	if got := botSeverityRank("<!-- fingerprinting:meta -->\n\n_🧹 Nitpick (assertive)_\n\nRename"); got != 1 {
+		t.Fatalf("botSeverityRank(HTML comment + nitpick) = %d, want 1", got)
+	}
+	if got := ParseBotSeverity("<!-- meta -->\n\n_🟠 Major_\n\nBug"); got != "major" {
+		t.Fatalf("ParseBotSeverity(HTML comment + major) = %q, want major", got)
+	}
 	if got := minSeverityRank("critical"); got != 4 {
 		t.Fatalf("minSeverityRank(critical) = %d, want 4", got)
 	}
@@ -1966,6 +1975,7 @@ func TestBotSeverityFloorAndQuestionProbes(t *testing.T) {
 		{"<!-- coderabbit-meta -->\n\n_🟡 Minor_\n_🔎 Verification_\n\n**Question:** Should foo be nil?", true},
 		{"### Question: confirm fallback", true},
 		{"_⚠️ Potential issue_ | _🔴 Critical_\n\nQuestion: Auth bypass?", false},
+		{"<!-- fingerprinting:meta -->\n\n_⚠️ Potential issue_ | _🔴 Critical_\n\nQuestion: Auth bypass?", false},
 		{"Fix the nil pointer dereference.\n\nQuestion: Also check callers?", false},
 		{"_🟡 Minor_\n_🛠️ Refactor suggestion_\n\nRename var.", false},
 		{"<!-- only comment -->\n", false},
@@ -1986,6 +1996,8 @@ func TestBotSeverityFloorAndQuestionProbes(t *testing.T) {
 		{ID: "T_MIN", Path: "a.go", Line: 2, Comments: []Comment{comment(2, "coderabbitai", "_🟡 Minor_\nSmall cleanup")}},
 		{ID: "T_Q", Path: "a.go", Line: 3, Comments: []Comment{comment(3, "coderabbitai", "_🟠 Major_\n\nQuestion: Is this intentional?")}},
 		{ID: "T_Q_CRIT", Path: "a.go", Line: 4, Comments: []Comment{comment(4, "coderabbitai", "_🔴 Critical_\n\nQuestion: Auth check missing?")}},
+		{ID: "T_Q_CRIT_HTML", Path: "a.go", Line: 11, Comments: []Comment{comment(12, "coderabbitai", "<!-- fingerprinting:meta -->\n\n_⚠️ Potential issue_ | _🔴 Critical_\n\nQuestion: Auth bypass?")}},
+		{ID: "T_NIT_HTML", Path: "a.go", Line: 12, Comments: []Comment{comment(13, "coderabbitai", "<!-- fingerprinting:meta -->\n\n_🧹 Nitpick (assertive)_\n\nRename")}},
 		{ID: "T_MAJ", Path: "a.go", Line: 5, Comments: []Comment{comment(5, "coderabbitai", "_🟠 Major_\nFix race")}},
 		{ID: "T_UNTAGGED", Path: "a.go", Line: 6, Comments: []Comment{comment(6, "coderabbitai", "Possible nil dereference")}},
 		{ID: "T_OWNER", Path: "a.go", Line: 7, Comments: []Comment{{DatabaseID: 7, Author: "jkjamies", AuthorType: "User", Body: "_🧹 Nitpick_\nQuestion: Please rename this", CreatedAt: at(7), UpdatedAt: at(7)}}},
@@ -2004,7 +2016,7 @@ func TestBotSeverityFloorAndQuestionProbes(t *testing.T) {
 	for _, th := range d.Threads {
 		gotIDs = append(gotIDs, th.ID)
 	}
-	wantIDs := "T_Q_CRIT,T_MAJ,T_UNTAGGED,T_OWNER,T_ENDORSED_REACT,T_ENDORSED_REPLY"
+	wantIDs := "T_Q_CRIT,T_Q_CRIT_HTML,T_MAJ,T_UNTAGGED,T_OWNER,T_ENDORSED_REACT,T_ENDORSED_REPLY"
 	if strings.Join(gotIDs, ",") != wantIDs {
 		t.Fatalf("Decide(MinBotSeverity=major) threads = %v, want %s", gotIDs, wantIDs)
 	}

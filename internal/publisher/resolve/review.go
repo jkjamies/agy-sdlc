@@ -169,6 +169,9 @@ func botSeverityRank(body string) int {
 			}
 			continue
 		}
+		if strings.HasPrefix(line, "<!--") && strings.HasSuffix(line, "-->") {
+			continue
+		}
 		seenLines++
 		if rank := headerSeverityRank(line); rank > bestRank {
 			bestRank = rank
