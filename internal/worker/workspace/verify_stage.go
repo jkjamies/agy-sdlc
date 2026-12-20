@@ -358,13 +358,14 @@ func isPlaceholderStartLog(text string) bool {
 }
 
 func scrubDiagLine(s string) string {
-	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	s = strings.TrimSpace(s)
 	if s == "" {
 		return ""
 	}
 	if rules := secretscan.Found(s); len(rules) > 0 {
 		return "[REDACTED: " + strings.Join(rules, ",") + "]"
 	}
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 	if len(s) > 300 {
 		end := 300
 		for end > 0 && !utf8.RuneStart(s[end]) {

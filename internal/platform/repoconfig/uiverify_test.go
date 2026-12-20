@@ -192,7 +192,7 @@ func TestUIPathsValidationCloneAndMatch(t *testing.T) {
 		Provider: uiverify.ProviderPlaywright,
 		Platform: uiverify.PlatformWeb,
 		URL:      "http://127.0.0.1:3000",
-		UIPaths:  []string{"web/", "**/*.tsx", "web/**/*.jsx", "src/**/components/*.vue", "packages/**/ui/", "static/index.html", "**/ui/", "**/nested/path/*.css", "**/exact/subpath.ts", "**/widget.js"},
+		UIPaths:  []string{"web/", "**/*.tsx", "web/**/*.jsx", "src/**/components/*.vue", "packages/**/ui/", "packages/*/ui-kit/", "static/index.html", "**/ui/", "**/nested/path/*.css", "**/exact/subpath.ts", "**/widget.js"},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("valid UIPaths failed: %v", err)
@@ -230,6 +230,8 @@ func TestUIPathsValidationCloneAndMatch(t *testing.T) {
 		{[]string{"packages/ui/button.ts"}, true},
 		{[]string{"packages/apps/admin/ui/panel.ts"}, true},
 		{[]string{"packages/apps/admin/api/panel.ts"}, false},
+		{[]string{"packages/admin/ui-kit/button.ts"}, true},
+		{[]string{"packages/a/b/ui-kit/button.ts"}, false},
 		{[]string{"static/index.html"}, true},
 		{[]string{"apps/mobile/ui/screen.kt"}, true},
 		{[]string{"nested/path/app.css"}, true},

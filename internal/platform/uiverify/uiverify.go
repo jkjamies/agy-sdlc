@@ -120,7 +120,8 @@ type GlobalConfig struct {
 	// Providers holds per-provider MCP server and tool allowlist overrides
 	// keyed by provider name ("maestro", "playwright").
 	Providers map[string]ProviderConfig `json:"providers,omitempty"`
-	// RecordVideo enables harness-owned video recording by default (true when nil).
+	// RecordVideo configures harness-owned video recording. When nil, recording
+	// defaults to off globally and failures-only on verification retries (attempt > 1).
 	RecordVideo *bool `json:"record_video,omitempty"`
 	// DefaultMode is the mode used when a repository enables ui_verify without
 	// naming a mode ("gate" when empty).

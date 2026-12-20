@@ -181,8 +181,8 @@ func TestQuestionsPlanNoteWithVerification(t *testing.T) {
 		t.Fatalf("uiverify.MaxFormattedPlanBytes (%d) exceeds publish.MaxPlan (%d)", uiverify.MaxFormattedPlanBytes, MaxPlan)
 	}
 
-	skipNote, ok := QuestionsPlanNoteWithVerificationSkip("Please approve.", nil, "Refactor DB.", nil, "Backend only @admin")
-	if !ok || !strings.Contains(skipNote, "UI verification skipped: Backend only") || strings.Contains(skipNote, "@admin") {
+	skipNote, ok := QuestionsPlanNoteWithVerificationSkip("Please approve.", nil, "Refactor DB.", nil, "Backend only @admin <!-- hidden")
+	if !ok || !strings.Contains(skipNote, "UI verification skipped: Backend only") || strings.Contains(skipNote, "@admin") || strings.Contains(skipNote, "<!--") {
 		t.Fatalf("QuestionsPlanNoteWithVerificationSkip unexpected:\n%s (ok=%v)", skipNote, ok)
 	}
 	withVP, ok := QuestionsPlanNoteWithVerificationSkip("Please approve.", nil, "Add modal.", vp, "ignored")
