@@ -31,7 +31,7 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   check/review feedback—pointing reset review turns at any staged read-only
   `DIFF-MANIFEST` embedded once in the review feedback without duplicating it
   or duplicating `FollowUp` trailers), sync sections
-  (`FormatSyncSection`, `FormatResumeSyncSection`),
+  (`FormatSyncSection` — noting deferred setup on conflicted merges when `HasSetup` is true — and `FormatResumeSyncSection`),
   `CheckList`, `PRCommentList`, `WriteChunkManifest` (delegating to
   `gitx.WriteChunkManifest`), `ThreadReminder`,
   `SyncReminder`, `ContinuationText`, `DenialRecovery`, and idempotent

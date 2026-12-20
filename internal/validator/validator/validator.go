@@ -262,13 +262,29 @@ func (v *Validator) stageLocalLog(logName string) (string, string) {
 }
 
 // RunInitialMergeSetup refreshes repo dependencies when a 3-way merge cleanly
-// materialized upstream BaseRef changes without conflict markers. If a setup
-// command fails before Round 1, MergeSetupTree stays empty so Round 1 can
-// harmonize and refreshMergeSetup runs before repository checks.
+// materialized upstream BaseRef changes without conflict markers and changed
+// a manifest, lockfile, or setup script (or when no setup has succeeded yet).
+// If a setup command fails before Round 1, MergeSetupTree stays empty so
+// Round 1 can harmonize and refreshMergeSetup runs before repository checks.
 func (v *Validator) RunInitialMergeSetup(ctx context.Context) *Outcome {
 	if !v.HasMergePrep || len(v.Config.Setup) == 0 || len(v.MergePrep.Conflicts) > 0 {
 		return nil
 	}
+	curTree, err := v.Repo.TreeSHA(ctx)
+	if err != nil {
+		return &Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Reason: "hash tree before initial merge setup: " + err.Error()}
+	}
+	need, err := v.needsMergeSetupRefresh(ctx, curTree)
+	if err != nil {
+		return &Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Reason: "diff tree before initial merge setup: " + err.Error()}
+	}
+	if !need {
+		return nil
+	}
+	v.MergeSetupTree = ""
+	v.updateProgress(true, func(p *task.Progress) {
+		p.Stage = task.StageSetup
+	})
 	allOK := true
 	for i, argv := range v.Config.Setup {
 		if err := v.Exec(ctx, argv, defaultCheckTimeout, fmt.Sprintf("setup-merge-%d.log", i+1)); err != nil {
@@ -660,7 +676,12 @@ func (v *Validator) refreshMergeSetup(ctx context.Context, round *task.Round) *O
 		round.Verdict = "could not hash merged tree"
 		return &Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Reason: "hash tree before merge setup: " + err.Error()}
 	}
-	if curTree == v.MergeSetupTree {
+	need, err := v.needsMergeSetupRefresh(ctx, curTree)
+	if err != nil {
+		round.Verdict = "could not diff merged tree"
+		return &Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Reason: "diff tree before merge setup: " + err.Error()}
+	}
+	if !need {
 		return nil
 	}
 	v.MergeSetupTree = ""

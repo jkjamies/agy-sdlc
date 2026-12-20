@@ -44,8 +44,11 @@ validator verification through typed values.
    `UnresolvedMarkerlessForCheckpoint` and `UnresolvedSeparatorsForCheckpoint`
    persisting still-unresolved baselines across all distinct marker widths onto
    non-publishable checkpoints without truncating separator contexts), and
-   refreshes post-merge `Setup` commands when
-   required (`RunInitialMergeSetup`).
+   refreshes post-merge `Setup` commands via `needsMergeSetupRefresh` (diffing
+   `MergeSetupTree` against the current tree with `gitx.Repo.DiffTreePaths` for
+   tech-stack-agnostic manifests, lockfiles, and relative setup script paths;
+   failing open when `MergeSetupTree` is empty and never advancing it on skip)
+   in `RunInitialMergeSetup` and `refreshMergeSetup`.
 3. **Repository checks and post-check guards.** Runs `Config.Checks` in order
    with per-check timeouts, re-verifies `HEAD`, hard-protected paths,
    review-held paths (refusing `.gitignore`-hidden edits and `NoPR` review-held

@@ -2002,3 +2002,26 @@ func TestFormatContextSectionWarningsAndEmpty(t *testing.T) {
 		t.Fatalf("empty formatted context = %q, want empty", emptyGot)
 	}
 }
+
+func TestFormatSyncSectionDeferredSetupNote(t *testing.T) {
+	t.Parallel()
+	p := Prompts{Fence: func(label string) string { return label + "-fixed" }, HasSetup: true}
+	tk := task.Task{
+		BaseRef: "main",
+		PR:      &task.PullRequest{HeadSHA: "111111111111", BaseSHA: "222222222222"},
+	}
+	const note = "Repository setup commands are deferred until merge conflicts are resolved"
+	withConflict := p.FormatSyncSection(tk, gitx.MergePrep{MergeBase: "333333333333", Conflicts: []string{"app.go"}}, "/tmp/diff")
+	if !strings.Contains(withConflict, note) {
+		t.Fatalf("FormatSyncSection(conflict + setup) missing deferred note:\n%s", withConflict)
+	}
+	clean := p.FormatSyncSection(tk, gitx.MergePrep{MergeBase: "333333333333"}, "/tmp/diff")
+	if strings.Contains(clean, note) {
+		t.Fatalf("FormatSyncSection(clean) unexpectedly included deferred note:\n%s", clean)
+	}
+	pNoSetup := Prompts{Fence: p.Fence}
+	noSetup := pNoSetup.FormatSyncSection(tk, gitx.MergePrep{MergeBase: "333333333333", Conflicts: []string{"app.go"}}, "/tmp/diff")
+	if strings.Contains(noSetup, note) {
+		t.Fatalf("FormatSyncSection(conflict, no setup) unexpectedly included deferred note:\n%s", noSetup)
+	}
+}

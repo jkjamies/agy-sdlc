@@ -172,6 +172,7 @@ type Prompts struct {
 	CurrentBaseSHA   string
 	PlanTargets      []task.ResolvedPlanTarget
 	ReproScreenshots []string
+	HasSetup         bool
 }
 
 // Fenced wraps untrusted text in a fresh fence, removing any copy of the fence
@@ -335,6 +336,7 @@ func (p Prompts) ResolveBrief(t task.Task, cfg repoconfig.Config, checkout strin
 		fmt.Fprintf(&b, commentsSectionTemplate, fence, fence, comments)
 	}
 	if t.PR.BaseSHA != "" && p.MergePrep != nil {
+		p.HasSetup = len(cfg.Setup) > 0
 		b.WriteString(p.FormatSyncSection(t, *p.MergePrep, p.DiffDir))
 	}
 	b.WriteString(p.formatContextSectionWithOpts(t, ctxbundle.PromptOptions{ManifestOnly: true}))
@@ -629,6 +631,9 @@ func FollowUp(t task.Task, prompt string) string {
 // FormatSyncSection formats the base-sync section of a resolve brief.
 func (p Prompts) FormatSyncSection(t task.Task, prep gitx.MergePrep, diffDir string) string {
 	conflictStatus, mf, mBody := p.formatSyncParts(prep, diffDir)
+	if len(prep.Conflicts) > 0 && (p.HasSetup || len(t.RepoConfig.Setup) > 0) {
+		conflictStatus += "\nRepository setup commands are deferred until merge conflicts are resolved and run automatically before repository checks.\n"
+	}
 	return fmt.Sprintf(syncBriefTemplate,
 		t.BaseRef, shortSHA(t.PR.BaseSHA), shortSHA(prep.MergeBase), shortSHA(t.PR.HeadSHA), t.BaseRef,
 		conflictStatus, mf, mf, mBody)
