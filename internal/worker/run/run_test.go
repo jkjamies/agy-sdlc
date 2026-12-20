@@ -794,3 +794,17 @@ func TestExecuteFixResetBriefUsesManifestOnlyContext(t *testing.T) {
 		t.Fatalf("Round 2 FixResetBrief should render manifest-only staged path:\n%s", ag.prompts[1])
 	}
 }
+
+func TestBudgetTokensCountsMixedBreakdownAndTotalOnlyTurns(t *testing.T) {
+	t.Parallel()
+	r := &runner{}
+	r.onTurnRecorded(agy.Usage{InputTokens: 100, OutputTokens: 50, CacheReadTokens: 200, TotalTokens: 150}, true, "c1")
+	r.onTurnRecorded(agy.Usage{TotalTokens: 50_000}, true, "c1")
+	// 100 + 50 + 200/10 + 50_000 = 50_170
+	if got, want := r.budgetTokens(), int64(50_170); got != want {
+		t.Fatalf("budgetTokens() = %d, want %d", got, want)
+	}
+	if r.res.TotalTokens != 50_150 {
+		t.Fatalf("res.TotalTokens = %d, want 50150", r.res.TotalTokens)
+	}
+}

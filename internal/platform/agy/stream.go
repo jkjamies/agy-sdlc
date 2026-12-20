@@ -604,7 +604,7 @@ func (s *streamState) hasResult() bool {
 func (s *streamState) markStalled(d time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.resultSeen {
+	if s.resultSeen || s.tokenBudgetExceeded {
 		return false
 	}
 	s.stalled = d
@@ -613,7 +613,9 @@ func (s *streamState) markStalled(d time.Duration) bool {
 
 func (s *streamState) markTimedOut(d time.Duration) {
 	s.mu.Lock()
-	s.timedOut = d
+	if !s.tokenBudgetExceeded {
+		s.timedOut = d
+	}
 	s.mu.Unlock()
 }
 

@@ -1577,3 +1577,37 @@ func TestStageMaxTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyRouteStageIgnoresFirstRepoBudget(t *testing.T) {
+	remote1, _ := makeRemoteRepo(t)
+	remote2, _ := makeRemoteRepo(t)
+	bin := t.TempDir()
+	// Emit step usage above repos[0]'s 10,000 budget but well below DefaultRouteMaxTokens (250,000).
+	script := strings.Join([]string{
+		"#!/bin/sh",
+		`printf '{"event":"init","conversation_id":"c-route"}\n'`,
+		`printf '{"event":"step_update","step_index":0,"step_type":"tool_call","tool_name":"read_file","path":"main.go","state":"DONE","usage":{"input_tokens":15000,"output_tokens":1000,"total_tokens":16000}}\n'`,
+		`printf '{"event":"result","result":{"conversation_id":"c-route","status":"SUCCESS","finished_reason":"STOP","usage":{"input_tokens":15000,"output_tokens":1000,"total_tokens":16000},"structured_output":{"repos":["beta"]}}}\n'`,
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgSmall := repoconfig.Config{Name: "alpha", CloneURL: "file://" + remote1, BaseBranch: "main", Budget: task.Budget{MaxTokens: 10_000}}
+	cfgLarge := repoconfig.Config{Name: "beta", CloneURL: "file://" + remote2, BaseBranch: "main", Budget: task.Budget{MaxTokens: 500_000}}
+	a := &Agy{Layout: ly, Sandbox: true}
+	routed, sr, err := a.RouteStage(context.Background(), Input{ID: "KW-9", Key: "KW-9", Title: "Route"}, []repoconfig.Config{cfgSmall, cfgLarge})
+	if err != nil {
+		t.Fatalf("RouteStage() error = %v (must not be clamped to repos[0].Budget.MaxTokens)", err)
+	}
+	if len(routed) != 1 || routed[0] != "beta" || sr == nil || sr.Usage.Input != 15_000 {
+		t.Fatalf("RouteStage() = (%v, %+v), want ([beta], input=15000)", routed, sr)
+	}
+}
