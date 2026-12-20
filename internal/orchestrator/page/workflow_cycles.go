@@ -37,7 +37,7 @@ func deriveReplanCycle(spec workflowCycleSpec, ctx workflowCtx) WorkflowCycle {
 			recentReplans++
 		}
 	}
-	n := max(row.Replans, len(row.Discussion), recentReplans)
+	n := max(row.Replans, row.DiscussionCount(), recentReplans)
 	warn := row.State == store.Waiting && containsAnyLower(row.Reason, "replanned", "times while planning", "times while it waited for approval", "times before continuing", "times before retrying")
 	if warn && n == 0 {
 		n = 1

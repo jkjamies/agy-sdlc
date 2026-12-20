@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -170,7 +172,7 @@ func TestAtomicPriorPlanLifecycleAcrossQAEditsRepoChangeDropAndReset(t *testing.
 	v1Snap := store.TicketSnapshot(e.src.tickets["KW-12"])
 	bot := &stageModularBot{
 		planFn: func(in planner.Input) (string, []string, *StageRun, error) {
-			if len(in.Discussion) > 0 {
+			if in.Context != nil && slices.ContainsFunc(in.Context.Items, ctxbundle.IsDiscussionItem) {
 				return "Updated plan after Q&A", nil, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 150}}, nil
 			}
 			return "Plan for " + in.Body, []string{"Use JSON? (Recommended: yes)"}, &StageRun{Model: task.Model{ID: "m"}, Rounds: 1, Usage: task.Usage{Input: 200}}, nil

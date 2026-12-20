@@ -555,8 +555,12 @@ func TestMultiRepoTicketsAndTriageRouting(t *testing.T) {
 	if waiting(nil, "") != nil {
 		t.Fatal("waiting(empty) != nil")
 	}
-	if got := appendDiscussion(make([]string, maxDiscussionRounds), nil, "ok"); len(got) != maxDiscussionRounds {
-		t.Fatalf("appendDiscussion(cap) len = %d", len(got))
+	capRec := store.Record{ID: "KW-CAP"}
+	for range maxDiscussionRounds + 1 {
+		appendDiscussionRound(&capRec, "ok", nil, nil, time.Now())
+	}
+	if len(capRec.DiscussionRounds) != maxDiscussionRounds {
+		t.Fatalf("appendDiscussionRound(cap) len = %d", len(capRec.DiscussionRounds))
 	}
 	if err := e3.o.Retry("NO-SUCH-RECORD"); err == nil {
 		t.Fatal("Retry(missing) succeeded")

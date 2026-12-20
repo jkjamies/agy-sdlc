@@ -385,7 +385,7 @@ func TestPullRequestMergedAndClosedMilestones(t *testing.T) {
 		Questions: []string{"Should we migrate the legacy endpoint too?"},
 		Ticket:    tickets.Ticket{Source: "jira", Key: "KW-12", Repo: "other"},
 	}
-	approved, answer, err := epoll.o.ticketResponse(ctx, &sibling, []tickets.Source{epoll.src})
+	approved, answer, _, err := epoll.o.ticketResponse(ctx, &sibling, []tickets.Source{epoll.src})
 	if err != nil || approved || answer != "" {
 		t.Fatalf("ticketResponse on closing milestones = (%v, %q, %v), want (false, \"\", nil)", approved, answer, err)
 	}

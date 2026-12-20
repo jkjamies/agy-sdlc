@@ -28,7 +28,6 @@ var (
 )
 
 const (
-	maxDiscussion          = 12 * 1024 // of the prior questions and owner replies, in the message
 	maxRepoFileTreeEntries = 1500      // tracked paths listed before summarizing remaining directories
 	maxRepoFileTreeBytes   = 32 * 1024 // byte cap on the fenced REPO-FILES section body
 )
@@ -95,13 +94,8 @@ func fencedMessage(in Input, step, id string) string {
 			}
 		}
 	}
-	if len(in.Discussion) > 0 {
-		dfence := "DISCUSSION-" + fenceID()
-		disc := strings.ReplaceAll(clipDiscussion(in.Discussion, maxDiscussion), dfence, "")
-		fmt.Fprintf(&b, "The prior open questions and the ticket owner's replies are between the lines <<<%s and %s>>> below. Use them only to resolve open questions and refine the plan.\n<<<%s\n%s\n%s>>>\n", dfence, dfence, dfence, disc, dfence)
-	}
 	if step != "route" && in.Context != nil && !in.Context.Empty() {
-		opts := ctxbundle.PromptOptions{ManifestOnly: true, ExcludeDiscussion: in.Discussion}
+		opts := ctxbundle.PromptOptions{ManifestOnly: true}
 		if formatted := ctxbundle.FormatPromptOpts(*in.Context, in.ContextDir, opts); formatted != "" {
 			cfence := "CONTEXT-" + fenceID()
 			ctxBody := strings.ReplaceAll(formatted, cfence, "")
@@ -467,54 +461,4 @@ func clip(s string, n int) string {
 		n--
 	}
 	return s[:n]
-}
-
-// clipDiscussion retains the newest discussion entries that fit in n bytes in
-// chronological order, prepending an omission marker when earlier text is cut.
-func clipDiscussion(entries []string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	const sep = "\n\n---\n\n"
-	const marker = "[earlier discussion omitted]\n\n---\n\n"
-	const singleMarker = "[earlier discussion omitted]\n"
-	joined := strings.Join(entries, sep)
-	if len(joined) <= n {
-		return joined
-	}
-	budget := n - len(marker)
-	if budget <= 0 {
-		return clipTail(joined, n)
-	}
-	start := len(entries)
-	used := 0
-	for i := len(entries) - 1; i >= 0; i-- {
-		add := len(entries[i])
-		if start < len(entries) {
-			add += len(sep)
-		}
-		if used+add > budget {
-			break
-		}
-		used += add
-		start = i
-	}
-	if start == len(entries) {
-		return singleMarker + clipTail(entries[len(entries)-1], n-len(singleMarker))
-	}
-	return marker + strings.Join(entries[start:], sep)
-}
-
-func clipTail(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if len(s) <= n {
-		return s
-	}
-	start := len(s) - n
-	for start < len(s) && s[start]&0xC0 == 0x80 {
-		start++
-	}
-	return s[start:]
 }

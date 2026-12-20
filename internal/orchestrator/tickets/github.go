@@ -149,6 +149,7 @@ func (g GitHub) readComments(ctx context.Context, key string, since time.Time, a
 	)
 	for page := 1; page <= maxCommentPages; page++ {
 		var comments []struct {
+			ID        int64     `json:"id"`
 			Body      string    `json:"body"`
 			BodyHTML  string    `json:"body_html"`
 			CreatedAt time.Time `json:"created_at"`
@@ -169,8 +170,12 @@ func (g GitHub) readComments(ctx context.Context, key string, since time.Time, a
 			if !since.IsZero() && c.CreatedAt.Before(since) {
 				continue
 			}
+			var id string
+			if c.ID != 0 {
+				id = strconv.FormatInt(c.ID, 10)
+			}
 			mine := strings.EqualFold(c.User.Login, g.Assignee) && c.App == nil && c.UpdatedAt.Equal(c.CreatedAt)
-			out = append(out, Remark{ByOwner: mine, Body: c.Body, Created: c.CreatedAt})
+			out = append(out, Remark{ID: id, ByOwner: mine, Body: c.Body, Created: c.CreatedAt})
 			if c.BodyHTML != "" {
 				bodyHTML = append(bodyHTML, c.BodyHTML)
 			}

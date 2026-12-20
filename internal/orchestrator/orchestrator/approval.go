@@ -3,13 +3,16 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
@@ -29,7 +32,7 @@ type ticketEditPolicy struct {
 
 func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEditPolicy, now time.Time) {
 	if tk.Repo != rec.Ticket.Repo {
-		rec.Discussion = nil
+		rec.ClearDiscussion()
 		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	}
 	if pol.updateTicketAlways {
@@ -150,9 +153,12 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 		return o.ask(ctx, rec, sources)
 	}
 	approved := rec.ApprovedLocally
-	var reply string
+	var (
+		reply      string
+		commentIDs []string
+	)
 	if !approved {
-		if approved, reply, err = o.ticketResponse(ctx, rec, sources); err != nil {
+		if approved, reply, commentIDs, err = o.ticketResponse(ctx, rec, sources); err != nil {
 			return o.stepFailed(rec, "checking for approval", approvalFailures, err)
 		}
 	}
@@ -167,13 +173,13 @@ func (o *Orchestrator) approval(ctx context.Context, rec *store.Record, sources 
 	if reply == "" {
 		return nil
 	}
-	applyApprovalReply(rec, reply, now)
+	applyApprovalReply(rec, reply, commentIDs, o.StageDiscussion, now)
 	return nil
 }
 
-func applyApprovalReply(rec *store.Record, reply string, now time.Time) {
+func applyApprovalReply(rec *store.Record, reply string, commentIDs []string, stageFn func(recordID, roundID, fullText string) (string, string, int64, error), now time.Time) {
 	hadQuestions := len(rec.Questions) > 0
-	rec.Discussion = appendDiscussion(rec.Discussion, rec.Questions, reply)
+	appendDiscussionRound(rec, reply, commentIDs, stageFn, now)
 	rec.Plan, rec.Questions, rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = "", nil, time.Time{}, time.Time{}, false
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	rec.Replans++
@@ -255,33 +261,36 @@ func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tic
 //   - when the record has open questions, any other non-empty comment from the
 //     owner that isn't an agent note or a malformed /approve or /replan is
 //     treated as the owner's reply to those open questions.
-func (o *Orchestrator) ticketResponse(ctx context.Context, rec *store.Record, sources []tickets.Source) (approved bool, reply string, err error) {
+func (o *Orchestrator) ticketResponse(ctx context.Context, rec *store.Record, sources []tickets.Source) (approved bool, reply string, commentIDs []string, err error) {
 	if rec.AskedAt.IsZero() {
-		return false, "", nil
+		return false, "", nil, nil
 	}
 	src, err := find(sources, rec.Source)
 	if err != nil {
-		return false, "", err
+		return false, "", nil, err
 	}
 	remarks, err := src.Comments(ctx, rec.Ticket.Key, rec.AskedAt)
 	if err != nil {
-		return false, "", err
+		return false, "", nil, err
 	}
-	approved, reply = evaluateTicketRemarks(remarks, rec.AskedAt, len(rec.Questions) > 0)
-	return approved, reply, nil
+	approved, reply, commentIDs = evaluateTicketRemarks(remarks, rec.AskedAt, len(rec.Questions) > 0)
+	return approved, reply, commentIDs, nil
 }
 
-func evaluateTicketRemarks(remarks []tickets.Remark, askedAt time.Time, hasQuestions bool) (approved bool, reply string) {
+func evaluateTicketRemarks(remarks []tickets.Remark, askedAt time.Time, hasQuestions bool) (approved bool, reply string, commentIDs []string) {
 	var replies []string
 	for _, r := range remarks {
 		if !r.ByOwner || !r.Created.After(askedAt) {
 			continue
 		}
 		if isApproval(r.Body) {
-			return true, ""
+			return true, "", nil
 		}
 		if fb, ok := replanFeedback(r.Body); ok {
 			replies = append(replies, fb)
+			if id := strings.TrimSpace(r.ID); id != "" && !slices.Contains(commentIDs, id) {
+				commentIDs = append(commentIDs, id)
+			}
 			continue
 		}
 		if !hasQuestions || isIgnoredComment(r.Body) {
@@ -289,9 +298,12 @@ func evaluateTicketRemarks(remarks []tickets.Remark, askedAt time.Time, hasQuest
 		}
 		if text := strings.TrimSpace(r.Body); text != "" {
 			replies = append(replies, text)
+			if id := strings.TrimSpace(r.ID); id != "" && !slices.Contains(commentIDs, id) {
+				commentIDs = append(commentIDs, id)
+			}
 		}
 	}
-	return false, strings.Join(replies, "\n\n")
+	return false, strings.Join(replies, "\n\n"), commentIDs
 }
 
 // isApproval reports whether a comment says /approve and nothing else.
@@ -376,53 +388,135 @@ func isAgentTicketLead(line string) bool {
 }
 
 const (
-	maxDiscussionRounds            = 10
-	maxDiscussionRound             = 4000
-	maxQuestionsWhenReplyOverflows = 500
+	maxDiscussionRounds   = 25
+	maxDiscussionRawBytes = 1 << 20
 )
 
-func appendDiscussion(history, questions []string, reply string) []string {
-	trimmedReply := strings.TrimSpace(reply)
-	var entry string
-	if len(questions) == 0 {
-		entry = cut("Owner's feedback on plan:\n"+trimmedReply, maxDiscussionRound)
-	} else {
-		const (
-			qHeader  = "Questions asked:\n"
-			replySep = "\n\nOwner's reply:\n"
-		)
-		var qb strings.Builder
-		for i, q := range questions {
-			if i > 0 {
-				qb.WriteByte('\n')
+func scrubDiscussionText(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	rules := secretscan.Found(trimmed)
+	if ctxbundle.URLUserinfo(trimmed) {
+		rules = append(rules, "url-userinfo")
+	}
+	if len(rules) > 0 {
+		return fmt.Sprintf("[credential withheld: %s]", strings.Join(rules, ", "))
+	}
+	return trimmed
+}
+
+func nextDiscussionRoundID(rec *store.Record) string {
+	next := rec.DiscussionRev + 1
+	for _, r := range rec.DiscussionRounds {
+		if after, ok := strings.CutPrefix(r.ID, "discussion-"); ok {
+			if n, err := strconv.Atoi(after); err == nil && n >= next {
+				next = n + 1
 			}
-			fmt.Fprintf(&qb, "%d. %s", i+1, strings.TrimSpace(q))
 		}
-		qText := qb.String()
-		avail := maxDiscussionRound - utf8.RuneCountInString(qHeader) - utf8.RuneCountInString(replySep)
-		qRunes := utf8.RuneCountInString(qText)
-		replyRunes := utf8.RuneCountInString(trimmedReply)
-		if qRunes+replyRunes > avail {
-			qBudget := avail - replyRunes
-			if replyRunes > avail {
-				qBudget = min(qRunes, maxQuestionsWhenReplyOverflows)
-				trimmedReply = cut(trimmedReply, avail-qBudget)
-			}
-			if qRunes > qBudget {
-				if qBudget > 1 {
-					qText = cut(qText, qBudget-1) + "…"
-				} else {
-					qText = cut(qText, qBudget)
+	}
+	return fmt.Sprintf("discussion-%d", next)
+}
+
+func parseLegacyDiscussionEntry(clean string) (questions []string, reply string) {
+	if after, ok := strings.CutPrefix(clean, "Questions asked:\n"); ok {
+		if qPart, rPart, ok := strings.Cut(after, "\n\nOwner's reply:\n"); ok {
+			for _, line := range strings.Split(qPart, "\n") {
+				line = strings.TrimSpace(line)
+				i := 0
+				for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+					i++
+				}
+				if i > 0 && strings.HasPrefix(line[i:], ". ") {
+					line = strings.TrimSpace(line[i+2:])
+				}
+				if line != "" {
+					questions = append(questions, line)
 				}
 			}
+			return questions, strings.TrimSpace(rPart)
 		}
-		entry = qHeader + qText + replySep + trimmedReply
 	}
-	out := append(slices.Clone(history), entry)
-	if len(out) > maxDiscussionRounds {
-		out = out[len(out)-maxDiscussionRounds:]
+	if after, ok := strings.CutPrefix(clean, "Owner's feedback on plan:\n"); ok {
+		return nil, strings.TrimSpace(after)
 	}
-	return out
+	return nil, clean
+}
+
+func appendDiscussionRound(rec *store.Record, reply string, commentIDs []string, stageFn func(recordID, roundID, fullText string) (string, string, int64, error), now time.Time) {
+	if len(rec.DiscussionRounds) == 0 && len(rec.Discussion) > 0 {
+		for i, legacy := range rec.Discussion {
+			clean := scrubDiscussionText(legacy)
+			if clean == "" {
+				continue
+			}
+			qs, rawReply := parseLegacyDiscussionEntry(clean)
+			preview := store.ClipBytes(rawReply, ctxbundle.DiscussionInlineBytes)
+			rd := store.DiscussionRound{
+				ID:        fmt.Sprintf("discussion-%d", i+1),
+				At:        now,
+				Questions: qs,
+				Reply:     preview,
+				Truncated: len(rawReply) > len(preview),
+			}
+			full := store.FormatDiscussionRound(rd, rawReply)
+			if len(full) > maxDiscussionRawBytes {
+				rd.Truncated = true
+			}
+			if stageFn != nil && full != "" && len(rawReply) > len(preview) {
+				if stagedFile, sha, size, err := stageFn(rec.ID, rd.ID, full); err != nil {
+					log.Printf("orchestrator: stage legacy discussion %s/%s: %v", rec.ID, rd.ID, err)
+				} else if stagedFile != "" {
+					rd.StagedFile = stagedFile
+					rd.SHA256 = sha
+					rd.Size = size
+				}
+			}
+			rec.DiscussionRounds = append(rec.DiscussionRounds, rd)
+		}
+		rec.Discussion = nil
+	}
+	cleanReply := scrubDiscussionText(reply)
+	rawTruncated := len(cleanReply) > maxDiscussionRawBytes
+	if rawTruncated {
+		cleanReply = store.ClipBytes(cleanReply, maxDiscussionRawBytes)
+	}
+	var cleanQ []string
+	for _, q := range rec.Questions {
+		if cq := scrubDiscussionText(q); cq != "" {
+			cleanQ = append(cleanQ, cq)
+		}
+	}
+	preview := store.ClipBytes(cleanReply, ctxbundle.DiscussionInlineBytes)
+	rd := store.DiscussionRound{
+		ID:         nextDiscussionRoundID(rec),
+		AskedAt:    rec.AskedAt,
+		At:         now,
+		CommentIDs: slices.Clone(commentIDs),
+		Questions:  cleanQ,
+		Reply:      preview,
+	}
+	fullText := store.FormatDiscussionRound(rd, cleanReply)
+	if len(fullText) > maxDiscussionRawBytes {
+		rawTruncated = true
+	}
+	rd.Truncated = rawTruncated || len(cleanReply) > len(preview)
+	if stageFn != nil && fullText != "" {
+		if stagedFile, sha, size, err := stageFn(rec.ID, rd.ID, fullText); err != nil {
+			log.Printf("orchestrator: stage discussion %s/%s: %v", rec.ID, rd.ID, err)
+		} else if stagedFile != "" {
+			rd.StagedFile = stagedFile
+			rd.SHA256 = sha
+			rd.Size = size
+		}
+	}
+	rec.DiscussionRounds = append(rec.DiscussionRounds, rd)
+	if len(rec.DiscussionRounds) > maxDiscussionRounds {
+		rec.DiscussionRounds = rec.DiscussionRounds[len(rec.DiscussionRounds)-maxDiscussionRounds:]
+	}
+	rec.Discussion = nil
+	rec.DiscussionRev++
 }
 
 // Approve approves a record's plan at the owner's word, on this machine, at

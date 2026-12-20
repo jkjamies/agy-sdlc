@@ -34,9 +34,14 @@ const (
 	MaxConfigTokens  = 10_000_000
 )
 
+// DiscussionInlineBytes bounds the inline preview kept for a Kind "discussion"
+// item in prompts and bundles; the lossless text lives in StagedFile.
+const DiscussionInlineBytes = 4096
+
 const (
 	inlineBodyClipBytes    = 512
 	inlineBodyTightBytes   = 120
+	discussionTightBytes   = 1024
 	attachmentSHAPrefixLen = 12
 	maxAttachmentNameLen   = 128
 	maxAttachmentExtLen    = 12
@@ -299,6 +304,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for i := range cp.Items {
+		if IsDiscussionItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > DiscussionInlineBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, DiscussionInlineBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
 		if len(cp.Items[i].Body) > inlineBodyClipBytes {
 			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyClipBytes) + "…"
 			cp.Items[i].Truncated = true
@@ -308,6 +320,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		return cp
 	}
 	for i := range cp.Items {
+		if IsDiscussionItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > discussionTightBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, discussionTightBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
 		if cp.Items[i].StagedFile != "" {
 			if cp.Items[i].Body != "" {
 				cp.Items[i].Body = ""
@@ -331,6 +350,22 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 	}
 	for len(cp.Items) > 0 && encodedSize(cp) > maxBytes {
 		idx := nextEvictIndex(cp.Items)
+		if IsDiscussionItem(cp.Items[idx]) {
+			if dropNonDiscussionOverflow(&cp, maxBytes) {
+				if encodedSize(cp) <= maxBytes {
+					break
+				}
+			}
+			for len(cp.UnresolvedLinks) > 0 && encodedSize(cp) > maxBytes {
+				cp.UnresolvedLinks = cp.UnresolvedLinks[:len(cp.UnresolvedLinks)-1]
+			}
+			for len(cp.Warnings) > 0 && encodedSize(cp) > maxBytes {
+				cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
+			}
+			if encodedSize(cp) <= maxBytes {
+				break
+			}
+		}
 		dropped := cp.Items[idx]
 		cp.Items = append(cp.Items[:idx], cp.Items[idx+1:]...)
 		if dropped.StagedFile != "" {
@@ -349,11 +384,26 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		cp.Warnings = cp.Warnings[:len(cp.Warnings)-1]
 	}
 	for encodedSize(cp) > maxBytes {
+		discFiles := map[string]bool{}
+		for _, it := range cp.Items {
+			if IsDiscussionItem(it) && it.StagedFile != "" {
+				discFiles[it.StagedFile] = true
+			}
+		}
 		idx := -1
 		for i := len(cp.Attachments) - 1; i >= 0; i-- {
-			if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+			att := cp.Attachments[i]
+			if strings.HasPrefix(att.SourceID, "overflow:") && !discFiles[att.Name] {
 				idx = i
 				break
+			}
+		}
+		if idx < 0 {
+			for i := range cp.Attachments {
+				if strings.HasPrefix(cp.Attachments[i].SourceID, "overflow:") {
+					idx = i
+					break
+				}
 			}
 		}
 		if idx < 0 {
@@ -401,6 +451,11 @@ func encodedSize(v any) int {
 	return len(data)
 }
 
+// IsDiscussionItem reports whether it holds an owner Q&A or replan discussion round.
+func IsDiscussionItem(it Item) bool {
+	return strings.EqualFold(strings.TrimSpace(it.Kind), "discussion")
+}
+
 func isMCPItem(it Item) bool {
 	src := strings.ToLower(strings.TrimSpace(it.Source))
 	kind := strings.ToLower(strings.TrimSpace(it.Kind))
@@ -408,16 +463,22 @@ func isMCPItem(it Item) bool {
 }
 
 // nextEvictIndex picks the next item to drop when shrinking a bundle:
-// oldest native comment first, then oldest other native item, and MCP items
-// oldest-first last so hydrated external docs survive noisy comment threads.
+// oldest native comment first, then oldest other non-discussion native item,
+// then oldest MCP item, and oldest discussion round last so owner Q&A
+// decisions survive noisy comment threads and large MCP payloads.
 func nextEvictIndex(items []Item) int {
 	for i, it := range items {
-		if !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
+		if !IsDiscussionItem(it) && !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
 			return i
 		}
 	}
 	for i, it := range items {
-		if !isMCPItem(it) {
+		if !IsDiscussionItem(it) && !isMCPItem(it) {
+			return i
+		}
+	}
+	for i, it := range items {
+		if !IsDiscussionItem(it) {
 			return i
 		}
 	}
@@ -557,4 +618,36 @@ func sanitizeToken(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), ".-_")
+}
+
+func dropNonDiscussionOverflow(cp *Bundle, maxBytes int) bool {
+	removedAny := false
+	for encodedSize(*cp) > maxBytes {
+		discFiles := map[string]bool{}
+		for _, it := range cp.Items {
+			if IsDiscussionItem(it) && it.StagedFile != "" {
+				discFiles[it.StagedFile] = true
+			}
+		}
+		idx := -1
+		for i := len(cp.Attachments) - 1; i >= 0; i-- {
+			att := cp.Attachments[i]
+			if strings.HasPrefix(att.SourceID, "overflow:") && !discFiles[att.Name] {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			break
+		}
+		removed := cp.Attachments[idx].Name
+		cp.Attachments = append(cp.Attachments[:idx], cp.Attachments[idx+1:]...)
+		for i := range cp.Items {
+			if cp.Items[i].StagedFile == removed {
+				cp.Items[i].StagedFile = ""
+			}
+		}
+		removedAny = true
+	}
+	return removedAny
 }

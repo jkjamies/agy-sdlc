@@ -69,6 +69,9 @@ type Page struct {
 	// Hydration reads a record's cached Layer 1 native and Layer 2b MCP
 	// hydration summary by record ID.
 	Hydration func(recordID string) (HydrationInfo, error)
+	// DiscussionText resolves full unfenced discussion text for a record's
+	// discussion rounds when staged files exist, falling back to inline previews.
+	DiscussionText func(recordID string, rounds []store.DiscussionRound) []string
 	// Identity reads a snapshot of configured accounts and repositories for
 	// resolving each record's @owner and OWNER/REPO badge; nil omits them.
 	Identity func() IdentityMap

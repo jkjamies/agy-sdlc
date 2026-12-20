@@ -78,6 +78,8 @@ type Record struct {
 	VerificationPlan *uiverify.Plan    `json:"verification_plan,omitempty"`
 	Questions        []string          `json:"questions,omitempty"`
 	Discussion       []string          `json:"discussion,omitempty"`
+	DiscussionRounds []DiscussionRound `json:"discussion_rounds,omitempty"`
+	DiscussionRev    int               `json:"discussion_rev,omitempty"`
 	// PriorPlan, PriorTicket, PriorTargets, and PriorVerificationPlan hold the
 	// last completed plan, bounded title+body snapshot, verified target hints,
 	// and upfront UI verification plan, seeding incremental delta replans on
@@ -227,33 +229,6 @@ const (
 	MaxPriorPlan   = 8000
 	MaxPriorTicket = 24 * 1024
 )
-
-// ClipBytes returns s truncated to at most limit UTF-8 bytes on a rune boundary.
-func ClipBytes(s string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(s) <= limit {
-		return s
-	}
-	n := limit
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-// TicketSnapshot returns a bounded title-and-body snapshot of t for
-// incremental delta replanning.
-func TicketSnapshot(t tickets.Ticket) string {
-	title := strings.ReplaceAll(strings.ReplaceAll(t.Title, "\r\n", "\n"), "\r", "\n")
-	body := strings.ReplaceAll(strings.ReplaceAll(t.Body, "\r\n", "\n"), "\r", "\n")
-	snap := "Title: " + title
-	if body != "" {
-		snap += "\n\n" + body
-	}
-	return ClipBytes(snap, MaxPriorTicket)
-}
 
 // MaxPRReviewEvents is how many timestamped PR review telemetry events a
 // record keeps for windowed reporting; Total.ReviewStats retains all-time counts.

@@ -77,7 +77,8 @@ func resetRecordForFound(rec *store.Record) {
 	rec.Repro = nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
-	rec.Questions, rec.Discussion = nil, nil
+	rec.Questions = nil
+	rec.ClearDiscussion()
 	rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = time.Time{}, time.Time{}, false
 	rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint, rec.Task = false, false, false, task.Task{}
 	rec.Pruned, rec.CancelPending, rec.UnlabelPending, rec.SuppressRepickup = false, false, "", false

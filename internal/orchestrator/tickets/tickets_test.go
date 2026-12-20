@@ -409,10 +409,10 @@ func TestGitHubComments(t *testing.T) {
 
 	// Zero since omits the since query parameter so GitHub never rejects 0001-01-01T00:00:00Z.
 	fZero := &fakeGitHub{answers: map[string]string{
-		"/repos/o/r/issues/7/comments?page=1&per_page=100": `[{"body":"hi","created_at":"2026-10-13T12:05:00Z","updated_at":"2026-10-13T12:05:00Z","user":{"login":"teammate"}}]`,
+		"/repos/o/r/issues/7/comments?page=1&per_page=100": `[{"id":42,"body":"hi","created_at":"2026-10-13T12:05:00Z","updated_at":"2026-10-13T12:05:00Z","user":{"login":"teammate"}}]`,
 	}}
 	gotZero, err := newGitHub(fZero).Comments(ctx, "o/r#7", time.Time{})
-	if err != nil || len(gotZero) != 1 {
+	if err != nil || len(gotZero) != 1 || gotZero[0].ID != "42" {
 		t.Fatalf("Comments(zero since) = %+v, %v", gotZero, err)
 	}
 }

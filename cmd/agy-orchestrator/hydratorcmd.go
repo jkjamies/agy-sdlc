@@ -145,7 +145,7 @@ func (a githubRefAdapter) ResolveURLs(ctx context.Context, urls []string) (hydra
 func toHydratorRemarks(remarks []tickets.Remark) []hydrator.Remark {
 	var out []hydrator.Remark
 	for _, r := range remarks {
-		out = append(out, hydrator.Remark{ByOwner: r.ByOwner, Body: r.Body, Created: r.Created})
+		out = append(out, hydrator.Remark{ID: r.ID, ByOwner: r.ByOwner, Body: r.Body, Created: r.Created})
 	}
 	return out
 }
@@ -312,27 +312,29 @@ func (u unavailableGitHubSource) DownloadImage(context.Context, string, io.Write
 }
 
 type unifiedHydratorOptions struct {
-	orchPath    string
-	baseConfig  config
-	ctxStore    hydrator.Store
-	sourcesFn   func(context.Context) ([]tickets.Source, error)
-	ghAPIFor    func(ctx context.Context, owner, repo string) (tickets.API, error)
-	localBlob   func(context.Context, string, string, string, string) ([]byte, bool)
-	catalogPath string
-	plansDir    string
-	stateRoot   string
-	workRoot    string
-	ownRoot     string
-	chooseModel func() (orchestrator.AgentModel, error)
-	sandbox     bool
-	runner      hydrator.MCPRunner
+	orchPath       string
+	baseConfig     config
+	ctxStore       hydrator.Store
+	sourcesFn      func(context.Context) ([]tickets.Source, error)
+	ghAPIFor       func(ctx context.Context, owner, repo string) (tickets.API, error)
+	localBlob      func(context.Context, string, string, string, string) ([]byte, bool)
+	loadDiscussion func(recordID string) ([]hydrator.DiscussionRound, []string)
+	catalogPath    string
+	plansDir       string
+	stateRoot      string
+	workRoot       string
+	ownRoot        string
+	chooseModel    func() (orchestrator.AgentModel, error)
+	sandbox        bool
+	runner         hydrator.MCPRunner
 }
 
 type unifiedHydrator struct {
-	h         hydrator.Hydrator
-	sourcesFn func(context.Context) ([]tickets.Source, error)
-	ghAPIFor  func(ctx context.Context, owner, repo string) (tickets.API, error)
-	localBlob func(context.Context, string, string, string, string) ([]byte, bool)
+	h              hydrator.Hydrator
+	sourcesFn      func(context.Context) ([]tickets.Source, error)
+	ghAPIFor       func(ctx context.Context, owner, repo string) (tickets.API, error)
+	localBlob      func(context.Context, string, string, string, string) ([]byte, bool)
+	loadDiscussion func(recordID string) ([]hydrator.DiscussionRound, []string)
 }
 
 func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
@@ -382,9 +384,10 @@ func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
 			MCP:         runner,
 			MCPCatalog:  catFn,
 		},
-		sourcesFn: opts.sourcesFn,
-		ghAPIFor:  opts.ghAPIFor,
-		localBlob: opts.localBlob,
+		sourcesFn:      opts.sourcesFn,
+		ghAPIFor:       opts.ghAPIFor,
+		localBlob:      opts.localBlob,
+		loadDiscussion: opts.loadDiscussion,
 	}
 }
 
@@ -448,6 +451,38 @@ func (u *unifiedHydrator) hydrate(ctx context.Context, sourceName string, in hyd
 	return &out, sr, outcome, err
 }
 
+func toHydratorDiscussionRounds(rounds []store.DiscussionRound) []hydrator.DiscussionRound {
+	if len(rounds) == 0 {
+		return nil
+	}
+	out := make([]hydrator.DiscussionRound, len(rounds))
+	for i, rd := range rounds {
+		out[i] = hydrator.DiscussionRound{
+			ID:         rd.ID,
+			AskedAt:    rd.AskedAt,
+			At:         rd.At,
+			CommentIDs: slices.Clone(rd.CommentIDs),
+			Questions:  slices.Clone(rd.Questions),
+			Reply:      rd.Reply,
+			Truncated:  rd.Truncated,
+			StagedFile: rd.StagedFile,
+			SHA256:     rd.SHA256,
+			Size:       rd.Size,
+		}
+	}
+	return out
+}
+
+func loadDiscussionFromTable(table store.Dir) func(recordID string) ([]hydrator.DiscussionRound, []string) {
+	return func(recordID string) ([]hydrator.DiscussionRound, []string) {
+		rec, ok, err := table.Get(recordID)
+		if err != nil || !ok {
+			return nil, nil
+		}
+		return toHydratorDiscussionRounds(rec.DiscussionRounds), slices.Clone(rec.Discussion)
+	}
+}
+
 func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	return func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		return u.hydrate(ctx, rec.Source, hydrator.AllInput{
@@ -461,14 +496,22 @@ func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, pla
 				Repo:     rec.Ticket.Repo,
 				Repos:    slices.Clone(rec.Ticket.Repos),
 			},
-			Scope:      hydrator.MCPScope(scope),
-			Discussion: slices.Clone(rec.Discussion),
+			Scope:            hydrator.MCPScope(scope),
+			DiscussionRounds: toHydratorDiscussionRounds(rec.DiscussionRounds),
+			LegacyDiscussion: slices.Clone(rec.Discussion),
 		}, "", "", "")
 	}
 }
 
 func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
 	return func(ctx context.Context, req planner.HydrateRequest) (*ctxbundle.Bundle, *planner.StageRun, string, error) {
+		var (
+			rounds []hydrator.DiscussionRound
+			legacy []string
+		)
+		if u.loadDiscussion != nil && req.Input.ID != "" {
+			rounds, legacy = u.loadDiscussion(req.Input.ID)
+		}
 		return u.hydrate(ctx, req.Input.SourceName, hydrator.AllInput{
 			Ticket: hydrator.Ticket{
 				RecordID: req.Input.ID,
@@ -479,10 +522,11 @@ func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRe
 				Body:     req.Input.Body,
 				Repo:     req.Input.Repo,
 			},
-			Scope:      hydrator.MCPScope(req.Scope),
-			Checkout:   req.Checkout,
-			RepoFiles:  req.RepoFiles,
-			Discussion: slices.Clone(req.Input.Discussion),
+			Scope:            hydrator.MCPScope(req.Scope),
+			Checkout:         req.Checkout,
+			RepoFiles:        req.RepoFiles,
+			DiscussionRounds: rounds,
+			LegacyDiscussion: legacy,
 		}, req.BaseSHA, req.FullName, req.CloneURL)
 	}
 }

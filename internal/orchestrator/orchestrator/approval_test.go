@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/planner/planner"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -212,7 +212,7 @@ func (d *discussionPlanner) Plan(context.Context, planner.Input) (string, error)
 
 func (d *discussionPlanner) GrillPlan(_ context.Context, in planner.Input) (string, []string, error) {
 	d.seen = append(d.seen, in)
-	if len(in.Discussion) == 0 {
+	if in.Context == nil || !slices.ContainsFunc(in.Context.Items, ctxbundle.IsDiscussionItem) {
 		return "1. Draft plan", []string{"Should expired tokens return 401? (Recommended: yes)"}, nil
 	}
 	return "1. Updated plan returning 403 as requested", nil, nil
@@ -238,11 +238,11 @@ func TestTicketDiscussionAnswersQuestionsAndReplans(t *testing.T) {
 	e.tick(t)
 	e.want(t, store.Approval)
 
-	// Owner replies in a comment answering the open question -> moves back to Triaged with Discussion populated.
+	// Owner replies in a comment answering the open question -> moves back to Triaged with DiscussionRounds populated.
 	e.say(3, "Return 403 Forbidden instead of 401.")
 	e.tick(t)
 	r := e.want(t, store.Triaged)
-	if r.Reason != "the owner answered the open questions; planning again" || len(r.Discussion) != 1 || !strings.Contains(r.Discussion[0], "Return 403 Forbidden") {
+	if r.Reason != "the owner answered the open questions; planning again" || len(r.DiscussionRounds) != 1 || !strings.Contains(r.DiscussionRounds[0].Reply, "Return 403 Forbidden") {
 		t.Fatalf("triaged after answer = %+v", r)
 	}
 
@@ -252,7 +252,7 @@ func TestTicketDiscussionAnswersQuestionsAndReplans(t *testing.T) {
 	if len(r.Questions) != 0 || r.Plan != "1. Updated plan returning 403 as requested" {
 		t.Fatalf("replanned record = %+v", r)
 	}
-	if len(dp.seen) != 2 || len(dp.seen[1].Discussion) != 1 {
+	if len(dp.seen) != 2 || dp.seen[1].Context == nil || !slices.ContainsFunc(dp.seen[1].Context.Items, ctxbundle.IsDiscussionItem) {
 		t.Fatalf("planner seen = %+v", dp.seen)
 	}
 
@@ -285,11 +285,11 @@ func TestEditedTicketClearsSupersededQuestionsWithoutSyntheticDiscussion(t *test
 	e.src.tickets["KW-12"] = tk
 	e.tick(t) // Approval -> Found (edited)
 	r := e.want(t, store.Found)
-	if len(r.Questions) != 0 || r.Plan != "" || len(r.Discussion) != 0 {
+	if len(r.Questions) != 0 || r.Plan != "" || r.DiscussionCount() != 0 {
 		t.Fatalf("after edit in approval = %+v; want cleared Questions/Plan and empty Discussion", r)
 	}
 
-	// Replanning after the clarifying edit with 0 open questions leaves Task.Discussion empty.
+	// Replanning after the clarifying edit with 0 open questions leaves Context free of discussion items.
 	e.o.Planner = grillPlanner{plan: "1. Return 403 Forbidden"}
 	e.src.postedAt = e.src.postedAt.Add(10 * time.Minute)
 	e.tick(t) // Found -> Triaged
@@ -298,8 +298,8 @@ func TestEditedTicketClearsSupersededQuestionsWithoutSyntheticDiscussion(t *test
 	e.want(t, store.Approval)
 	e.say(1, "/approve")
 	e.tick(t)
-	if r = e.want(t, store.Queued); len(r.Task.Discussion) != 0 || r.Task.Plan != "1. Return 403 Forbidden" {
-		t.Fatalf("queued task after clarifying edit = %+v; want empty Discussion", r.Task)
+	if r = e.want(t, store.Queued); (r.Task.Context != nil && slices.ContainsFunc(r.Task.Context.Items, ctxbundle.IsDiscussionItem)) || r.Task.Plan != "1. Return 403 Forbidden" {
+		t.Fatalf("queued task after clarifying edit = %+v; want no discussion items", r.Task)
 	}
 
 	// 2. Genuine owner-reply Discussion rounds survive a same-repo ticket edit
@@ -317,8 +317,8 @@ func TestEditedTicketClearsSupersededQuestionsWithoutSyntheticDiscussion(t *test
 	e2.tick(t) // Planned -> Approval
 	e2.say(1, "Use 403 Forbidden.")
 	e2.tick(t) // Approval -> Triaged (genuine Q&A recorded)
-	if r2 := e2.want(t, store.Triaged); len(r2.Discussion) != 1 {
-		t.Fatalf("triaged discussion = %v, want 1 genuine round", r2.Discussion)
+	if r2 := e2.want(t, store.Triaged); len(r2.DiscussionRounds) != 1 {
+		t.Fatalf("triaged discussion = %+v, want 1 genuine round", r2.DiscussionRounds)
 	}
 	e2.o.Planner = grillPlanner{
 		plan:      "1. Draft plan v2",
@@ -334,7 +334,7 @@ func TestEditedTicketClearsSupersededQuestionsWithoutSyntheticDiscussion(t *test
 	e2.src.tickets["KW-12"] = tk2
 	e2.tick(t) // Approval -> Found (same-repo edit)
 	r2 := e2.want(t, store.Found)
-	if len(r2.Questions) != 0 || r2.Plan != "" || len(r2.Discussion) != 1 || strings.Contains(r2.Discussion[0], "The owner updated the ticket.") {
+	if len(r2.Questions) != 0 || r2.Plan != "" || len(r2.DiscussionRounds) != 1 || strings.Contains(r2.DiscussionRounds[0].Reply, "The owner updated the ticket.") {
 		t.Fatalf("after same-repo edit = %+v; want 1 genuine Discussion round and cleared Questions/Plan", r2)
 	}
 
@@ -348,7 +348,7 @@ func TestEditedTicketClearsSupersededQuestionsWithoutSyntheticDiscussion(t *test
 	tk2.Repo = "otherrepo"
 	e2.src.tickets["KW-12"] = tk2
 	e2.tick(t) // Approval -> Found (repo changed)
-	if r2 = e2.want(t, store.Found); len(r2.Discussion) != 0 || len(r2.Questions) != 0 || r2.Plan != "" {
+	if r2 = e2.want(t, store.Found); r2.DiscussionCount() != 0 || len(r2.Questions) != 0 || r2.Plan != "" {
 		t.Fatalf("after repo change in approval = %+v; want Discussion, Questions, and Plan cleared", r2)
 	}
 }
@@ -358,11 +358,11 @@ func TestReplanCommandAndDiscussionCap(t *testing.T) {
 	e := newEnv(t)
 	toApproval(t, e)
 
-	// Without open questions, /replan with feedback moves the record back to Triaged with feedback in Discussion.
+	// Without open questions, /replan with feedback moves the record back to Triaged with feedback in DiscussionRounds.
 	e.say(1, "/replan use SQLite instead")
 	e.tick(t)
 	r := e.want(t, store.Triaged)
-	if r.Reason != "the owner asked to replan; planning again" || len(r.Discussion) != 1 || !strings.Contains(r.Discussion[0], "use SQLite instead") {
+	if r.Reason != "the owner asked to replan; planning again" || len(r.DiscussionRounds) != 1 || !strings.Contains(r.DiscussionRounds[0].Reply, "use SQLite instead") {
 		t.Fatalf("after /replan = %+v", r)
 	}
 
@@ -387,7 +387,7 @@ func TestReplanCommandAndDiscussionCap(t *testing.T) {
 	if err := e.o.Retry("KW-12"); err != nil {
 		t.Fatalf("Retry() = %v", err)
 	}
-	if r = e.want(t, store.Found); len(r.Discussion) != 0 || len(r.Questions) != 0 {
+	if r = e.want(t, store.Found); r.DiscussionCount() != 0 || len(r.Questions) != 0 {
 		t.Fatalf("after Retry = %+v", r)
 	}
 }
@@ -549,32 +549,42 @@ func TestApprovedQuestionsPreservedAcrossKeepPlanRetryAndContinue(t *testing.T) 
 	}
 }
 
-func TestAppendDiscussionPreservesOwnerReplyWhenQuestionsAreLong(t *testing.T) {
+func TestAppendDiscussionRoundPreservesFullTextAndPreview(t *testing.T) {
 	t.Parallel()
 	longQs := []string{
 		strings.Repeat("Q", 2500),
 		strings.Repeat("R", 2500),
 	}
 	ownerReply := "Return 403 Forbidden and include retry-after header."
-	got := appendDiscussion(nil, longQs, ownerReply)
-	if len(got) != 1 {
-		t.Fatalf("len(got) = %d, want 1", len(got))
+	var stagedBody string
+	stageFn := func(_, roundID, fullText string) (string, string, int64, error) {
+		stagedBody = fullText
+		return "aaaaaaaaaaaa-" + roundID + ".md", strings.Repeat("a", 64), int64(len(fullText)), nil
 	}
-	if runes := utf8.RuneCountInString(got[0]); runes > maxDiscussionRound {
-		t.Fatalf("entry rune count = %d, want <= %d", runes, maxDiscussionRound)
+	rec := store.Record{ID: "KW-99", Questions: longQs}
+	appendDiscussionRound(&rec, ownerReply, []string{"101", "102"}, stageFn, time.Now())
+	if len(rec.DiscussionRounds) != 1 || rec.DiscussionRev != 1 {
+		t.Fatalf("rounds=%d rev=%d, want 1, 1", len(rec.DiscussionRounds), rec.DiscussionRev)
 	}
-	if !strings.Contains(got[0], "\n\nOwner's reply:\n"+ownerReply) {
-		t.Fatalf("owner reply was truncated:\n%s", got[0])
+	rd := rec.DiscussionRounds[0]
+	if rd.Reply != ownerReply || rd.Truncated || !slices.Equal(rd.CommentIDs, []string{"101", "102"}) || rd.StagedFile == "" {
+		t.Fatalf("unexpected round = %+v", rd)
+	}
+	if !strings.Contains(stagedBody, "\n\nOwner's reply:\n"+ownerReply) || !strings.Contains(stagedBody, longQs[0]) {
+		t.Fatalf("staged lossless body lost questions or reply (len=%d)", len(stagedBody))
 	}
 
-	// Oversized reply still keeps question context and respects maxDiscussionRound.
-	hugeReply := strings.Repeat("A", maxDiscussionRound+500)
-	got2 := appendDiscussion(nil, []string{"Short question?"}, hugeReply)
-	if runes := utf8.RuneCountInString(got2[0]); runes > maxDiscussionRound {
-		t.Fatalf("oversized reply rune count = %d, want <= %d", runes, maxDiscussionRound)
+	// Oversized reply (>4 KiB) keeps a bounded preview, marks Truncated=true,
+	// and stages the entire reply losslessly.
+	hugeReply := strings.Repeat("A", ctxbundle.DiscussionInlineBytes+500) + "-TAIL-END"
+	rec2 := store.Record{ID: "KW-100", Questions: []string{"Short question?"}}
+	appendDiscussionRound(&rec2, hugeReply, []string{"202"}, stageFn, time.Now())
+	rd2 := rec2.DiscussionRounds[0]
+	if len(rd2.Reply) > ctxbundle.DiscussionInlineBytes || !rd2.Truncated {
+		t.Fatalf("oversized preview len=%d truncated=%v", len(rd2.Reply), rd2.Truncated)
 	}
-	if !strings.Contains(got2[0], "1. Short question?\n\nOwner's reply:\nAAAA") {
-		t.Fatalf("oversized reply entry = %q", got2[0][:min(len(got2[0]), 120)])
+	if !strings.Contains(stagedBody, "-TAIL-END") {
+		t.Fatal("staged file lost tail past 4 KiB")
 	}
 }
 

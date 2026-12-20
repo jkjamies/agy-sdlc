@@ -2,11 +2,13 @@ package orchestrator
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
@@ -258,7 +260,7 @@ func TestRetryKeepsApprovedPlanAndInvalidatesOnEditWhileResetWipesToFound(t *tes
 		}
 		e.tick(t) // Planned(KeepPlan) -> Queued directly without re-asking approval
 		queued := e.want(t, store.Queued)
-		if queued.Task.Resume || queued.KeepPlan || queued.Task.Plan != planText || len(queued.Task.Discussion) != 1 {
+		if queued.Task.Resume || queued.KeepPlan || queued.Task.Plan != planText || queued.Task.Context == nil || !slices.ContainsFunc(queued.Task.Context.Items, ctxbundle.IsDiscussionItem) {
 			t.Fatalf("after KeepPlan dispatch = record:%+v task:%+v", queued, queued.Task)
 		}
 

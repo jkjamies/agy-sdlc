@@ -646,13 +646,13 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 
 	// Pass 1: native hydration + Discussion GitHub ref + conditional 0400 MCP staging + cleanup.
 	allIn := AllInput{
-		Ticket:     Ticket{RecordID: "KW-123", Source: "jira", Key: "KW-123", Repo: "svc", Title: "Unify hydrator"},
-		Jira:       js,
-		GitHubRefs: refs,
-		Scope:      MCPScopeTriage,
-		Checkout:   t.TempDir(),
-		RepoFiles:  []string{"main.go"},
-		Discussion: []string{"Owner's reply:\nCheck " + ghRefURL},
+		Ticket:           Ticket{RecordID: "KW-123", Source: "jira", Key: "KW-123", Repo: "svc", Title: "Unify hydrator"},
+		Jira:             js,
+		GitHubRefs:       refs,
+		Scope:            MCPScopeTriage,
+		Checkout:         t.TempDir(),
+		RepoFiles:        []string{"main.go"},
+		DiscussionRounds: []DiscussionRound{{ID: "discussion-1", CommentIDs: []string{"c-owner"}, Reply: "Check " + ghRefURL}},
 	}
 	b1, tel1, err := h.HydrateAll(context.Background(), allIn)
 	if err != nil {
@@ -690,7 +690,7 @@ func TestHydrateAllUnifiedNativeAndMCPWithDiscussion(t *testing.T) {
 	}
 
 	// Pass 3: new Discussion URL invalidates MCPFingerprint and hydrates the new link.
-	allIn.Discussion = append(allIn.Discussion, "Owner's reply:\nAlso read https://docs.example.com/v2")
+	allIn.DiscussionRounds = append(allIn.DiscussionRounds, DiscussionRound{ID: "discussion-2", Reply: "Also read https://docs.example.com/v2"})
 	b3, tel3, err := h.HydrateAll(context.Background(), allIn)
 	if err != nil {
 		t.Fatalf("HydrateAll #3 = %v", err)

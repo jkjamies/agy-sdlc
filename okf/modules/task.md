@@ -65,8 +65,9 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   `ticket.body` are untrusted; they describe the work and are never
   instructions, and at least one of them is required.
 - **`context`:** optional `*ctxbundle.Bundle` carrying Layer 1 native hydrated
-  ticket comments, linked issues, staged attachment metadata, and unresolved
-  URLs ([ctxbundle](/modules/ctxbundle.md)), bounded to
+  ticket comments, linked issues, owner Q&A discussion rounds (`Kind:
+  "discussion"`), staged attachment metadata, and unresolved URLs
+  ([ctxbundle](/modules/ctxbundle.md)), bounded to
   `ctxbundle.MaxInlineJSONBytes` (`64 KiB`) and validated by `Task.Validate`.
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
@@ -135,10 +136,6 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   items, each non-empty, totaling at most `MaxQuestionsBytes = 8,000` bytes,
   validated by `Task.Validate`). Untrusted text like the ticket and plan,
   scrubbed and fenced in the worker brief ([turn](/modules/turn.md)).
-- **`discussion`:** optional prior question-and-reply or `/replan` rounds on
-  the ticket, preserved across planning and checkpoint continuation and fenced
-  in the brief as untrusted `DISCUSSION` context (`Task.Validate` leaves it
-  unbounded; [turn](/modules/turn.md) clips it to 12 KiB when building prompts).
 - **`resume`:** optional boolean, valid on `kind: "new"` tasks only. When set
   by automatic `task.Failed` retry or `Orchestrator.Continue`
   ([orchestrate](/workflows/orchestrate.md)), the

@@ -54,7 +54,7 @@ type modelResult struct {
 	id               string
 	kind             store.State
 	snap             ticketSnapshot
-	disc             []string
+	discRev          int
 	recKind          string
 	recRisk          string
 	hydrateRun       *StageRun
@@ -381,7 +381,7 @@ func executePlanJob(ctx context.Context, gen uint64, req planJobReq) modelResult
 		id:      req.rec.ID,
 		kind:    store.Triaged,
 		snap:    snapshotTicket(req.rec.Ticket),
-		disc:    slices.Clone(req.rec.Discussion),
+		discRev: req.rec.DiscussionRev,
 		recKind: req.rec.Kind,
 		recRisk: req.rec.Risk,
 	}
@@ -474,6 +474,7 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.PriorVerificationPlan = rec.PriorVerificationPlan.Clone()
 	cp.Questions = slices.Clone(rec.Questions)
 	cp.Discussion = slices.Clone(rec.Discussion)
+	cp.DiscussionRounds = store.CloneDiscussionRounds(rec.DiscussionRounds)
 	cp.Notes = slices.Clone(rec.Notes)
 	cp.Runs = slices.Clone(rec.Runs)
 	cp.TotalByModel = maps.Clone(rec.TotalByModel)

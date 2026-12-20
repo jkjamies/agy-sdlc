@@ -408,7 +408,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 		resp.Verification = p.buildAPIVerification(row, nil)
 		resp.Repro = p.buildAPIRepro(row, nil)
 		resp.Workflow = toAPIWorkflow(BuildWorkflow(row, nil))
-		resp.Row = toAPIRecordRow(row)
+		resp.Row = p.toAPIRecordRow(row)
 		resp.LiveRefresh = row.live()
 		return resp
 	}
@@ -474,7 +474,7 @@ func (p *Page) buildAPIRecord(nowTime time.Time, row Row) apiRecordResponse {
 	if activeLive != nil {
 		overlayLiveRun(&displayRow, *activeLive)
 	}
-	resp.Row = toAPIRecordRow(displayRow)
+	resp.Row = p.toAPIRecordRow(displayRow)
 	return resp
 }
 
@@ -526,12 +526,18 @@ func (p *Page) resolveRecordLeft(row Row, archived []PassLeft, hasLive bool) (le
 	return &l, false, ""
 }
 
-func toAPIRecordRow(r Row) apiRecordRow {
+func (p *Page) toAPIRecordRow(r Row) apiRecordRow {
+	var disc []string
+	if p != nil && p.DiscussionText != nil && len(r.DiscussionRounds) > 0 {
+		disc = p.DiscussionText(r.ID, r.DiscussionRounds)
+	} else {
+		disc = r.EffectiveDiscussion()
+	}
 	return apiRecordRow{
 		apiRow:     toAPIRow(r),
 		Plan:       plain(r.Plan),
 		Questions:  plainSlice(r.Questions),
-		Discussion: plainSlice(r.Discussion),
+		Discussion: plainSlice(disc),
 		Runs:       toAPIRuns(r.Runs),
 		Total: apiTotal{
 			Runs:          r.Total.Runs,

@@ -133,13 +133,11 @@ under `internal/planner/planner/prompts/` (`route.md`, `triage.md`, `plan.md`,
 `prior_ticket_section.md`),
 loaded with `//go:embed`. The ticket's key, title, components, labels and text
 (along with any prior draft plan `in.PriorPlan` and bounded, credential-filtered
-prior target hints `in.PriorTargets` during `"plan"` steps, any ticket-change
-delta against `in.PriorTicket`, and any prior `in.Discussion` rounds when the
-owner answered open questions or asked to
-`/replan`) go only in the user message, inside fences (`<<<TICKET-...>>>`,
+prior target hints `in.PriorTargets` during `"plan"` steps, and any ticket-change
+delta against `in.PriorTicket`) go only in the user message, inside fences (`<<<TICKET-...>>>`,
 `<<<PRIOR-PLAN-...>>>`, `<<<PRIOR-TARGETS-...>>>`, `<<<TICKET-DIFF-...>>>` or
 `<<<PRIOR-TICKET-...>>>`,
-`<<<DISCUSSION-...>>>`, and `<<<CONTEXT-...>>>`) whose random markers the text can't predict, and
+and `<<<CONTEXT-...>>>`) whose random markers the text can't predict, and
 any copy of the marker is stripped from the untrusted text (plus optional hydrated
 `in.Context` via `Agy.StageContext` staged read-only under `/tmp/agy-ctx-*`
 with `agy.ReadOnlySettingsWithDirs` and removed on exit; whenever
@@ -148,7 +146,9 @@ instruction directing the model to inspect staged logs or screenshots via
 `read_file`). The message states once at the top that all fenced blocks are
 untrusted data and not instructions to the model (rather than repeating that
 notice on every block), renders `CONTEXT` via `ctxbundle.FormatPromptOpts` with
-`ManifestOnly: true` and `ExcludeDiscussion: in.Discussion`, and reiterates the
+`ManifestOnly: true` (which renders unified `Kind: "discussion"` Q&A rounds
+inline first with staged `read_file` pointers when truncated, while keeping all
+other items manifest-only), and reiterates the
 task at the end. When `in.PriorPlan` is present
 during planning, prompts instruct the model to treat it
 (and any fenced `PRIOR-TARGETS` hints) as the baseline draft, inspect only
@@ -160,10 +160,8 @@ line-level unified diff (`lineDiff`) inside `<<<TICKET-DIFF-...>>>`, falling
 back to bounded `<<<PRIOR-TICKET-...>>>` only when the diff is larger than
 `PriorTicket` (or empty), and omitting both on Q&A-only replans where the
 ticket text is unchanged so unchanged ticket text is never duplicated. During
-`GrillPlan`, prior owner replies in the discussion block
-(tail-kept via `clipDiscussion` to preserve the newest entries chronologically
-with `[earlier discussion omitted]` when older rounds are dropped)
-are treated as authoritative answers so resolved questions are not asked again.
+`GrillPlan`, prior owner replies in the unified `Kind: "discussion"` context
+section are treated as authoritative answers so resolved questions are not asked again.
 
 *Why it matters:* ADK fills `{name}`, `{app:name}` and `{artifact.name}`
 placeholders in an agent's `Instruction` from session state. A missing key

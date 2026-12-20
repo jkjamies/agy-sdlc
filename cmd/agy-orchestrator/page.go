@@ -375,6 +375,9 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			}
 			info.HasBundle = true
 			for _, it := range b.Items {
+				if ctxbundle.IsDiscussionItem(it) {
+					continue
+				}
 				if it.Kind == "mcp" || strings.HasPrefix(it.Source, "mcp:") {
 					info.MCPItems++
 				} else {
@@ -404,6 +407,21 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 				}
 			}
 			return info, nil
+		},
+		DiscussionText: func(recordID string, rounds []store.DiscussionRound) []string {
+			out := make([]string, 0, len(rounds))
+			for _, rd := range rounds {
+				if rd.StagedFile != "" {
+					if full, ok := ctxStore.ReadDiscussionRound(recordID, rd.StagedFile); ok && full != "" {
+						out = append(out, full)
+						continue
+					}
+				}
+				if txt := store.FormatDiscussionRound(rd, ""); txt != "" {
+					out = append(out, txt)
+				}
+			}
+			return out
 		},
 		Left: func(id string) (page.RunLeft, error) {
 			l, err := dirs.Left(id)

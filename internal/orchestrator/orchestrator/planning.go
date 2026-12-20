@@ -178,7 +178,7 @@ func sameRepos(a, b tickets.Ticket) bool {
 func clearRepoScopedPlan(rec *store.Record) {
 	rec.Account = ""
 	rec.Repro = nil
-	rec.Discussion = nil
+	rec.ClearDiscussion()
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
 }
@@ -280,7 +280,7 @@ func (o *Orchestrator) modelResultMatches(rec store.Record, res modelResult) boo
 		return false
 	}
 	if res.kind == store.Triaged {
-		return rec.Kind == res.recKind && rec.Risk == res.recRisk && slices.Equal(rec.Discussion, res.disc)
+		return rec.Kind == res.recKind && rec.Risk == res.recRisk && rec.DiscussionRev == res.discRev
 	}
 	return true
 }
@@ -308,8 +308,7 @@ func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Inp
 		PriorTicket:           rec.PriorTicket,
 		PriorTargets:          task.ClonePlanTargets(rec.PriorTargets),
 		PriorVerificationPlan: rec.PriorVerificationPlan.Clone(),
-		Discussion:            slices.Clone(rec.Discussion),
-		Context:               cloneBundle(cb),
+		Context:               ensureDiscussionContext(rec, cb),
 	}
 	if rec.Repro != nil && rec.Repro.Status == "reproduced" {
 		in.ReproSummary = rec.Repro.Summary

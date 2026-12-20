@@ -211,11 +211,11 @@ flowchart TD
    (check, conflict, symlink, secret, and CodeRabbit review feedback templates)
    with `//go:embed`. A new task gets the ticket, fenced, approved open
    questions/defaults (`APPROVED-DEFAULTS`, capped at `8 KiB`) when present,
-   bounded hydrated context (`ManifestOnlyContext: true` on `ResolveBrief` and
-   `FixResetBrief`), `PLAN-TARGETS` drift hints, and the orchestrator's
-   plan and prior ticket discussion rounds (`discussion`) when it has them, each
-   in a fence of its own (`PLAN` labelled as a suggestion the ticket and the
-   repo's instructions outrank, and `DISCUSSION` bounded to 12 KiB). When
+   bounded hydrated context (`ManifestOnly: true` unified `CONTEXT` carrying
+   `Kind: "discussion"` Q&A rounds inline first with up to `4 KiB` plus staged
+   `read_file` pointers alongside manifest-only staged items), `PLAN-TARGETS`
+   drift hints, and the orchestrator's plan when it has one (`PLAN`, fenced and
+   labelled as a suggestion the ticket and the repo's instructions outrank). When
    `task.Resume` is true, Round 1 starts a fresh `agy` conversation with a
    clean context window and appends a randomly fenced untrusted `LAST-REPORT`
    block telling the agent whether the restored `change.patch` already passed

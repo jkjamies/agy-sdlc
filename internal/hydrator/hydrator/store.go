@@ -3,6 +3,7 @@
 package hydrator
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -160,6 +161,51 @@ func (s Store) readTextAttachmentPreview(recordID, name string, maxBytes int64) 
 		return ""
 	}
 	return string(raw)
+}
+
+const (
+	// MaxDiscussionRawBytes caps one raw owner discussion reply staged on disk.
+	MaxDiscussionRawBytes = 1 << 20
+	discussionFencePrefix = "DISCUSSION-ROUND"
+)
+
+// StageDiscussionRound writes fullText as a scrubbed, fenced read-only markdown
+// file inside <root>/<record-id>/attachments/ without touching bundle.json.
+func (s Store) StageDiscussionRound(recordID, roundID, fullText string) (stagedFile, sha256Hex string, size int64, err error) {
+	attDir, err := s.AttachmentsDir(recordID)
+	if err != nil {
+		return "", "", 0, err
+	}
+	body := clipUTF8(strings.TrimSpace(fullText), MaxDiscussionRawBytes)
+	mark := discussionFencePrefix + "-" + strings.ToLower(rand.Text())
+	clean := strings.ReplaceAll(body, mark, "")
+	fenced := []byte("<<<" + mark + "\n" + clean + "\n" + mark + ">>>\n")
+	sum := sha256.Sum256(fenced)
+	shaHex := hex.EncodeToString(sum[:])
+	safeName := ctxbundle.SafeAttachmentName(shaHex, cmpOr(roundID, "discussion")+".md")
+	if err := writeAtomicFile(filepath.Join(attDir, safeName), fenced, layout.FileMode); err != nil {
+		return "", "", 0, err
+	}
+	return safeName, shaHex, int64(len(fenced)), nil
+}
+
+// ReadDiscussionRound reads a staged discussion round file for recordID,
+// stripping its outer DISCUSSION-ROUND fence when present.
+func (s Store) ReadDiscussionRound(recordID, stagedFile string) (string, bool) {
+	if strings.TrimSpace(s.Root) == "" || strings.TrimSpace(stagedFile) == "" {
+		return "", false
+	}
+	raw := s.readTextAttachmentPreview(recordID, stagedFile, MaxDiscussionRawBytes+4096)
+	if raw == "" {
+		return "", false
+	}
+	if body, ok := stripOuterFence(raw, discussionFencePrefix); ok {
+		return body, true
+	}
+	if body, ok := stripOuterFence(raw, "CONTEXT-ITEM"); ok {
+		return body, true
+	}
+	return strings.TrimSpace(raw), true
 }
 
 // FetchAttachment copies cached attachment name for recordID into dstPath, bounded by maxBytes.

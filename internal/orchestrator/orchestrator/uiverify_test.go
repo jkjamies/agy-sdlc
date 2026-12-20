@@ -189,7 +189,7 @@ func TestVerificationPlanLifecycleAndFixRoundPropagation(t *testing.T) {
 		t.Fatal("applyPlanOutcome aliased VerificationPlan")
 	}
 	// Reply clears active VerificationPlan while preserving PriorVerificationPlan for replan.
-	applyApprovalReply(&rec, "Also check empty name", now)
+	applyApprovalReply(&rec, "Also check empty name", nil, nil, now)
 	if rec.VerificationPlan != nil || rec.PriorVerificationPlan == nil {
 		t.Fatalf("applyApprovalReply unexpected state: active=%v prior=%v", rec.VerificationPlan, rec.PriorVerificationPlan)
 	}

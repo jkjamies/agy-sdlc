@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
@@ -34,7 +35,7 @@ func TestContinueAppliesSavedPatchAndFeedsLastReportInFreshConversation(t *testi
 	contTask := newTask()
 	contTask.Resume = true
 	contTask.Plan = "Keep kept.txt and fix site.txt."
-	contTask.Discussion = []string{"Questions asked:\n1. Keep helper?\n\nOwner's reply:\nYes, keep kept.txt."}
+	contTask.Context = &ctxbundle.Bundle{Version: 1, RecordID: contTask.ID, Items: []ctxbundle.Item{{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: "Questions asked:\n1. Keep helper?\n\nOwner's reply:\nYes, keep kept.txt."}}}
 	var sawKept, sawBroken string
 	contAgent := &fakeAgent{t: t, steps: []step{{
 		edit: func(t *testing.T, dir string) {
@@ -65,7 +66,7 @@ func TestContinueAppliesSavedPatchAndFeedsLastReportInFreshConversation(t *testi
 	}
 	p0 := contAgent.prompts[0]
 	for _, want := range []string{
-		"DISCUSSION-",
+		"Owner Q&A and replan decisions:",
 		"Yes, keep kept.txt.",
 		"PLAN-",
 		"Keep kept.txt and fix site.txt.",

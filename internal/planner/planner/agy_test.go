@@ -184,13 +184,24 @@ func TestAgyChecksOutAndUpdatesTheRepoForTriageAndPlanning(t *testing.T) {
 		t.Errorf("work root still has %v after cleanup", entries)
 	}
 
-	// A follow-up GrillPlan pass with Discussion fences the prior rounds into the prompt.
-	rec.Discussion = []string{"Questions asked:\n1. Should --verbose log to stderr?\n\nOwner's reply:\nYes, log to stderr."}
+	// A follow-up GrillPlan pass with a Kind "discussion" context item includes the prior rounds inline.
+	rec.Context = &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-1",
+		Items: []ctxbundle.Item{{
+			ID:     "discussion-1",
+			Kind:   "discussion",
+			Source: "discussion",
+			Title:  "Open questions & reply #1",
+			Author: "owner",
+			Body:   "Questions asked:\n1. Should --verbose log to stderr?\n\nOwner's reply:\nYes, log to stderr.",
+		}},
+	}
 	if _, _, err := planner.GrillPlan(context.Background(), rec); err != nil {
 		t.Fatalf("second GrillPlan() = %v", err)
 	}
-	if last := seenPrompts[len(seenPrompts)-1]; !strings.Contains(last, "<<<DISCUSSION-") || !strings.Contains(last, "Yes, log to stderr.") {
-		t.Errorf("follow-up planning prompt lacks fenced discussion: %q", last)
+	if last := seenPrompts[len(seenPrompts)-1]; !strings.Contains(last, "Owner Q&A and replan decisions:") || !strings.Contains(last, "Yes, log to stderr.") {
+		t.Errorf("follow-up planning prompt lacks unified discussion section: %q", last)
 	}
 }
 

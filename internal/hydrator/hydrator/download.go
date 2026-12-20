@@ -257,10 +257,17 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 				return err
 			}
 			it.StagedFile = safeName
-			needClip := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
-			if needClip {
-				it.Body = clipUTF8(it.Body, inlinePreviewBytes) + "…"
-				it.Truncated = true
+			if ctxbundle.IsDiscussionItem(*it) {
+				if bodyLen > ctxbundle.DiscussionInlineBytes {
+					it.Body = clipUTF8(it.Body, ctxbundle.DiscussionInlineBytes) + "…"
+					it.Truncated = true
+				}
+			} else {
+				needClip := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
+				if needClip {
+					it.Body = clipUTF8(it.Body, inlinePreviewBytes) + "…"
+					it.Truncated = true
+				}
 			}
 			b.Attachments = append(b.Attachments, ctxbundle.Attachment{
 				Name:     safeName,

@@ -52,11 +52,12 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   instructions), upfront UI verification goals (`VERIFICATION-GOALS` in
   Round 1 `Brief` via embedded `prompts/verification_goals.md` when
   `Task.VerificationPlan` is non-nil), hydrated ticket context (`CONTEXT` in
-  `Brief`, `ResolveBrief`, and `FixResetBrief` via `ManifestOnly: true` and
-  `ExcludeDiscussion: t.Discussion`, rendering manifest-only 1-line summaries
-  plus staged `/tmp/agy-ctx-*/*.md` file paths when staged, scrubbed per field
-  via `secretscan.Found`, and omitting the fence entirely if empty after
-  filtering), discussion (tail-kept via `ClipDiscussion` to preserve the newest entries chronologically with `[earlier discussion omitted]` when older entries are dropped), pull-request, denial, reset-handoff, and checkpoint report text with fresh
+  `Brief`, `ResolveBrief`, and `FixResetBrief` via `ManifestOnly: true`,
+  rendering unified `Kind: "discussion"` Q&A rounds inline first with staged
+  `read_file` pointers when truncated and manifest-only 1-line summaries plus
+  staged `/tmp/agy-ctx-*/*.md` file paths for all other items, scrubbed per
+  field via `secretscan.Found`, and omitting the fence entirely if empty),
+  pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
   input) under a single top-level `untrustedNotice` in `Brief`, `ResolveBrief`,
   and standalone `FixResetBrief` (keeping standalone `untrusted` text in

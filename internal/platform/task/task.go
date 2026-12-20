@@ -100,10 +100,8 @@ type Task struct {
 	// that the ticket owner approved with /approve. Like the ticket and plan,
 	// it is untrusted text.
 	Questions []string `json:"questions,omitempty"`
-	// Discussion holds the prior Q&A and replanning feedback between the
-	// planning loop and the owner. Like the ticket it is untrusted text.
-	Discussion []string `json:"discussion,omitempty"`
-	// Context carries bounded hydrated ticket context and attachment manifests
+	// Context carries bounded hydrated ticket context (including owner Q&A
+	// discussion rounds as Kind "discussion" items) and attachment manifests
 	// prepared by the orchestrator. Everything inside is untrusted data.
 	Context *ctxbundle.Bundle `json:"context,omitempty"`
 	// Resume applies the previous run's saved patch to the fresh checkout
