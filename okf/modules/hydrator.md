@@ -56,10 +56,13 @@ written atomically with `os.OpenRoot` regular-file verification:
 
 `Hydrator.HydrateAll` (`AllInput`) is the unified post-route black-box
 entrypoint: it folds `Discussion` into `ExtraTexts` so URLs added during Q&A or
-`/replan` are extracted automatically, runs Layer 1 `Hydrator.Hydrate`, and
-then runs Layer 2 `Hydrator.HydrateMCPWithOptions` on the resulting bundle
-inside the optional shared read-only checkout (fast-skipping Layer 2 with zero
-tokens when no MCP tools are enabled or `Bundle.MCPFingerprint` is unchanged).
+`/replan` are extracted automatically (and passes `Discussion` into `Hydrate`
+so `addRemarkItems` skips adding duplicate `comment-N` items for owner remarks
+already recorded in `Discussion` via `ctxbundle.NewDiscussionMatcher`), runs
+Layer 1 `Hydrator.Hydrate`, and then runs Layer 2
+`Hydrator.HydrateMCPWithOptions` on the resulting bundle inside the optional
+shared read-only checkout (fast-skipping Layer 2 with zero tokens when no MCP
+tools are enabled or `Bundle.MCPFingerprint` is unchanged).
 
 `Hydrator.Hydrate` unconditionally hydrates `jira` (`JiraData` /
 `DownloadAttachment`), `github` (`GitHubData` / `DownloadImage` /

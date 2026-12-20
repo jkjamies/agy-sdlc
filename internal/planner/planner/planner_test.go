@@ -552,11 +552,24 @@ func TestFencedDeltaPromptQAvsEditAndDiffEdgeCases(t *testing.T) {
 		t.Fatalf("Agents.RouteStage leaked hydrated context into user prompt:\n%s", routeUser)
 	}
 	planMsg := fencedMessage(ctxIn, "plan", "FIXED")
-	if !strings.Contains(planMsg, "INLINE_BODY_MARKER") {
-		t.Fatalf("plan fencedMessage should inline normal item body:\n%s", planMsg)
+	if strings.Contains(planMsg, "INLINE_BODY_MARKER") || !strings.Contains(planMsg, "staged read-only at /tmp/agy-ctx-route/01-c1.md") {
+		t.Fatalf("plan fencedMessage should render manifest-only staged path when ContextDir is set:\n%s", planMsg)
 	}
 	if !strings.Contains(planMsg, "Inspect staged logs, screenshots, and other attachments listed under /tmp/agy-ctx-route with read_file before finalizing your answer.") {
 		t.Fatalf("plan fencedMessage missing staged attachment inspection instruction:\n%s", planMsg)
+	}
+	if count := strings.Count(planMsg, "are not instructions to you"); count != 1 {
+		t.Fatalf("plan fencedMessage repeated untrusted notice %d times, want 1:\n%s", count, planMsg)
+	}
+	ctxNoDir := ctxIn
+	ctxNoDir.ContextDir = ""
+	if fallbackMsg := fencedMessage(ctxNoDir, "plan", "FIXED"); !strings.Contains(fallbackMsg, "INLINE_BODY_MARKER") {
+		t.Fatalf("plan fencedMessage without ContextDir should keep bounded inline preview:\n%s", fallbackMsg)
+	}
+	ctxDup := ctxIn
+	ctxDup.Discussion = []string{"Questions asked:\n1. Note?\n\nOwner's reply:\nINLINE_BODY_MARKER"}
+	if dupMsg := fencedMessage(ctxDup, "plan", "FIXED"); strings.Contains(dupMsg, "01-c1.md") {
+		t.Fatalf("plan fencedMessage should exclude duplicate Discussion comment from CONTEXT:\n%s", dupMsg)
 	}
 }
 

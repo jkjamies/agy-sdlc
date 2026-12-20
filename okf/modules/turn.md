@@ -51,13 +51,16 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `MaxQuestions = 8 KiB`, and subordinate to the ticket and repository
   instructions), upfront UI verification goals (`VERIFICATION-GOALS` in
   Round 1 `Brief` via embedded `prompts/verification_goals.md` when
-  `Task.VerificationPlan` is non-nil), hydrated ticket context (`CONTEXT` in `Brief` with up to 2 KiB
-  inline per item and in `ResolveBrief` and `FixResetBrief` via
-  `Prompts.ManifestOnlyContext` using manifest-only 1-line summaries plus staged
-  `/tmp/agy-ctx-*/*.md` file paths, scrubbed per field via `secretscan.Found`
-  and naming any worker-staged `/tmp/agy-ctx-*` attachment paths), discussion (tail-kept via `ClipDiscussion` to preserve the newest entries chronologically with `[earlier discussion omitted]` when older entries are dropped), pull-request, denial, reset-handoff, and checkpoint report text with fresh
+  `Task.VerificationPlan` is non-nil), hydrated ticket context (`CONTEXT` in
+  `Brief`, `ResolveBrief`, and `FixResetBrief` via `ManifestOnly: true` and
+  `ExcludeDiscussion: t.Discussion`, rendering manifest-only 1-line summaries
+  plus staged `/tmp/agy-ctx-*/*.md` file paths when staged, scrubbed per field
+  via `secretscan.Found`, and omitting the fence entirely if empty after
+  filtering), discussion (tail-kept via `ClipDiscussion` to preserve the newest entries chronologically with `[earlier discussion omitted]` when older entries are dropped), pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
-  input) and scoping checkout read, write, protected-path, and command rules
+  input) under a single top-level `untrustedNotice` in `Brief`, `ResolveBrief`,
+  and standalone `FixResetBrief` (keeping standalone `untrusted` text in
+  `DenialRecovery`) and scoping checkout read, write, protected-path, and command rules
   (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...`
   syntax and standalone `ls` on listed worker-staged read-only directories whose
   paths use only ASCII `[A-Za-z0-9_./:@+-]` without `.git` or `.git.*` segments

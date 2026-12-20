@@ -614,7 +614,6 @@ func (r *runner) shouldResetContext(round *task.Round, outcome string) bool {
 func (r *runner) fixResetPrompt(round *task.Round, feedback string) string {
 	p := r.prompts()
 	p.PlanTargets = nil
-	p.ManifestOnlyContext = true
 	conflictsCleared := round.Verdict != "unresolved merge conflicts" && round.Verdict != "unresolved conflict markers"
 	if conflictsCleared {
 		p.MergePrep = nil
