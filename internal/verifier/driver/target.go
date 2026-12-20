@@ -193,17 +193,8 @@ func writeScrubbedLog(path string, argv []string, stdout, stderr []byte) {
 }
 
 func scrubLogText(s string) string {
-	var out strings.Builder
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if i > 0 {
-			out.WriteByte('\n')
-		}
-		if rules := secretscan.Found(line); len(rules) > 0 {
-			out.WriteString("[REDACTED: " + strings.Join(rules, ",") + "]")
-		} else {
-			out.WriteString(line)
-		}
+	if rules := secretscan.Found(s); len(rules) > 0 {
+		return "[REDACTED: " + strings.Join(rules, ",") + "]"
 	}
-	return out.String()
+	return s
 }

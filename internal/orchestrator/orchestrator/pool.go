@@ -50,27 +50,28 @@ type ticketSnapshot struct {
 }
 
 type modelResult struct {
-	gen              uint64
-	id               string
-	kind             store.State
-	snap             ticketSnapshot
-	discRev          int
-	recKind          string
-	recRisk          string
-	hydrateRun       *StageRun
-	hydrateOutcome   string
-	routed           []string
-	routeRun         *StageRun
-	triagedRepo      string
-	triage           Triage
-	triageRun        *StageRun
-	plan             string
-	quest            []string
-	planBaseSHA      string
-	planTargets      []task.PlanTarget
-	verificationPlan *uiverify.Plan
-	planRun          *StageRun
-	err              error
+	gen                    uint64
+	id                     string
+	kind                   store.State
+	snap                   ticketSnapshot
+	discRev                int
+	recKind                string
+	recRisk                string
+	hydrateRun             *StageRun
+	hydrateOutcome         string
+	routed                 []string
+	routeRun               *StageRun
+	triagedRepo            string
+	triage                 Triage
+	triageRun              *StageRun
+	plan                   string
+	quest                  []string
+	planBaseSHA            string
+	planTargets            []task.PlanTarget
+	verificationPlan       *uiverify.Plan
+	verificationSkipReason string
+	planRun                *StageRun
+	err                    error
 }
 
 type hydrateFunc func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error)
@@ -404,6 +405,7 @@ func executePlanJob(ctx context.Context, gen uint64, req planJobReq) modelResult
 	res.planBaseSHA = pr.PlanBaseSHA
 	res.planTargets = task.ClonePlanTargets(pr.Targets)
 	res.verificationPlan = pr.VerificationPlan.Clone()
+	res.verificationSkipReason = pr.VerificationSkipReason
 	return res
 }
 

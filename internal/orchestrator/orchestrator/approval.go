@@ -42,7 +42,7 @@ func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEdit
 		rec.Kind, rec.Risk = "", ""
 	}
 	rec.Plan, rec.Questions = "", nil
-	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	rec.Failures = 0
 	if pol.clearApproval {
 		rec.AskedAt, rec.AskedLocalAt = time.Time{}, time.Time{}
@@ -181,7 +181,7 @@ func applyApprovalReply(rec *store.Record, reply string, commentIDs []string, st
 	hadQuestions := len(rec.Questions) > 0
 	appendDiscussionRound(rec, reply, commentIDs, stageFn, now)
 	rec.Plan, rec.Questions, rec.AskedAt, rec.AskedLocalAt, rec.ApprovedLocally = "", nil, time.Time{}, time.Time{}, false
-	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	rec.Replans++
 	if rec.Replans > maxReplans {
 		queueNote(rec, fmt.Sprintf("The agent stopped: this ticket was replanned %d times while waiting for approval. The owner can start it again with retry.", maxReplans), "")
@@ -218,7 +218,7 @@ func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tic
 	case strings.TrimSpace(rec.Plan) == "":
 		lead = askNoPlan
 	}
-	note, ok := publish.QuestionsPlanNoteWithVerification(lead, cleanQuestions, rec.Plan, rec.VerificationPlan)
+	note, ok := publish.QuestionsPlanNoteWithVerificationSkip(lead, cleanQuestions, rec.Plan, rec.VerificationPlan, rec.VerificationSkipReason)
 	if !ok || len(cleanQuestions) > task.MaxQuestions {
 		dropped = true
 		note, _ = publish.PlanNote(askDropped, "")
@@ -246,7 +246,7 @@ func (o *Orchestrator) ask(ctx context.Context, rec *store.Record, sources []tic
 	}
 	if dropped {
 		rec.Plan, rec.Questions = "", nil
-		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 		rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 		why = "asked the owner to approve; the plan couldn't be shown, so it was dropped"
 	}

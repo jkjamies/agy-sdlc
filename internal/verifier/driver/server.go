@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
@@ -99,7 +100,11 @@ func (p *bgProcess) outputTail() string {
 	}
 	raw = scrubLogText(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " | "))
 	if len(raw) > bgExitTailBytes {
-		raw = raw[len(raw)-bgExitTailBytes:]
+		i := len(raw) - bgExitTailBytes
+		for i < len(raw) && !utf8.RuneStart(raw[i]) {
+			i++
+		}
+		raw = raw[i:]
 	}
 	return raw
 }

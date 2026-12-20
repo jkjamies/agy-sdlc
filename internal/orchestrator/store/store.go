@@ -69,17 +69,18 @@ type Record struct {
 	Ticket  tickets.Ticket `json:"ticket"`
 	// Kind, Risk, Plan, PlanBaseSHA, PlanTargets, VerificationPlan, Questions
 	// and Discussion come from triage, planning and the ticket discussion loop.
-	Kind             string            `json:"kind,omitempty"`
-	Risk             string            `json:"risk,omitempty"`
-	Repro            *ReproState       `json:"repro,omitempty"`
-	Plan             string            `json:"plan,omitempty"`
-	PlanBaseSHA      string            `json:"plan_base_sha,omitempty"`
-	PlanTargets      []task.PlanTarget `json:"plan_targets,omitempty"`
-	VerificationPlan *uiverify.Plan    `json:"verification_plan,omitempty"`
-	Questions        []string          `json:"questions,omitempty"`
-	Discussion       []string          `json:"discussion,omitempty"`
-	DiscussionRounds []DiscussionRound `json:"discussion_rounds,omitempty"`
-	DiscussionRev    int               `json:"discussion_rev,omitempty"`
+	Kind                   string            `json:"kind,omitempty"`
+	Risk                   string            `json:"risk,omitempty"`
+	Repro                  *ReproState       `json:"repro,omitempty"`
+	Plan                   string            `json:"plan,omitempty"`
+	PlanBaseSHA            string            `json:"plan_base_sha,omitempty"`
+	PlanTargets            []task.PlanTarget `json:"plan_targets,omitempty"`
+	VerificationPlan       *uiverify.Plan    `json:"verification_plan,omitempty"`
+	VerificationSkipReason string            `json:"verification_skip_reason,omitempty"`
+	Questions              []string          `json:"questions,omitempty"`
+	Discussion             []string          `json:"discussion,omitempty"`
+	DiscussionRounds       []DiscussionRound `json:"discussion_rounds,omitempty"`
+	DiscussionRev          int               `json:"discussion_rev,omitempty"`
 	// PriorPlan, PriorTicket, PriorTargets, and PriorVerificationPlan hold the
 	// last completed plan, bounded title+body snapshot, verified target hints,
 	// and upfront UI verification plan, seeding incremental delta replans on

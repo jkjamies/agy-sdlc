@@ -46,7 +46,7 @@ including `main.go`, `account.go`, `serve.go`, `start.go`, `config.go`, `configs
 - Its `account` (`list`, `add`, `set`, `remove`), `repo` (`set`, `infer`,
   `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`, `verify`
   including `--url`, `--allowed-origin`, and `--viewport`, `sync`),
-  `verifier` (`status` / `set` with `--provider maestro|playwright`),
+  `verifier` (`status` / `set` with `--provider maestro|playwright`; unset `--record-video` defaults to off globally and failures-only on verification retries),
   `app set` (shared defaults in `github-app.json`), `jira`, `teams`,
   `schedule`, `hydrator`, `model`, `edit` (`app`, `account ID`, `orchestrator`),
   `agy-rules`, and `notify` commands manage configuration with Setup page parity

@@ -43,7 +43,7 @@ func (o *Orchestrator) Retry(id string) error {
 	}
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
 	rec.Repro = nil
-	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	rec.Questions = nil
 	rec.ClearDiscussion()
 	rec.KeepPlan = false

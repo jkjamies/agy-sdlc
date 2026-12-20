@@ -75,7 +75,7 @@ func resetRecordForFound(rec *store.Record) {
 	rec.OwnerActivityAt, rec.RetryAfter = time.Time{}, time.Time{}
 	rec.Kind, rec.Risk, rec.Plan = "", "", ""
 	rec.Repro = nil
-	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	rec.Questions = nil
 	rec.ClearDiscussion()

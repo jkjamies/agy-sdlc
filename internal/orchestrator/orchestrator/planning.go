@@ -180,7 +180,7 @@ func clearRepoScopedPlan(rec *store.Record) {
 	rec.Repro = nil
 	rec.ClearDiscussion()
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
-	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 }
 
 func (o *Orchestrator) collectModels(ctx context.Context, sources []tickets.Source) error {
@@ -409,11 +409,12 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 	}
 	recordStageRun(rec, store.StagePlan, planOutcome(res.quest), res.planRun, budget, now)
 	applyPlanOutcome(rec, PlanResult{
-		Plan:             res.plan,
-		Questions:        res.quest,
-		PlanBaseSHA:      res.planBaseSHA,
-		Targets:          res.planTargets,
-		VerificationPlan: res.verificationPlan,
+		Plan:                   res.plan,
+		Questions:              res.quest,
+		PlanBaseSHA:            res.planBaseSHA,
+		Targets:                res.planTargets,
+		VerificationPlan:       res.verificationPlan,
+		VerificationSkipReason: res.verificationSkipReason,
 	}, now)
 	return nil
 }
@@ -762,7 +763,7 @@ func (o *Orchestrator) applyTriageOutcome(rec *store.Record, tr Triage, now time
 	rec.Failures = 0
 	if !tr.Workable {
 		rec.Repro = nil
-		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 		queueNote(rec, "The agent won't take this ticket.", tr.Reason)
 		rec.Move(store.Declined, "triage: "+tr.Reason, now)
 		return
@@ -786,12 +787,17 @@ func applyPlanOutcome(rec *store.Record, pr PlanResult, now time.Time) {
 		rec.PlanBaseSHA = pr.PlanBaseSHA
 		rec.PlanTargets = task.ClonePlanTargets(pr.Targets)
 		rec.VerificationPlan = pr.VerificationPlan.Clone()
+		if rec.VerificationPlan == nil {
+			rec.VerificationSkipReason = pr.VerificationSkipReason
+		} else {
+			rec.VerificationSkipReason = ""
+		}
 		rec.PriorPlan = store.ClipBytes(pr.Plan, store.MaxPriorPlan)
 		rec.PriorTicket = store.TicketSnapshot(rec.Ticket)
 		rec.PriorTargets = task.ClonePlanTargets(pr.Targets)
 		rec.PriorVerificationPlan = pr.VerificationPlan.Clone()
 	} else {
-		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan = "", nil, nil
+		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	}
 	rec.Failures = 0
 	rec.Move(store.Planned, plannedReason(pr.Plan, pr.Questions), now)
