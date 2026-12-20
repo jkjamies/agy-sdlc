@@ -1005,4 +1005,57 @@ func TestReproOverflowExcludedCheckedAtWatermarkAndResolveReproFlow(t *testing.T
 	if planRec.Task.ReproFlow != planRec.Repro.FlowYAML {
 		t.Fatalf("ReproFlow = %q, want %q", planRec.Task.ReproFlow, planRec.Repro.FlowYAML)
 	}
+
+	// Transient hydration error must NOT advance CheckedAt and must return false;
+	// subsequent call retries and detects a newly added attachment.
+	tk.Updated = baseTime.Add(15 * time.Minute)
+	prevChecked := rec.Repro.CheckedAt
+	hydErr := os.ErrDeadlineExceeded
+	e.o.Hydrate = func(_ context.Context, _ store.Record, _ planner.HydrateScope) (*ctxbundle.Bundle, *StageRun, string, error) {
+		hydrateCalls++
+		if hydErr != nil {
+			return nil, &StageRun{FinishedAt: baseTime.Add(16 * time.Minute)}, "failed", hydErr
+		}
+		updated := baseBundle.Clone()
+		updated.Attachments = append(updated.Attachments, ctxbundle.Attachment{
+			Name: "new.png", SourceID: "att-2", Kind: "image", Size: 50, SHA256: "dddd",
+		})
+		return &updated, nil, "ok", nil
+	}
+	if e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(16*time.Minute)) {
+		t.Fatal("transient hydrate error should not trigger retry")
+	}
+	if !rec.Repro.CheckedAt.Equal(prevChecked) {
+		t.Fatalf("transient hydrate error advanced CheckedAt to %v, want %v", rec.Repro.CheckedAt, prevChecked)
+	}
+	hydErr = nil
+	if !e.o.reproAttachmentsUpdated(context.Background(), rec, tk, baseTime.Add(17*time.Minute)) {
+		t.Fatal("expected retry after transient error to detect new attachment")
+	}
+	if !rec.Repro.CheckedAt.Equal(tk.Updated) || hydrateCalls != 4 {
+		t.Fatalf("after recovery: CheckedAt=%v hydrateCalls=%d, want %v and 4", rec.Repro.CheckedAt, hydrateCalls, tk.Updated)
+	}
+
+	// startRepro must clear any stale CheckedAt watermark.
+	enableReproConfig(e, true)
+	startRec := &store.Record{
+		ID:     "KW-START",
+		Source: e.src.Name(),
+		State:  store.Triaged,
+		Kind:   "bugfix",
+		Ticket: tickets.Ticket{Key: "KW-START", Title: "Bug", Body: "Fails", Repo: "demo"},
+		Repro: &store.ReproState{
+			Needed:       true,
+			Status:       uiverify.ReproStatusNotReproduced,
+			AskedAt:      baseTime,
+			AskedLocalAt: baseTime,
+			CheckedAt:    baseTime.Add(time.Minute),
+		},
+	}
+	if err := e.o.startRepro(context.Background(), startRec, baseTime.Add(2*time.Minute)); err != nil {
+		t.Fatalf("startRepro() = %v", err)
+	}
+	if !startRec.Repro.CheckedAt.IsZero() {
+		t.Fatalf("startRepro kept stale CheckedAt=%v", startRec.Repro.CheckedAt)
+	}
 }

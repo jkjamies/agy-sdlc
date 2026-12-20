@@ -99,6 +99,7 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	rec.Repro.Status = ""
 	rec.Repro.AskedAt = time.Time{}
 	rec.Repro.AskedLocalAt = time.Time{}
+	rec.Repro.CheckedAt = time.Time{}
 	rec.Repro.Fingerprint = reproInputFingerprint(rec.Ticket, cb)
 	rec.Repro.Attempts++
 	rec.Attempts = 0
@@ -414,11 +415,18 @@ func (o *Orchestrator) reproAttachmentsUpdated(ctx context.Context, rec *store.R
 	if tk.Updated.IsZero() || watermark.IsZero() || !tk.Updated.After(watermark) {
 		return false
 	}
-	cb := o.loadContext(rec.ID)
-	if o.Hydrate != nil {
-		if refreshed := o.hydrateRecord(ctx, rec, planner.HydrateScopeTriage, now); refreshed != nil {
-			cb = refreshed
+	var cb *ctxbundle.Bundle
+	if o.Hydrate != nil && !IsSchedule(*rec) && hasTicket(*rec) {
+		b, sr, outcome, err := o.Hydrate(ctx, *rec, planner.HydrateScopeTriage)
+		if sr != nil {
+			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
 		}
+		if err != nil {
+			return false
+		}
+		cb = b
+	} else {
+		cb = o.loadContext(rec.ID)
 	}
 	rec.Repro.CheckedAt = tk.Updated
 	return reproInputFingerprint(tk, cb) != rec.Repro.Fingerprint
