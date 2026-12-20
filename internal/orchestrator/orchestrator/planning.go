@@ -211,7 +211,13 @@ func (o *Orchestrator) collectOneModelResult(ctx context.Context, res modelResul
 	if err != nil {
 		return err
 	}
-	if !ok || !o.modelResultMatches(rec, res) {
+	if !ok {
+		return nil
+	}
+	if !o.modelResultMatches(rec, res) {
+		if rec.State != store.Closed {
+			return o.recordDiscardedModelRuns(&rec, res, o.Now())
+		}
 		return nil
 	}
 	before := rec
@@ -226,7 +232,7 @@ func (o *Orchestrator) collectOneModelResult(ctx context.Context, res modelResul
 			rec.Move(store.Closed, "the ticket no longer qualifies", o.Now())
 			closed = true
 		} else if !sameTicketSnapshot(snapshotTicket(tk), res.snap) {
-			return nil
+			return o.recordDiscardedModelRuns(&rec, res, o.Now())
 		}
 	}
 	if !closed {
@@ -242,6 +248,28 @@ func (o *Orchestrator) collectOneModelResult(ctx context.Context, res modelResul
 		stepErrs = append(stepErrs, finErr)
 	}
 	return errors.Join(stepErrs...)
+}
+
+func (o *Orchestrator) recordDiscardedModelRuns(rec *store.Record, res modelResult, now time.Time) error {
+	budget := o.repoBudget(rec.Ticket.Repo)
+	recorded := false
+	add := func(stage, outcome string, sr *StageRun) {
+		if sr == nil {
+			return
+		}
+		recordStageRun(rec, stage, outcome, sr, budget, now)
+		recorded = true
+	}
+	if res.hydrateRun != nil {
+		add(store.StageHydrate, cmp.Or(res.hydrateOutcome, "discarded"), res.hydrateRun)
+	}
+	add(store.StageRoute, "discarded", res.routeRun)
+	add(store.StageTriage, "discarded", res.triageRun)
+	add(store.StagePlan, "discarded", res.planRun)
+	if !recorded {
+		return nil
+	}
+	return o.Table.Put(*rec)
 }
 
 func (o *Orchestrator) modelResultMatches(rec store.Record, res modelResult) bool {
@@ -369,17 +397,18 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 	if res.kind == store.Found {
 		return o.applyFoundResult(rec, res, now)
 	}
+	budget := o.repoBudget(rec.Ticket.Repo)
 	if res.hydrateRun != nil {
-		recordStageRun(rec, store.StageHydrate, cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, now)
+		recordStageRun(rec, store.StageHydrate, cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, budget, now)
 	}
 	if res.err != nil {
 		if errors.Is(res.err, lock.ErrBusy) {
 			return nil
 		}
-		recordStageRun(rec, store.StagePlan, "failed", res.planRun, now)
+		recordStageRun(rec, store.StagePlan, "failed", res.planRun, budget, now)
 		return o.stepFailed(rec, "planning", stepFailures, res.err)
 	}
-	recordStageRun(rec, store.StagePlan, planOutcome(res.quest), res.planRun, now)
+	recordStageRun(rec, store.StagePlan, planOutcome(res.quest), res.planRun, budget, now)
 	applyPlanOutcome(rec, PlanResult{
 		Plan:             res.plan,
 		Questions:        res.quest,
@@ -391,26 +420,31 @@ func (o *Orchestrator) applyModelResult(rec *store.Record, res modelResult, now 
 }
 
 func (o *Orchestrator) applyFoundResult(rec *store.Record, res modelResult, now time.Time) error {
+	routeBudget := o.repoBudget(rec.Ticket.Repo)
+	triageBudget := routeBudget
+	if len(res.routed) > 0 && res.triagedRepo != "" {
+		triageBudget = o.repoBudget(res.triagedRepo)
+	}
 	if res.hydrateRun != nil {
-		recordStageRun(rec, store.StageHydrate, cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, now)
+		recordStageRun(rec, store.StageHydrate, cmp.Or(res.hydrateOutcome, "hydrated"), res.hydrateRun, triageBudget, now)
 	}
 	if res.err != nil {
 		if errors.Is(res.err, lock.ErrBusy) {
 			if res.triagedRepo != "" {
-				recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, now)
+				recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, routeBudget, now)
 			}
 			return nil
 		}
 		if res.triagedRepo == "" {
-			recordStageRun(rec, store.StageRoute, "failed", res.routeRun, now)
+			recordStageRun(rec, store.StageRoute, "failed", res.routeRun, routeBudget, now)
 		} else {
-			recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, now)
-			recordStageRun(rec, store.StageTriage, "failed", res.triageRun, now)
+			recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, routeBudget, now)
+			recordStageRun(rec, store.StageTriage, "failed", res.triageRun, triageBudget, now)
 		}
 		return o.stepFailed(rec, "triage", stepFailures, res.err)
 	}
-	recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, now)
-	recordStageRun(rec, store.StageTriage, triageOutcome(res.triage), res.triageRun, now)
+	recordStageRun(rec, store.StageRoute, routeOutcome(res.routed), res.routeRun, routeBudget, now)
+	recordStageRun(rec, store.StageTriage, triageOutcome(res.triage), res.triageRun, triageBudget, now)
 	if len(res.routed) > 0 {
 		tk := rec.Ticket
 		tk.Repo = res.routed[0]
@@ -468,7 +502,7 @@ func (o *Orchestrator) handleSyncModelErr(rec *store.Record, stage, stepName str
 	if errors.Is(err, lock.ErrBusy) {
 		return nil
 	}
-	recordStageRun(rec, stage, "failed", sr, now)
+	recordStageRun(rec, stage, "failed", sr, o.repoBudget(rec.Ticket.Repo), now)
 	o.modelDown = true
 	return o.stepFailed(rec, stepName, stepFailures, err)
 }
@@ -513,7 +547,7 @@ func (o *Orchestrator) routeFoundSync(ctx context.Context, rec *store.Record, tk
 		return tk, true, o.handleSyncModelErr(rec, store.StageRoute, "triage", routeRun, err, now)
 	}
 	routed = filterChildRoute(*rec, validRoutedRepos(routed, candidates))
-	recordStageRun(rec, store.StageRoute, routeOutcome(routed), routeRun, now)
+	recordStageRun(rec, store.StageRoute, routeOutcome(routed), routeRun, o.repoBudget(rec.Ticket.Repo), now)
 	if len(routed) > 0 {
 		tk.Repo = routed[0]
 		tk.Repos = routed
@@ -524,21 +558,25 @@ func (o *Orchestrator) routeFoundSync(ctx context.Context, rec *store.Record, tk
 }
 
 func (o *Orchestrator) triageFoundSync(ctx context.Context, rec *store.Record, now time.Time) error {
+	if o.holdRepoOverSpent(rec) {
+		return nil
+	}
 	if o.Triager == nil {
 		_ = o.hydrateRecord(ctx, rec, planner.HydrateScopeTriage, now)
 		o.applyTriageOutcome(rec, Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}, now)
 		return nil
 	}
+	budget := o.repoBudget(rec.Ticket.Repo)
 	in := o.buildSyncStageInput(ctx, rec, o.Triager, planner.HydrateScopeTriage, now)
 	tr, rawRun, err := callTriageInput(ctx, o.Triager, in)
 	triageRun, hRun, hOut := extractHydrateRun(rawRun)
 	if hRun != nil {
-		recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(hOut, err), hRun, now)
+		recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(hOut, err), hRun, budget, now)
 	}
 	if err != nil {
 		return o.handleSyncModelErr(rec, store.StageTriage, "triage", triageRun, err, now)
 	}
-	recordStageRun(rec, store.StageTriage, triageOutcome(tr), triageRun, now)
+	recordStageRun(rec, store.StageTriage, triageOutcome(tr), triageRun, budget, now)
 	o.applyTriageOutcome(rec, tr, now)
 	return nil
 }
@@ -546,21 +584,22 @@ func (o *Orchestrator) triageFoundSync(ctx context.Context, rec *store.Record, n
 func (o *Orchestrator) stepTriagedSync(ctx context.Context, rec *store.Record, _ []tickets.Source, now time.Time) error {
 	var pr PlanResult
 	if o.Planner != nil {
-		if o.modelDown {
+		if o.modelDown || o.holdRepoOverSpent(rec) {
 			return nil
 		}
+		budget := o.repoBudget(rec.Ticket.Repo)
 		in := o.buildSyncStageInput(ctx, rec, o.Planner, planner.HydrateScopePlan, now)
 		var rawRun *StageRun
 		var err error
 		pr, rawRun, err = callPlanInput(ctx, o.Planner, in)
 		planRun, hRun, hOut := extractHydrateRun(rawRun)
 		if hRun != nil {
-			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(hOut, err), hRun, now)
+			recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(hOut, err), hRun, budget, now)
 		}
 		if err != nil {
 			return o.handleSyncModelErr(rec, store.StagePlan, "planning", planRun, err, now)
 		}
-		recordStageRun(rec, store.StagePlan, planOutcome(pr.Questions), planRun, now)
+		recordStageRun(rec, store.StagePlan, planOutcome(pr.Questions), planRun, budget, now)
 	}
 	applyPlanOutcome(rec, pr, now)
 	return nil
@@ -595,6 +634,9 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 			o.applyTriageOutcome(rec, Triage{Workable: true, Kind: "change", Risk: "unknown", Reason: "no triage model is configured"}, now)
 			return nil
 		}
+		if o.holdRepoOverSpent(rec) {
+			return nil
+		}
 		if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
 			return nil
 		}
@@ -609,6 +651,9 @@ func (o *Orchestrator) stepFoundAsync(ctx context.Context, rec *store.Record, so
 		done, err := o.applyMultiRepo(rec, tk, now)
 		if err != nil || done {
 			return err
+		}
+		if o.holdRepoOverSpent(rec) {
+			return nil
 		}
 	}
 	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {
@@ -651,6 +696,9 @@ func (o *Orchestrator) stepTriagedAsync(ctx context.Context, rec *store.Record, 
 	}
 	if o.Planner == nil {
 		applyPlanOutcome(rec, PlanResult{}, now)
+		return nil
+	}
+	if o.holdRepoOverSpent(rec) {
 		return nil
 	}
 	if o.isPaused() || !o.Pool.canSubmit(rec.ID) {

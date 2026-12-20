@@ -649,3 +649,25 @@ func TestParseResumedStaleStructuredOutputOnDenial(t *testing.T) {
 		}
 	})
 }
+
+func TestStreamStateTimersDoNotOverwriteTokenBudgetExceeded(t *testing.T) {
+	state := newStreamState(time.Now(), nil, maxRetainedStdout)
+	state.maxTokens = 100
+	canceled := false
+	state.cancel = func() { canceled = true }
+	state.handleLine([]byte(`{"event":"step_update","step_index":0,"usage":{"input_tokens":120,"output_tokens":10,"total_tokens":130}}` + "\n"))
+	if !canceled {
+		t.Fatal("expected handleLine to cancel after crossing maxTokens")
+	}
+	if state.markStalled(time.Second) {
+		t.Fatal("markStalled() = true after tokenBudgetExceeded, want false")
+	}
+	state.markTimedOut(time.Second)
+	got := state.collect()
+	if got.Stalled != 0 || got.TimedOut != 0 || !got.TokenBudgetExceeded {
+		t.Fatalf("collect() = stalled:%s timedOut:%s budgetExceeded:%v; want 0, 0, true", got.Stalled, got.TimedOut, got.TokenBudgetExceeded)
+	}
+	if p := got.Problem(); !strings.Contains(p, "exceeded 100 token budget") {
+		t.Fatalf("Problem() = %q, want token budget message", p)
+	}
+}

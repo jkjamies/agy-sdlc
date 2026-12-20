@@ -52,15 +52,17 @@ var continuationBackoff = [MaxContinuations]time.Duration{
 // Outcome is the result of running one agent round, including any bounded
 // continuation retries and optional soft-denial recovery.
 type Outcome struct {
-	Run                agy.Run
-	Summary            string
-	Threads            []agy.ThreadReport
-	HasThreads         bool
-	LastContextTokens  int64
-	TimeBudgetExceeded bool
-	TimeBudgetReason   string
-	FailReason         string
-	Canceled           bool
+	Run                 agy.Run
+	Summary             string
+	Threads             []agy.ThreadReport
+	HasThreads          bool
+	LastContextTokens   int64
+	TimeBudgetExceeded  bool
+	TimeBudgetReason    string
+	TokenBudgetExceeded bool
+	TokenBudgetReason   string
+	FailReason          string
+	Canceled            bool
 }
 
 // Runner executes agy turns for one task against a checkout directory.
@@ -79,6 +81,7 @@ type Runner struct {
 	Usage      *UsageTracker
 
 	TotalTokens    func() int64
+	BudgetTokens   func() int64
 	OnBeginRound   func(n int, conv, logRel string)
 	OnProgress     func(force bool, fn func(*task.Progress))
 	OnStepProgress func(tp agy.TurnProgress, conv string, baseUsage map[string]agy.Usage)
@@ -134,7 +137,12 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		round.Verdict = "time budget spent"
 		return Outcome{TimeBudgetExceeded: true, TimeBudgetReason: reason}
 	}
-	res, err := r.callAgent(ctx, prompt, *conversation, rem, stepWriter)
+	remTokens, tokReason := r.TokenCeiling()
+	if tokReason != "" {
+		round.Verdict = "token budget spent"
+		return Outcome{TokenBudgetExceeded: true, TokenBudgetReason: tokReason}
+	}
+	res, err := r.callAgent(ctx, prompt, *conversation, rem, remTokens, stepWriter)
 	round.AgentSeconds = r.now().Sub(started).Seconds()
 	r.writeLog(fmt.Sprintf("agent-%d.json", round.N), res.Stdout)
 	r.writeLog(fmt.Sprintf("agent-%d.stderr.log", round.N), []byte(res.Stderr))
@@ -145,13 +153,19 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 	}
 	out := Outcome{Run: res}
 	r.recordTurn(round, res, conversation, &out)
+	if res.TokenBudgetExceeded {
+		round.Verdict = "token budget spent"
+		out.TokenBudgetExceeded = true
+		out.TokenBudgetReason = fmt.Sprintf("the agent exceeded the task's %d token budget mid-turn (%s)", r.Task.Budget.Tokens(), res.Problem())
+		return out
+	}
 
 	consecStalls := 0
 	if res.Stalled > 0 {
 		consecStalls = 1
 	}
 	for cont := 1; cont <= MaxContinuations && r.canContinue(ctx, res); cont++ {
-		nextRun, budgetReason, cerr := r.continueTurn(ctx, round, cont, continuationBackoff[cont-1], conversation, stepFile, stepWriter, &out)
+		nextRun, budgetReason, tokStopReason, cerr := r.continueTurn(ctx, round, cont, continuationBackoff[cont-1], conversation, stepFile, stepWriter, &out)
 		if cerr != nil {
 			if ctx.Err() != nil {
 				return Outcome{Run: res, Canceled: true}
@@ -163,6 +177,11 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		if budgetReason != "" {
 			out.TimeBudgetExceeded = true
 			out.TimeBudgetReason = budgetReason
+			return out
+		}
+		if tokStopReason != "" {
+			out.TokenBudgetExceeded = true
+			out.TokenBudgetReason = tokStopReason
 			return out
 		}
 		res = nextRun
@@ -185,6 +204,7 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 			out.TimeBudgetReason = reason
 			return out
 		}
+		remTokens, _ := r.TokenCeiling()
 		denied := slices.Clone(res.Denied)
 		deniedDetails := slices.Clone(res.DeniedDetails)
 		recPrompt := r.FollowUp(r.prompts().DenialRecovery(denied, deniedDetails, r.Checkout, r.Config, prompt))
@@ -213,7 +233,7 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 			out.TimeBudgetReason = reason
 			return out
 		}
-		res, err = r.callAgent(ctx, recPrompt, *conversation, rem, recWriter)
+		res, err = r.callAgent(ctx, recPrompt, *conversation, rem, remTokens, recWriter)
 		round.AgentSeconds += r.now().Sub(recStart).Seconds()
 		r.writeLog(fmt.Sprintf("agent-%d-denial.json", round.N), res.Stdout)
 		r.writeLog(fmt.Sprintf("agent-%d-denial.stderr.log", round.N), []byte(res.Stderr))
@@ -234,6 +254,12 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		out.TimeBudgetReason = fmt.Sprintf("the run exceeded its %s time budget (%s)", r.Task.Budget.Duration(), res.Problem())
 		return out
 	}
+	if res.TokenBudgetExceeded {
+		round.Verdict = "token budget spent"
+		out.TokenBudgetExceeded = true
+		out.TokenBudgetReason = fmt.Sprintf("the agent exceeded the task's %d token budget mid-turn (%s)", r.Task.Budget.Tokens(), res.Problem())
+		return out
+	}
 	if problem := res.Problem(); problem != "" {
 		round.Verdict = "agent run untrusted: " + problem
 		fail := round.Verdict
@@ -244,6 +270,17 @@ func (r *Runner) RunRound(ctx context.Context, round *task.Round, prompt string,
 		return out
 	}
 	return out
+}
+
+// TokenCeiling returns the remaining effective budget tokens before a turn
+// starts, or a non-empty stop reason once the task's max_tokens is spent.
+func (r *Runner) TokenCeiling() (int64, string) {
+	budget := r.Task.Budget.Tokens()
+	spent := r.budgetTokens()
+	if rem := budget - spent; rem > 0 {
+		return rem, ""
+	}
+	return 0, fmt.Sprintf("the agent used %d tokens, and the task's budget is %d", spent, budget)
 }
 
 // Ceiling returns the remaining wall-clock budget before a turn starts, or a
@@ -257,28 +294,33 @@ func (r *Runner) Ceiling(now time.Time) (time.Duration, string) {
 	return 0, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second))
 }
 
-func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, backoff time.Duration, conversation *string, stepFile *os.File, stepWriter io.Writer, out *Outcome) (agy.Run, string, error) {
+func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, backoff time.Duration, conversation *string, stepFile *os.File, stepWriter io.Writer, out *Outcome) (agy.Run, string, string, error) {
 	rem, reason := r.Ceiling(r.now())
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agy.Run{}, reason, "", nil
+	}
+	remTokens, tokReason := r.TokenCeiling()
+	if tokReason != "" {
+		round.Verdict = "token budget spent"
+		return agy.Run{}, "", tokReason, nil
 	}
 	if backoff >= rem {
 		round.Verdict = "time budget spent"
 		budget := r.Task.Budget.Duration()
 		took := r.now().Sub(r.StartedAt)
-		return agy.Run{}, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second)), nil
+		return agy.Run{}, fmt.Sprintf("the run exceeded its %s time budget (%s elapsed)", budget, took.Round(time.Second)), "", nil
 	}
 	if backoff > 0 {
 		if err := r.sleep(ctx, backoff); err != nil {
-			return agy.Run{}, "", err
+			return agy.Run{}, "", "", err
 		}
 	}
 	contStart := r.now()
 	rem, reason = r.Ceiling(contStart)
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agy.Run{}, reason, "", nil
 	}
 	contPrompt := r.FollowUp(r.prompts().Continuation())
 	r.writeLog(fmt.Sprintf("prompt-%d-cont-%d.txt", round.N, cont), []byte(contPrompt))
@@ -302,26 +344,30 @@ func (r *Runner) continueTurn(ctx context.Context, round *task.Round, cont int, 
 	rem, reason = r.Ceiling(r.now())
 	if reason != "" {
 		round.Verdict = "time budget spent"
-		return agy.Run{}, reason, nil
+		return agy.Run{}, reason, "", nil
 	}
-	nextRun, err := r.callAgent(ctx, contPrompt, *conversation, rem, contWriter)
+	nextRun, err := r.callAgent(ctx, contPrompt, *conversation, rem, remTokens, contWriter)
 	round.AgentSeconds += r.now().Sub(contStart).Seconds()
 	r.writeLog(fmt.Sprintf("agent-%d-cont-%d.json", round.N, cont), nextRun.Stdout)
 	r.writeLog(fmt.Sprintf("agent-%d-cont-%d.stderr.log", round.N, cont), []byte(nextRun.Stderr))
 	if err != nil {
 		r.clearIntra()
-		return agy.Run{}, "", fmt.Errorf("agent: %w", err)
+		return agy.Run{}, "", "", fmt.Errorf("agent: %w", err)
 	}
 	r.recordTurn(round, nextRun, conversation, out)
-	return nextRun, "", nil
+	if nextRun.TokenBudgetExceeded {
+		round.Verdict = "token budget spent"
+		return nextRun, "", fmt.Sprintf("the agent exceeded the task's %d token budget mid-turn (%s)", r.Task.Budget.Tokens(), nextRun.Problem()), nil
+	}
+	return nextRun, "", "", nil
 }
 
 func (r *Runner) canContinue(ctx context.Context, res agy.Run) bool {
 	transient := res.ExitCode != 0 || res.Envelope.Status == "ERROR" || res.Stalled > 0
-	if !transient || res.TimedOut > 0 || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
+	if !transient || res.TimedOut > 0 || res.TokenBudgetExceeded || len(res.Denied) > 0 || res.Envelope.ConversationID == "" {
 		return false
 	}
-	if r.totalTokens() >= r.Task.Budget.Tokens() || r.now().Sub(r.StartedAt) >= r.Task.Budget.Duration() {
+	if r.budgetTokens() >= r.Task.Budget.Tokens() || r.now().Sub(r.StartedAt) >= r.Task.Budget.Duration() {
 		return false
 	}
 	if r.TreeIntact == nil {
@@ -332,11 +378,11 @@ func (r *Runner) canContinue(ctx context.Context, res agy.Run) bool {
 
 func (r *Runner) canRecoverDenial(ctx context.Context, res agy.Run) bool {
 	noOutput := !res.Envelope.HasStructuredOutput()
-	ok := res.ExitCode == 0 && res.Stalled == 0 && res.TimedOut == 0 && res.Envelope.Status == "SUCCESS"
+	ok := res.ExitCode == 0 && res.Stalled == 0 && res.TimedOut == 0 && !res.TokenBudgetExceeded && res.Envelope.Status == "SUCCESS"
 	if !ok || !noOutput || len(res.Denied) == 0 || res.Envelope.ConversationID == "" || res.Envelope.Usage == nil {
 		return false
 	}
-	if r.totalTokens() >= r.Task.Budget.Tokens() || r.now().Sub(r.StartedAt) >= r.Task.Budget.Duration() {
+	if r.budgetTokens() >= r.Task.Budget.Tokens() || r.now().Sub(r.StartedAt) >= r.Task.Budget.Duration() {
 		return false
 	}
 	if r.TreeIntact == nil {
@@ -345,7 +391,7 @@ func (r *Runner) canRecoverDenial(ctx context.Context, res agy.Run) bool {
 	return r.TreeIntact(ctx)
 }
 
-func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time.Duration, steps io.Writer) (agy.Run, error) {
+func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time.Duration, maxTokens int64, steps io.Writer) (agy.Run, error) {
 	if ta, ok := r.Agent.(turnOptsAgent); ok {
 		var baseUsage map[string]agy.Usage
 		if r.Usage != nil {
@@ -353,6 +399,7 @@ func (r *Runner) callAgent(ctx context.Context, prompt, conv string, maxDur time
 		}
 		return ta.RunTurnOpts(ctx, r.Checkout, prompt, conv, agy.TurnOpts{
 			MaxDuration: maxDur,
+			MaxTokens:   maxTokens,
 			Steps:       steps,
 			OnProgress: func(tp agy.TurnProgress) {
 				if r.OnStepProgress != nil {
@@ -444,6 +491,13 @@ func (r *Runner) totalTokens() int64 {
 		return r.TotalTokens()
 	}
 	return 0
+}
+
+func (r *Runner) budgetTokens() int64 {
+	if r.BudgetTokens != nil {
+		return r.BudgetTokens()
+	}
+	return r.totalTokens()
 }
 
 func (r *Runner) updateProgress(force bool, fn func(*task.Progress)) {

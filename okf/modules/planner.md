@@ -83,7 +83,11 @@ re-reading unchanged ranges in the same turn, and expand reads whenever
 correctness requires wider context), and runs a fresh headless `agy` session
 (`conversationID = ""`, `Settings: agy.ReadOnlySettings()` denying
 `write_file(*)`, `command(*)` and `mcp(*)`, 10-minute sliding inactivity
-`Timeout` bounded by `MaxDuration = 3 * Timeout`) on the model
+`Timeout` bounded by `MaxDuration = 3 * Timeout`, and per-stage `TurnOpts.MaxTokens`
+ceilings via `stageMaxTokens`—`DefaultRouteMaxTokens` `250,000` for
+`RouteStage`, and `DefaultTriageMaxTokens` `500,000` / `DefaultPlanMaxTokens`
+`1,500,000` clamped down when the target repo's `cfg.Budget.MaxTokens` is
+smaller) on the model
 `AgentModel.ChoosePlan` picks (falling back to `task.DefaultPlanModel`,
 `gemini-4-neon-high` in `chooseModel`, [orchestrate](/workflows/orchestrate.md)),
 streaming live scrubbed step breadcrumbs to

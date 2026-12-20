@@ -96,7 +96,10 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `Prompts.DenialRecovery` so a rolled-back uncommitted turn (`step 0`) retains
   full ticket, plan, or check/review feedback context without duplicating
   `FollowUp` resolve/sync trailers—enforces
-  per-turn timeouts (`Ceiling`) and token/time budgets, checks
+  per-turn timeouts (`Ceiling`) and remaining token budgets (`TokenCeiling`,
+  passing `MaxTokens` through `RunTurnOpts`, stopping before continuations or
+  denial recovery when exhausted, and returning `Outcome.TokenBudgetExceeded`
+  on mid-turn cancellations), checks
   `TreeIntact` between continuations, and overwrites (never sums)
   `round.ContextTokens` and `Outcome.LastContextTokens` with the latest
   positive `res.ContextTokens` gauge across in-round continuations and
@@ -107,7 +110,10 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   and mid-turn stalls that still report `num_turns <= 1`), computing
   non-negative deltas (`Delta`, `AddDelta`, `StepDelta`, `ClampUsage`, `CounterReset`,
   `TaskUsageFromAgy`, `AddTaskUsage`) for both completed turns and live
-  `step_update` callbacks. When `TurnProgress.TurnDelta` is `true` (accumulated
+  `step_update` callbacks. `CounterReset` checks only monotonic core counters
+  (`TotalTokens`, `InputTokens`, `OutputTokens`), excluding `ThinkingTokens`
+  and `CacheReadTokens` so transient dips in those fields are clamped per field
+  without triggering full cumulative re-charging. When `TurnProgress.TurnDelta` is `true` (accumulated
   per-turn `step_update` usage), `StepDelta` returns clamped `TurnProgress.Usage`
   directly without subtracting cumulative `baseUsage`, keeping cumulative delta
   math for terminal `result` events (`TurnDelta == false`). When a stalled or

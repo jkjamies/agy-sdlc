@@ -81,10 +81,12 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   returns `(CheckFixes() + 1) * 2`), 0 to 10, and 5 when unset (`CheckFixes()`). It is
   a pointer so an explicit 0 disables check-fix turns rather than reading as
   "unset".
-- **`budget.max_tokens`:** the tokens the agent may use in one run of the
-  task, charged as per-turn deltas across resumed `--conversation` turns:
-  input plus output, not cache reads ([run package](/modules/run.md)). 10,000 to
-  75,000,000, and 7,500,000 when unset.
+- **`budget.max_tokens`:** the effective budget-counted tokens the agent may
+  use in one run of the task, charged as per-turn deltas across resumed
+  `--conversation` turns via `Usage.BudgetTokens()`: input plus output plus 10%
+  of cache reads (`CacheRead / CacheReadTokenWeightDivisor`, where
+  `CacheReadTokenWeightDivisor = 10`) ([run package](/modules/run.md)). 10,000
+  to 75,000,000, and 7,500,000 when unset.
 - **`budget.reset_context_tokens`:** the active single-step context window
   threshold (`input_tokens + cache_read_tokens` from `step_update`) at which
   [run](/workflows/run.md) resets the `agy` conversation between fix rounds

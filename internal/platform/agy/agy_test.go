@@ -147,4 +147,26 @@ func TestDefaultSleepRespectsTimerAndContext(t *testing.T) {
 	if !shouldRetryStartup(longTrans, false, nil) {
 		t.Fatal("shouldRetryStartup() missed transient error suffix past truncation cap")
 	}
+	if shouldRetryStartup(Run{ExitCode: 1, TokenBudgetExceeded: true, TokenLimit: 500, Envelope: transientRun.Envelope}, false, nil) {
+		t.Fatal("shouldRetryStartup() with TokenBudgetExceeded = true, want false")
+	}
+}
+
+func TestUsageBudgetTokensAndProblem(t *testing.T) {
+	t.Parallel()
+	if got := (Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 5000}).BudgetTokens(); got != 1700 {
+		t.Fatalf("breakdown BudgetTokens() = %d, want 1700", got)
+	}
+	if got := (Usage{InputTokens: -10, OutputTokens: 200, CacheReadTokens: -50}).BudgetTokens(); got != 200 {
+		t.Fatalf("clamped breakdown BudgetTokens() = %d, want 200", got)
+	}
+	if got := (Usage{TotalTokens: 750}).BudgetTokens(); got != 750 {
+		t.Fatalf("total-only BudgetTokens() = %d, want 750", got)
+	}
+	if got := (Usage{TotalTokens: -5}).BudgetTokens(); got != 0 {
+		t.Fatalf("negative total-only BudgetTokens() = %d, want 0", got)
+	}
+	if got := (Run{TokenBudgetExceeded: true, TokenLimit: 4000}).Problem(); got != "agy exceeded 4000 token budget" {
+		t.Fatalf("Problem() = %q, want %q", got, "agy exceeded 4000 token budget")
+	}
 }

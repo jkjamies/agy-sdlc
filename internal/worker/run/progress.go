@@ -267,6 +267,9 @@ func (r *runner) onTurnRecorded(delta agy.Usage, hasDelta bool, conv string) {
 	if hasDelta {
 		deltaUsage := turn.TaskUsageFromAgy(delta)
 		r.runUsage = turn.AddTaskUsage(r.runUsage, deltaUsage)
+		if deltaUsage == (task.Usage{}) && delta.TotalTokens > 0 {
+			r.totalOnlyTokens += delta.TotalTokens
+		}
 		r.roundTokens += delta.TotalTokens
 		r.roundUsage = turn.AddTaskUsage(r.roundUsage, deltaUsage)
 	}

@@ -191,6 +191,7 @@ type runner struct {
 	lastProgWrite     time.Time
 	progClosed        bool
 	runUsage          task.Usage
+	totalOnlyTokens   int64
 	roundTokens       int64
 	roundUsage        task.Usage
 	intraTokens       int64
@@ -303,6 +304,7 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		TreeIntact:     r.treeIntact,
 		Usage:          r.usage,
 		TotalTokens:    func() int64 { return r.res.TotalTokens },
+		BudgetTokens:   r.budgetTokens,
 		OnBeginRound:   r.beginRoundProgress,
 		OnProgress:     r.updateProgress,
 		OnStepProgress: r.recordAgentStepProgress,
@@ -499,7 +501,7 @@ func (r *runner) execute(ctx context.Context) task.Result {
 	nextContextReset := false
 	maxTurns := r.t.Budget.MaxRounds() + 1
 	for n := 1; n <= maxTurns; n++ {
-		if spent, budget := r.res.TotalTokens, r.t.Budget.Tokens(); n > 1 && spent >= budget {
+		if spent, budget := r.budgetTokens(), r.t.Budget.Tokens(); n > 1 && spent >= budget {
 			return r.finishWithPatch(ctx, ending{outcome: task.NeedsHuman,
 				reason: fmt.Sprintf("the agent used %d tokens, and the task's budget is %d, so fix round %d didn't start", spent, budget, n-1)})
 		}
@@ -553,6 +555,9 @@ func (r *runner) round(ctx context.Context, round *task.Round, prompt string, co
 	}
 	if turnOut.TimeBudgetExceeded {
 		return "", false, stopWithPatch(task.NeedsHuman, turnOut.TimeBudgetReason)
+	}
+	if turnOut.TokenBudgetExceeded {
+		return "", false, stopWithPatch(task.NeedsHuman, turnOut.TokenBudgetReason)
 	}
 	if turnOut.FailReason != "" {
 		return "", false, r.failCheckpoint(ctx, turnOut.FailReason)
@@ -702,6 +707,14 @@ func (r *runner) sleep(ctx context.Context, d time.Duration) error {
 	case <-tm.C:
 		return nil
 	}
+}
+
+func (r *runner) budgetTokens() int64 {
+	r.progMu.Lock()
+	combined := turn.AddTaskUsage(r.runUsage, turn.AddTaskUsage(r.res.VerifyUsage, r.res.ReproUsage))
+	totalOnly := r.totalOnlyTokens
+	r.progMu.Unlock()
+	return combined.BudgetTokens() + totalOnly
 }
 
 func short(sha string) string {

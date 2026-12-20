@@ -5,9 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/resolve"
@@ -398,4 +400,122 @@ func TestStartThreadsTriageRiskOntoTask(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreWorkerStageTokensAndSpendCap(t *testing.T) {
+	t.Parallel()
+	t.Run("recordStageRun clamps to repo budget and charges post-activity tokens", func(t *testing.T) {
+		now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+		rec := store.Record{ID: "KW-1", OwnerActivityAt: now.Add(-time.Minute)}
+		b := task.Budget{MaxTokens: 1000}
+		// Pre-activity run is logged in Runs but does not add to rec.Tokens.
+		recordStageRun(&rec, store.StageHydrate, "hydrated", &StageRun{
+			FinishedAt: now.Add(-2 * time.Minute),
+			Usage:      task.Usage{Input: 500, Output: 100},
+		}, b, now)
+		if rec.Tokens != 0 || len(rec.Runs) != 1 {
+			t.Fatalf("pre-activity run mutated rec.Tokens=%d runs=%d", rec.Tokens, len(rec.Runs))
+		}
+		// Post-activity run clamps Input to 2*1000=2000 and charges rec.Tokens.
+		recordStageRun(&rec, store.StagePlan, "planned", &StageRun{
+			FinishedAt: now,
+			Usage:      task.Usage{Input: 5000, Output: 1000, CacheRead: 2000},
+		}, b, now)
+		if rec.Tokens != 2200 || rec.Runs[1].Usage.Input != 2000 || rec.Runs[1].Usage.Output != 0 {
+			t.Fatalf("post-activity clamped run: tokens=%d run=%+v", rec.Tokens, rec.Runs[1])
+		}
+		// Owner activity between the two runs keeps only the StagePlan run.
+		applyOwnerActivity(&rec, now.Add(-30*time.Second))
+		if rec.Tokens != 2200 {
+			t.Fatalf("applyOwnerActivity dropped post-activity StagePlan: tokens=%d", rec.Tokens)
+		}
+		// Owner activity after both runs clears rec.Tokens.
+		applyOwnerActivity(&rec, now.Add(time.Second))
+		if rec.Tokens != 0 {
+			t.Fatalf("applyOwnerActivity after all runs kept tokens=%d", rec.Tokens)
+		}
+	})
+
+	t.Run("holdRepoOverSpent halts sync triage, sync plan, and startRepro", func(t *testing.T) {
+		e := newEnv(t)
+		e.spend = repoconfig.Spend{MaxTokens: 500, MaxReviews: 2}
+		now := e.o.Now()
+		rec := store.Record{
+			ID:     "KW-OVER",
+			Source: "jira",
+			State:  store.Found,
+			Ticket: e.ticket,
+			Tokens: 500,
+		}
+		if err := e.o.triageFoundSync(context.Background(), &rec, now); err != nil {
+			t.Fatalf("triageFoundSync: %v", err)
+		}
+		if rec.State != store.Waiting || !strings.HasPrefix(rec.Reason, "The ticket's spend cap is reached:") {
+			t.Fatalf("triageFoundSync did not halt: state=%s reason=%q", rec.State, rec.Reason)
+		}
+
+		recPlan := store.Record{
+			ID:     "KW-OVER-PLAN",
+			Source: "jira",
+			State:  store.Triaged,
+			Ticket: e.ticket,
+			Tokens: 500,
+		}
+		e.o.Planner = &stubPlanner{}
+		if err := e.o.stepTriagedSync(context.Background(), &recPlan, nil, now); err != nil {
+			t.Fatalf("stepTriagedSync: %v", err)
+		}
+		if recPlan.State != store.Waiting {
+			t.Fatalf("stepTriagedSync did not halt: state=%s reason=%q", recPlan.State, recPlan.Reason)
+		}
+
+		recRepro := store.Record{
+			ID:     "KW-OVER-REPRO",
+			Source: "jira",
+			State:  store.Triaged,
+			Kind:   "bugfix",
+			Ticket: e.ticket,
+			Repro:  &store.ReproState{Needed: true},
+			Tokens: 500,
+		}
+		if err := e.o.startRepro(context.Background(), &recRepro, now); err != nil {
+			t.Fatalf("startRepro: %v", err)
+		}
+		if recRepro.State != store.Waiting || recRepro.Repro.Attempts != 0 {
+			t.Fatalf("startRepro did not halt before attempt increment: state=%s attempts=%d", recRepro.State, recRepro.Repro.Attempts)
+		}
+	})
+
+	t.Run("recordDiscardedModelRuns persists telemetry on stale async discard", func(t *testing.T) {
+		e := newEnv(t)
+		now := e.o.Now()
+		rec := store.Record{
+			ID:     "KW-STALE",
+			Source: "jira",
+			State:  store.Found,
+			Ticket: e.ticket,
+		}
+		if err := e.o.Table.Put(rec); err != nil {
+			t.Fatal(err)
+		}
+		res := modelResult{
+			id:             rec.ID,
+			kind:           store.Triaged, // mismatch with rec.State (Found)
+			hydrateRun:     &StageRun{FinishedAt: now, Usage: task.Usage{Input: 40, Output: 10}},
+			hydrateOutcome: "hydrated",
+			routeRun:       &StageRun{FinishedAt: now, Usage: task.Usage{Input: 20, Output: 5}},
+			triageRun:      &StageRun{FinishedAt: now, Usage: task.Usage{Input: 100, Output: 25}},
+			planRun:        &StageRun{FinishedAt: now, Usage: task.Usage{Input: 200, Output: 50}},
+		}
+		if err := e.o.collectOneModelResult(context.Background(), res, nil, map[string]postSkip{}); err != nil {
+			t.Fatalf("collectOneModelResult: %v", err)
+		}
+		got, ok, err := e.o.Table.Get(rec.ID)
+		if err != nil || !ok {
+			t.Fatalf("Table.Get = %v, %v", ok, err)
+		}
+		if len(got.Runs) != 4 || got.Tokens != 450 {
+			t.Fatalf("discarded stale telemetry lost: runs=%d tokens=%d (%+v)", len(got.Runs), got.Tokens, got.Runs)
+		}
+	})
 }

@@ -324,6 +324,10 @@ type Usage struct {
 	CacheRead int64 `json:"cache_read_tokens"`
 }
 
+// CacheReadTokenWeightDivisor weights cache-read tokens at 10% for budget and
+// spend-cap accounting.
+const CacheReadTokenWeightDivisor = 10
+
 // Clamp returns a copy of u with any negative token counts clamped to zero.
 func (u Usage) Clamp() Usage {
 	return Usage{
@@ -332,6 +336,13 @@ func (u Usage) Clamp() Usage {
 		Thinking:  max(u.Thinking, 0),
 		CacheRead: max(u.CacheRead, 0),
 	}
+}
+
+// BudgetTokens returns effective budget-counted tokens (input + output + 10% of
+// cache reads). Thinking tokens are already included in output.
+func (u Usage) BudgetTokens() int64 {
+	c := u.Clamp()
+	return c.Input + c.Output + c.CacheRead/CacheReadTokenWeightDivisor
 }
 
 // CheckResult is one repo check the worker ran.

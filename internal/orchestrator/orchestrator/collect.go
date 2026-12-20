@@ -547,7 +547,8 @@ func applyOwnerActivity(rec *store.Record, at time.Time) {
 	rec.OwnerActivityAt = at
 	latestCounted := rec.CountedAt
 	for _, r := range rec.Runs {
-		if r.InProgress && r.FinishedAt.After(latestCounted) {
+		stage := r.StageName()
+		if (r.InProgress || (stage != store.StageRun && stage != store.StageFix)) && r.FinishedAt.After(latestCounted) {
 			latestCounted = r.FinishedAt
 		}
 	}
@@ -558,12 +559,14 @@ func applyOwnerActivity(rec *store.Record, at time.Time) {
 	var tokens int64
 	var reviews int
 	for _, r := range rec.Runs {
-		stage := r.StageName()
-		if (stage != store.StageRun && stage != store.StageFix) || !r.FinishedAt.After(at) {
+		if !r.FinishedAt.After(at) {
 			continue
 		}
 		tokens += r.Tokens()
-		reviews += max(r.ReviewStats.CLIReviews, 0)
+		stage := r.StageName()
+		if stage == store.StageRun || stage == store.StageFix {
+			reviews += max(r.ReviewStats.CLIReviews, 0)
+		}
 	}
 	rec.Tokens = min(rec.Tokens, tokens)
 	rec.Reviews = min(rec.Reviews, reviews)

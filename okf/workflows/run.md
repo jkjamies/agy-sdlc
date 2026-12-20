@@ -475,9 +475,10 @@ flowchart TD
    - consecutive check-repair turns reach `max_check_fixes` and a check, symlink
      or credential gate still fails (withholding `change.patch` when a credential
      remains);
-   - the agent has used `max_tokens` and a fix round would start. A round
-     already running finishes, so the cap can be passed by one round's
-     worth;
+   - the agent has used `max_tokens` (effective budget tokens: input + output +
+     10% of cache reads) before a turn, continuation, denial recovery, or fix
+     round starts, or crosses `max_tokens` mid-turn (live cancellation via
+     `TurnOpts.MaxTokens`, preserving any safe `change.patch`);
    - the run has taken `max_duration` before an `agy` turn starts, during an
      `agy` turn, or before a fix round would start. Once an `agy` turn finishes
      within `max_duration`, that round's checks and review still run to
@@ -536,7 +537,7 @@ verdict.
   checks, symlinks and added-credential findings before review, and resets to `0`
   whenever a CodeRabbit CLI review starts a new review-fix cycle.
 - `max_tokens`: 7,500,000 by default, 10,000 to 75,000,000, over the whole
-  run, from agy's usage block: input plus output, not cache reads, charged as
+  run, from agy's usage block: input plus output plus 10% of cache reads, charged as
   non-negative per-turn deltas (`max(cur - prev, 0)`) on resumed `--conversation`
   turns for any seen `conversation_id` (regardless of `num_turns`, including
   soft-denial recovery and mid-turn stalls) where `agy` reports cumulative

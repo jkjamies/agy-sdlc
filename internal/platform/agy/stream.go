@@ -148,7 +148,7 @@ func Parse(run Run) Run {
 	if run.ContextTokens <= 0 {
 		run.ContextTokens = parsed.fallbackContext
 	}
-	failed := run.Stalled > 0 || run.TimedOut > 0 || run.ExitCode != 0 || run.Envelope.Status != "SUCCESS"
+	failed := run.Stalled > 0 || run.TimedOut > 0 || run.TokenBudgetExceeded || run.ExitCode != 0 || run.Envelope.Status != "SUCCESS"
 	if failed && run.Envelope.Usage == nil {
 		if streamUsage != nil {
 			run.Envelope.Usage = streamUsage
@@ -403,6 +403,10 @@ type streamState struct {
 	finishedReason        string
 	stalled               time.Duration
 	timedOut              time.Duration
+	maxTokens             int64
+	cancel                context.CancelFunc
+	tokenBudgetExceeded   bool
+	tokenLimit            int64
 }
 
 func newStreamState(started time.Time, steps io.Writer, limit int) *streamState {
@@ -524,6 +528,13 @@ func (s *streamState) handleLine(raw []byte) {
 				s.lastStepContextTokens = ctxTok
 			}
 		}
+		if s.maxTokens > 0 && !s.resultSeen && !s.tokenBudgetExceeded && s.stepUsage.total.BudgetTokens() >= s.maxTokens {
+			s.tokenBudgetExceeded = true
+			s.tokenLimit = s.maxTokens
+			if s.cancel != nil {
+				s.cancel()
+			}
+		}
 	}
 	s.finish.observe(ev)
 	s.deniedSteps.add(ev)
@@ -593,7 +604,7 @@ func (s *streamState) hasResult() bool {
 func (s *streamState) markStalled(d time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.resultSeen {
+	if s.resultSeen || s.tokenBudgetExceeded {
 		return false
 	}
 	s.stalled = d
@@ -602,7 +613,9 @@ func (s *streamState) markStalled(d time.Duration) bool {
 
 func (s *streamState) markTimedOut(d time.Duration) {
 	s.mu.Lock()
-	s.timedOut = d
+	if !s.tokenBudgetExceeded {
+		s.timedOut = d
+	}
 	s.mu.Unlock()
 }
 
@@ -676,18 +689,20 @@ func (s *streamState) collectWithSteps() (Run, bool) {
 		}
 	}
 	run := Run{
-		Envelope:         Envelope{Usage: usage},
-		Stdout:           s.retained.Bytes(),
-		Stderr:           s.stderr.String(),
-		Stalled:          s.stalled,
-		TimedOut:         s.timedOut,
-		Denied:           denied,
-		DeniedDetails:    s.deniedSteps.details(detailLookup),
-		ContextTokens:    s.lastStepContextTokens,
-		UsageIsTurnDelta: usageIsTurnDelta,
-		stderrProcessed:  true,
-		sawFinish:        s.finish.sawFinish,
-		noOutputStderr:   s.noOutputStderr,
+		Envelope:            Envelope{Usage: usage},
+		Stdout:              s.retained.Bytes(),
+		Stderr:              s.stderr.String(),
+		Stalled:             s.stalled,
+		TimedOut:            s.timedOut,
+		TokenBudgetExceeded: s.tokenBudgetExceeded,
+		TokenLimit:          s.tokenLimit,
+		Denied:              denied,
+		DeniedDetails:       s.deniedSteps.details(detailLookup),
+		ContextTokens:       s.lastStepContextTokens,
+		UsageIsTurnDelta:    usageIsTurnDelta,
+		stderrProcessed:     true,
+		sawFinish:           s.finish.sawFinish,
+		noOutputStderr:      s.noOutputStderr,
 	}
 	s.mu.Unlock()
 	s.emitProgress(pending)
