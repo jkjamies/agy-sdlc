@@ -489,3 +489,48 @@ func TestTrackedFilesListsSortedTrackedAndIgnoresUntracked(t *testing.T) {
 		t.Fatal("TrackedFiles(missing GitDir) succeeded, want error")
 	}
 }
+
+func TestTreeFilesAndDiffStat(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, base := newRepo(t)
+	writeFile(t, filepath.Join(r.WorkTree, "z.go"), "package main\n")
+	writeFile(t, filepath.Join(r.WorkTree, "a", "b.go"), "package a\n")
+	if err := os.Symlink("z.go", filepath.Join(r.WorkTree, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, r.WorkTree, "add", "-A")
+	mustGit(t, r.WorkTree, "commit", "-q", "-m", "add files")
+	head, err := r.HeadSHA(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Uncommitted file must not appear in TreeFiles(head).
+	writeFile(t, filepath.Join(r.WorkTree, "uncommitted.go"), "package main\n")
+
+	files, err := r.TreeFiles(ctx, head)
+	if err != nil {
+		t.Fatalf("TreeFiles(head) = %v", err)
+	}
+	if want := []string{".github/ci.yml", "a/b.go", "z.go"}; !slices.Equal(files, want) {
+		t.Fatalf("TreeFiles(head) = %q; want %q", files, want)
+	}
+	for _, bad := range []string{"", "  ", "--all", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"} {
+		if _, err := r.TreeFiles(ctx, bad); err == nil {
+			t.Errorf("TreeFiles(%q) succeeded, want error", bad)
+		}
+	}
+
+	stat, err := r.DiffStat(ctx, base, head)
+	if err != nil {
+		t.Fatalf("DiffStat(base, head) = %v", err)
+	}
+	if !strings.Contains(stat, "a/b.go") || !strings.Contains(stat, "z.go") {
+		t.Fatalf("DiffStat = %q", stat)
+	}
+	for _, tc := range [][2]string{{"", head}, {"-p", head}, {base, ""}, {base, "--stat"}, {"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", head}} {
+		if _, err := r.DiffStat(ctx, tc[0], tc[1]); err == nil {
+			t.Errorf("DiffStat(%q, %q) succeeded, want error", tc[0], tc[1])
+		}
+	}
+}

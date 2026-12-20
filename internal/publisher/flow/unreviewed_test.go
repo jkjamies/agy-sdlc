@@ -1290,7 +1290,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		Patch: heldPatch, Message: "fix round\n", Protected: cfgNoDrafts.Protected, Held: cfgNoDrafts.Held,
 	}
 	acct := publish.Account{ID: 1, Login: "jkjamies"}
-	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true); err == nil || !publish.NoDrafts(err) {
+	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true, nil); err == nil || !publish.NoDrafts(err) {
 		t.Fatalf("pushWithGuards(KindResolve protectedHeld + noDrafts) = %v; want EnsureDraft NoDrafts error before push", err)
 	}
 	if !strings.Contains(strings.Join(fNoDrafts.writes(), "|"), "POST /graphql draft") {
@@ -1316,7 +1316,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	fNoDrafts.pr = map[string]any{"id": "PR_ready7", "isDraft": false, "headRefOid": branchSHA1}
-	_, rejectErr := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true)
+	_, rejectErr := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true, nil)
 	if !errors.Is(rejectErr, publish.ErrPushRejected) || !strings.Contains(rejectErr.Error(), "converted to draft") {
 		t.Fatalf("pushWithGuards(rejected push) = %v; want ErrPushRejected mentioning draft conversion", rejectErr)
 	}
@@ -1336,7 +1336,7 @@ func TestHeldPathsEscalationAndCommentHandoffVariants(t *testing.T) {
 	runGit(workDir, "add", "b.go")
 	runGit(workDir, "commit", "-q", "-m", "someone else pushed")
 	runGit(workDir, "push", "-q", "origin", "HEAD:agy/KW-77")
-	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true); !errors.Is(err, publish.ErrBranchMoved) {
+	if _, err := pushWithGuards(context.Background(), clNoDrafts, "tok", acct, acct, chGuard, dirsNoDrafts, acNoDrafts.Web, "kw", resHeldRound, "o", "r", false, false, true, nil); !errors.Is(err, publish.ErrBranchMoved) {
 		t.Fatalf("pushWithGuards(stale KindResolve protectedHeld) = %v; want ErrBranchMoved", err)
 	}
 	recAfterStale, err := readPRRecord(dirsNoDrafts.pr("kw", 7))

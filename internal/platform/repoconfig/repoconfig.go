@@ -118,6 +118,15 @@ type Config struct {
 	// run of a repo that sets it fails rather than run them bare.
 	SandboxChecks bool `json:"sandbox_checks,omitempty"`
 
+	// PRTemplate optionally overrides automatic GitHub PR template selection
+	// with a repo-relative path or basename (for example "bug_fix.md").
+	PRTemplate string `json:"pr_template,omitempty"`
+
+	// PRAuthor controls optional fast-model PR title/summary/template authoring:
+	// "" uses DefaultPRAuthorModel when wired in the orchestrator, "off"
+	// disables LLM authoring, and any valid model ID selects that model.
+	PRAuthor string `json:"pr_author,omitempty"`
+
 	// UIVerify configures optional LLM-driven post-edit UI verification for
 	// this repository (for example Maestro on iOS/Android). Target repos never
 	// change: build/install/device settings live here in orchestrator.json.
@@ -183,6 +192,7 @@ const (
 	DefaultModel              = "gemini-helium-high"
 	DefaultPlanModel          = "gemini-4-neon-high"
 	DefaultHydratorModel      = "gemini-helium-high"
+	DefaultPRAuthorModel      = "gemini-helium-high"
 	DefaultMaxTokens          = 7_500_000
 	DefaultResetContextTokens = 200_000
 	DefaultCheckFixes         = 5
@@ -595,10 +605,47 @@ func (c Config) Validate() error {
 	if !ValidMinSeverity(c.CodeRabbitMinSeverity) {
 		errs = append(errs, fmt.Errorf("coderabbit_min_severity %q must be minor, major, or critical", c.CodeRabbitMinSeverity))
 	}
+	if err := validatePRTemplate(c.PRTemplate); err != nil {
+		errs = append(errs, fmt.Errorf("pr_template: %w", err))
+	}
+	if c.PRAuthor != "" && !strings.EqualFold(c.PRAuthor, "off") && !ValidModel(c.PRAuthor) {
+		errs = append(errs, fmt.Errorf("pr_author %q must be \"off\" or a valid model name, such as %s", c.PRAuthor, DefaultPRAuthorModel))
+	}
 	if err := c.UIVerify.Validate(); err != nil {
 		errs = append(errs, fmt.Errorf("ui_verify: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// EffectivePRAuthorModel returns the model ID for optional PR authoring and
+// whether PR authoring is enabled for this repository.
+func (c Config) EffectivePRAuthorModel() (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(c.PRAuthor), "off") {
+		return "", false
+	}
+	if m := strings.TrimSpace(c.PRAuthor); m != "" {
+		return m, true
+	}
+	return DefaultPRAuthorModel, true
+}
+
+func validatePRTemplate(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return nil
+	}
+	if len(p) > 200 || strings.ContainsFunc(p, unicode.IsControl) {
+		return errors.New("must be at most 200 printable characters")
+	}
+	if strings.Contains(p, "\\") || strings.HasPrefix(p, "/") {
+		return errors.New("must be a relative slash-separated path or filename")
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return errors.New("must not contain '..'")
+		}
+	}
+	return nil
 }
 
 // ValidMinSeverity reports whether s is a valid CodeRabbit PR thread severity

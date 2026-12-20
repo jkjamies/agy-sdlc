@@ -115,6 +115,10 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   holding the upfront behavioral verification baseline frozen at plan approval
   and propagated across new runs, resumes, and PR fix rounds; validated by
   `Task.Validate` when present.
+- **`triage_kind`:** optional triage classification (`bugfix`, `feature`, `docs`,
+  `test`, `deps`, `refactor`, `other`), distinct from `kind`
+  (`new`/`resolve`/`repro`), used by [publish package](/modules/publish.md) for
+  repo-agnostic PR template selection.
 - **`plan_base_sha` and `plan_targets`:** optional planner handoff fields
   (`PlanBaseSHA`, a 40-character hexadecimal commit SHA when set, and
   `PlanTargets`, up to `MaxPlanTargets = 25` `PlanTarget` entries each carrying

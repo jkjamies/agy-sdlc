@@ -64,7 +64,8 @@ func TestLeftIsWhatTheLastRunLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Left{TaskID: "KW-12", Outcome: string(task.NeedsHuman), Reason: "the checks failed", Summary: "Fixed the parser.",
-		Patch: "diff --git a/x b/x\n+fixed\n", PatchAt: filepath.Join(out, "change.patch"),
+		HandoffSummary: "- Outcome: needs_human — the checks failed\n- Rounds: 2 (last failed check: test)\n- Check clue: --- FAIL: TestParse\n- Review: 4 finding(s), top: x.go:3 — off by one\n- Summary: Fixed the parser.\n- Saved patch: available",
+		Patch:          "diff --git a/x b/x\n+fixed\n", PatchAt: filepath.Join(out, "change.patch"),
 		Rounds: []RoundSummary{
 			{
 				N: 1, Checks: []LeftCheck{{Name: "test"}},
@@ -759,5 +760,8 @@ func TestVerifyDirAndLeftUIVerification(t *testing.T) {
 	}
 	if !reflect.DeepEqual(uv.Artifacts.Flows, []string{"flows/check.yaml"}) {
 		t.Errorf("UIVerification.Artifacts.Flows = %v", uv.Artifacts.Flows)
+	}
+	if !strings.Contains(ls.HandoffSummary, "UI verify: passed") || strings.Contains(ls.HandoffSummary, tok) || strings.Contains(ls.HandoffSummary, "PRIVATE KEY") {
+		t.Errorf("HandoffSummary unexpected UI verify / redaction output:\n%s", ls.HandoffSummary)
 	}
 }

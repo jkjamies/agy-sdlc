@@ -463,8 +463,8 @@ func TestStageLocalCheckLogsReadOnlyAndRedactSecrets(t *testing.T) {
 	if !strings.Contains(agent.prompts[1], "TAIL_MARKER: check aborted") || !strings.Contains(agent.prompts[1], "staged read-only at ") {
 		t.Fatalf("prompt[1] missing inline tail or staged path:\n%s", agent.prompts[1])
 	}
-	if strings.Contains(agent.prompts[1], "ROOT_CAUSE") {
-		t.Fatalf("prompt[1] leaked early output:\n%s", agent.prompts[1])
+	if !strings.Contains(agent.prompts[1], "ROOT_CAUSE: missing aria-label on button") || !strings.Contains(agent.prompts[1], "... [omitted ") {
+		t.Fatalf("prompt[1] expected smart head+tail excerpt with omitted marker:\n%s", agent.prompts[1])
 	}
 	staged := string(sawStaged)
 	if !strings.HasPrefix(staged, "<<<CHECK-LOG-") || !strings.Contains(staged, "ROOT_CAUSE: missing aria-label on button") || !strings.Contains(staged, "TAIL_MARKER: check aborted") {
@@ -496,11 +496,14 @@ func TestStageLocalCheckLogsReadOnlyAndRedactSecrets(t *testing.T) {
 	if resSecret.Outcome != task.ReadyForPR {
 		t.Fatalf("secret log result = %+v", resSecret)
 	}
-	if !strings.Contains(secretAgent.prompts[1], "[credential withheld: GitHub token]") {
-		t.Fatalf("prompt[1] missing credential withholding notice:\n%s", secretAgent.prompts[1])
+	if !strings.Contains(secretAgent.prompts[1], "[REDACTED: GitHub token]") {
+		t.Fatalf("prompt[1] missing credential redaction notice:\n%s", secretAgent.prompts[1])
 	}
-	if strings.Contains(secretAgent.prompts[1], tok) || strings.Contains(secretAgent.prompts[1], "ROOT_CAUSE") || strings.Contains(secretAgent.prompts[1], "TAIL_MARKER") {
-		t.Fatalf("prompt[1] leaked text alongside secret:\n%s", secretAgent.prompts[1])
+	if strings.Contains(secretAgent.prompts[1], tok) {
+		t.Fatalf("prompt[1] leaked secret token:\n%s", secretAgent.prompts[1])
+	}
+	if !strings.Contains(secretAgent.prompts[1], "ROOT_CAUSE: header") || !strings.Contains(secretAgent.prompts[1], "TAIL_MARKER") {
+		t.Fatalf("prompt[1] dropped non-secret head/tail lines:\n%s", secretAgent.prompts[1])
 	}
 
 	// Short failing logs fit inline without staging a file.
@@ -581,7 +584,7 @@ func TestResolveStagesFullCheckTextAndClipsOverThreads(t *testing.T) {
 	if !strings.Contains(string(sawC3), strings.Repeat("E", turn.MaxCheckSummary+250)) {
 		t.Fatalf("check-c3.log truncated full summary unexpectedly")
 	}
-	if !strings.HasPrefix(string(sawC4), "<<<CHECK-C4-") || !strings.Contains(string(sawC4), "[credential withheld: AWS access key]") || strings.Contains(string(sawC4), awsKey) || strings.Contains(string(sawC4), "BEFORE_KEY") || strings.Contains(string(sawC4), "AFTER_KEY") {
+	if !strings.HasPrefix(string(sawC4), "<<<CHECK-C4-") || !strings.Contains(string(sawC4), "[REDACTED: AWS access key]") || strings.Contains(string(sawC4), awsKey) || !strings.Contains(string(sawC4), "BEFORE_KEY") || !strings.Contains(string(sawC4), "AFTER_KEY") {
 		t.Fatalf("check-c4.log mismatch:\n%s", sawC4)
 	}
 
@@ -591,7 +594,7 @@ func TestResolveStagesFullCheckTextAndClipsOverThreads(t *testing.T) {
 	stagedMap := map[string]string{}
 	for i := range manyChecks {
 		id := fmt.Sprintf("C%d", i+1)
-		manyChecks[i] = task.Check{ID: id, Name: "suite-" + id, Summary: strings.Repeat("S", turn.MaxCheckSummary-100)}
+		manyChecks[i] = task.Check{ID: id, Name: "suite-" + id, Summary: id + ": " + strings.Repeat("S", turn.MaxCheckSummary-100)}
 		stagedMap[id] = filepath.Join(logDir, fmt.Sprintf("check-c%d.log", i+1))
 	}
 	rendered, over := turn.CheckList(manyChecks, stagedMap)
@@ -641,8 +644,8 @@ func TestResolveStagesOversizedOwnerCommentsAndWithholdsCredentials(t *testing.T
 			if strings.Contains(agent.prompts[0], "comment-p2.log") || strings.Contains(agent.prompts[0], "comment-p3.log") {
 				t.Fatalf("unexpected staged file for P2/P3:\n%s", agent.prompts[0])
 			}
-			if strings.Contains(agent.prompts[0], awsKey) || !strings.Contains(agent.prompts[0], "[credential withheld: AWS access key]") {
-				t.Fatalf("P3 credential not withheld in prompt:\n%s", agent.prompts[0])
+			if strings.Contains(agent.prompts[0], awsKey) || !strings.Contains(agent.prompts[0], "[REDACTED: AWS access key]") {
+				t.Fatalf("P3 credential not redacted in prompt:\n%s", agent.prompts[0])
 			}
 			var rerr error
 			if sawP1, rerr = os.ReadFile(p1); rerr != nil {

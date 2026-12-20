@@ -62,6 +62,11 @@ sorted, deduplicated rule names.
   candidates instead of rescanning baseline blobs per file.
 - `Found(text)` names the rules that match anywhere in a text about to be
   posted.
+- `RedactLines(text)` replaces every rule match (including multi-line PEM blocks
+  and multi-line base64 private key bodies) expanded to its enclosing line
+  boundaries with rule-only `[REDACTED: <rules>]` markers while preserving
+  surrounding non-sensitive lines; a final full-string re-scan falls back to
+  `[credential withheld: <rules>]` if any match still survives.
 
 Only rule names leave this package. A secret it finds is never printed,
 logged or returned.

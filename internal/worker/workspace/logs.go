@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -30,8 +31,9 @@ const (
 var errLogScanBudget = errors.New("log exceeds secret-scan size budget")
 
 // StageLocalLog reads a local check or setup log under Paths.Out/logs with
-// streaming secret scanning and size bounding, returning the inline tail and
-// optional staged read-only file path when the log exceeded LogTailBytes.
+// streaming secret scanning, line-level redaction, and size bounding, returning
+// a smart head+error+tail inline excerpt and optional staged read-only file
+// path when the log exceeded LogTailBytes.
 func (w *Workspace) StageLocalLog(logName string) (tail, stagedPath string) {
 	logBase := slashBase(logName)
 	if logBase == "" || logBase == "." || logBase == ".." || strings.Contains(logBase, "\\") {
@@ -47,7 +49,7 @@ func (w *Workspace) StageLocalLog(logName string) (tail, stagedPath string) {
 		return "(log unavailable)", ""
 	}
 	clean := string(b)
-	tail = trailingLogTail(clean, LogTailBytes)
+	tail = smartLogExcerpt(clean, LogTailBytes)
 	if !withheld && (overMax || len(clean) > LogTailBytes) {
 		stagedPath = w.StageLogFile(safeLogName(logBase), "CHECK-LOG", clean)
 	}
@@ -111,12 +113,21 @@ func (w *Workspace) PrepareResolveChecks() (task.Task, map[string]string) {
 			pr.Checks[i].Text = redactLogCredentials(pr.Checks[i].Text)
 		}
 		_, overThreads := turn.CheckList(pr.Checks, nil)
-		for _, c := range pr.Checks {
+		for _, g := range turn.GroupDuplicateChecks(pr.Checks) {
+			c := g.Primary
 			if strings.TrimSpace(c.Text) == "" && len(c.Summary) <= turn.MaxCheckSummary && (!overThreads || strings.TrimSpace(c.Summary) == "") {
 				continue
 			}
 			var raw strings.Builder
-			fmt.Fprintf(&raw, "Check: %s (%s)\n", strings.Join(strings.Fields(c.Name), " "), c.ID)
+			if len(g.Members) == 1 {
+				fmt.Fprintf(&raw, "Check: %s (%s)\n", strings.Join(strings.Fields(c.Name), " "), c.ID)
+			} else {
+				ids := make([]string, len(g.Members))
+				for i, m := range g.Members {
+					ids[i] = m.ID
+				}
+				fmt.Fprintf(&raw, "Checks: %s (%s, %d identical matrix failures)\n", strings.Join(ids, ", "), strings.Join(strings.Fields(c.Name), " "), len(g.Members))
+			}
 			if s := strings.TrimSpace(c.Summary); s != "" {
 				fmt.Fprintf(&raw, "\nSummary:\n%s\n", s)
 			}
@@ -126,7 +137,9 @@ func (w *Workspace) PrepareResolveChecks() (task.Task, map[string]string) {
 			token := safeLogToken(c.ID)
 			fileName := fmt.Sprintf("check-%s.log", token)
 			if p := w.StageLogFile(fileName, "CHECK-"+strings.ToUpper(token), raw.String()); p != "" {
-				staged[c.ID] = p
+				for _, m := range g.Members {
+					staged[m.ID] = p
+				}
 			}
 		}
 	}
@@ -152,6 +165,124 @@ func (w *Workspace) StageLogFile(fileName, fenceLabel, body string) string {
 	return p
 }
 
+var logErrorLineRE = regexp.MustCompile(`(?i)\b(error|failed|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|cannot find|segmentation fault|compilation failed|build failed)\b|\b(fail|undefined):|^---\s+FAIL:|^FAIL\t`)
+
+func smartLogExcerpt(s string, limit int) string {
+	if limit <= 0 || len(s) <= limit {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) < 6 {
+		return trailingLogTail(s, limit)
+	}
+	const markerBudget = 160
+	avail := limit - markerBudget
+	if avail < 120 {
+		return trailingLogTail(s, limit)
+	}
+	headBudget := avail * 2 / 10
+	errBudget := avail * 4 / 10
+	tailBudget := avail - headBudget - errBudget
+
+	// Reserve head lines (top ~20%).
+	var headEnd int
+	headLen := 0
+	for headEnd < len(lines) {
+		add := len(lines[headEnd]) + 1
+		if headLen+add > headBudget {
+			break
+		}
+		headLen += add
+		headEnd++
+	}
+
+	// Reserve tail lines (bottom ~40%).
+	tailStart := len(lines)
+	tailLen := 0
+	for tailStart > headEnd {
+		add := len(lines[tailStart-1]) + 1
+		if tailLen+add > tailBudget {
+			break
+		}
+		tailLen += add
+		tailStart--
+	}
+
+	// Find matched error lines (with +-1 context) inside the middle section.
+	keep := map[int]bool{}
+	var errIdx []int
+	for i := headEnd; i < tailStart; i++ {
+		if logErrorLineRE.MatchString(lines[i]) {
+			for j := max(headEnd, i-1); j <= min(tailStart-1, i+1); j++ {
+				if !keep[j] {
+					keep[j] = true
+					errIdx = append(errIdx, j)
+				}
+			}
+		}
+	}
+	sort.Ints(errIdx)
+
+	// If no middle error lines matched, give the error budget back to the tail
+	// while keeping the head so command headers and redaction markers stay visible.
+	if len(errIdx) == 0 {
+		tailBudget += errBudget
+		tailStart = len(lines)
+		tailLen = 0
+		for tailStart > headEnd {
+			add := len(lines[tailStart-1]) + 1
+			if tailLen+add > tailBudget {
+				break
+			}
+			tailLen += add
+			tailStart--
+		}
+	}
+
+	var b strings.Builder
+	writeSlice := func(from, to int) {
+		for i := from; i < to; i++ {
+			b.WriteString(lines[i])
+			if i+1 < len(lines) {
+				b.WriteByte('\n')
+			}
+		}
+	}
+	formatMarker := func(omitted int) string {
+		if omitted <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("\n... [omitted %d lines] ...\n", omitted)
+	}
+
+	writeSlice(0, headEnd)
+	cursor := headEnd
+	usedErr := 0
+	for _, idx := range errIdx {
+		line := lines[idx]
+		marker := formatMarker(idx - cursor)
+		endMarkerReserve := len(formatMarker(tailStart - (idx + 1)))
+		if usedErr+len(line)+1 > errBudget || b.Len()+len(marker)+len(line)+1+endMarkerReserve+tailLen > limit {
+			break
+		}
+		b.WriteString(marker)
+		b.WriteString(line)
+		b.WriteByte('\n')
+		usedErr += len(line) + 1
+		cursor = idx + 1
+	}
+	if tailStart > cursor {
+		b.WriteString(formatMarker(tailStart - cursor))
+	}
+	writeSlice(tailStart, len(lines))
+
+	out := b.String()
+	if len(out) <= limit {
+		return out
+	}
+	return trailingLogTail(out, limit)
+}
+
 func trailingLogTail(s string, limit int) string {
 	if len(s) <= limit {
 		return s
@@ -171,10 +302,8 @@ func withheldRules(rules []string) string {
 }
 
 func redactLogCredentials(s string) string {
-	if rules := secretscan.Found(s); len(rules) > 0 {
-		return withheldRules(rules)
-	}
-	return s
+	out, _ := secretscan.RedactLines(s)
+	return out
 }
 
 func safeLogToken(s string) string {
@@ -230,10 +359,9 @@ func readBoundedScannedWithLimit(f *os.File, limit, maxScan int64) ([]byte, bool
 			return nil, false, false, err
 		}
 		if int64(len(b)) <= limit {
-			if rules := secretscan.Found(string(b)); len(rules) > 0 {
-				return []byte(withheldRules(rules)), false, true, nil
-			}
-			return b, false, false, nil
+			redacted, rules := secretscan.RedactLines(string(b))
+			wholeWithheld := len(rules) > 0 && strings.HasPrefix(redacted, "[credential withheld:")
+			return []byte(redacted), false, wholeWithheld, nil
 		}
 	}
 	if maxScan > 0 && size > maxScan {
@@ -271,10 +399,16 @@ func readBoundedScannedWithLimit(f *os.File, limit, maxScan int64) ([]byte, bool
 	out = append(out, head...)
 	out = append(out, notice...)
 	out = append(out, tail...)
-	if rules := secretscan.Found(string(out)); len(rules) > 0 {
-		return []byte(withheldRules(rules)), true, true, nil
+	redacted, remRules := secretscan.RedactLines(string(out))
+	if len(secretscan.Found(redacted)) > 0 {
+		combined := rules
+		if len(combined) == 0 {
+			combined = remRules
+		}
+		return []byte(withheldRules(combined)), true, true, nil
 	}
-	return out, true, false, nil
+	wholeWithheld := len(remRules) > 0 && strings.HasPrefix(redacted, "[credential withheld:")
+	return []byte(redacted), true, wholeWithheld, nil
 }
 
 func scanStreamSecrets(f *os.File, maxScan int64) ([]string, int64, error) {

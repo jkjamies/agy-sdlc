@@ -96,9 +96,16 @@ or `internal/orchestrator/store`), organized across cohesive files
   display and progress readers (`Dirs.Left`, `Dirs.Passes`, `Dirs.Progress`,
   and `Dirs.PlanProgress`) cut text to a size (logs from a line start, patches
   at a line's end), scrub via `leftText` and [secretscan](/modules/secretscan.md),
-  and withhold whole any part that looks like it holds a credential, whereas
+  and withhold whole any part that looks like it holds a credential (also
+  synthesizing a concise, scrubbed `Left.HandoffSummary` via
+  `buildHandoffSummary`), whereas
   `Dirs.Result` and `Dirs.LatestAttemptResult` return raw decoded `task.Result`
-  values for accounting callers to bound and scrub. `Dirs.ClearReset(target)` clears a
+  values for accounting callers to bound and scrub. On `KindNew` pull requests,
+  `Dirs.PRAuthor` (wired to zero-tool headless `DefaultPRAuthor` in
+  `cmd/agy-orchestrator`) optionally drafts a title, summary, or filled repo
+  PR template discovered read-only from `BaseSHA` via `Change.OnBaseClone`
+  (`discoverPRTemplatesAtBase`), failing open to deterministic
+  `publish.Title` / `publish.Body` on any error or `CheckOutgoing` refusal. `Dirs.ClearReset(target)` clears a
   `PruneTarget`'s plan logs, `attempts/` pass archives, cached hydrated context
   (Layer 1 native items/attachments and Layer 2 MCP items/overflow files)
   under `<own>/context/<lower(record-id)>/` (`pruneContext`), and saved checkpoints under `Outputs.State`

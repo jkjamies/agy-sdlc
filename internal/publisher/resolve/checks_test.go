@@ -326,7 +326,7 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 	if checks[6].Text != "" || checks[6].Summary != "fallback summary" {
 		t.Errorf("ci-not-found = %+v; want graceful fallback to Summary", checks[6])
 	}
-	if checks[7].Text != "[credential withheld: GitHub token]" || strings.Contains(checks[7].Text, "ghp_") {
+	if checks[7].Text != "[REDACTED: GitHub token]" || strings.Contains(checks[7].Text, "ghp_") {
 		t.Errorf("ci-secret Text = %q; want scrubbed placeholder", checks[7].Text)
 	}
 	if checks[8].Text != "" || checks[8].Summary != "legacy summary" {

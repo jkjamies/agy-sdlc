@@ -16,7 +16,8 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
-func pushWithGuards(ctx context.Context, client publish.GraphQL, tok string, author, me publish.Account, ch publish.Change, dirs Dirs, web, repoName string, t task.Task, owner, repo string, unreviewed, bypassed, protectedHeld bool) (publish.Pushed, error) {
+func pushWithGuards(ctx context.Context, client publish.GraphQL, tok string, author, me publish.Account, ch publish.Change, dirs Dirs, web, repoName string, t task.Task, owner, repo string, unreviewed, bypassed, protectedHeld bool, onBaseClone func(repoDir, baseSHA string)) (publish.Pushed, error) {
+	ch.OnBaseClone = onBaseClone
 	var wasHeld, setHold bool
 	var draftedID string
 	prPath := ""

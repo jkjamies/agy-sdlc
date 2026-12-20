@@ -327,7 +327,7 @@ func TestCheckListAndPRCommentListBudgeting(t *testing.T) {
 	stagedMap := map[string]string{}
 	for i := range manyChecks {
 		id := fmt.Sprintf("C%d", i+1)
-		manyChecks[i] = task.Check{ID: id, Name: "suite-" + id, Summary: strings.Repeat("S", MaxCheckSummary-100)}
+		manyChecks[i] = task.Check{ID: id, Name: "suite-" + id, Summary: id + ": " + strings.Repeat("S", MaxCheckSummary-100)}
 		stagedMap[id] = fmt.Sprintf("/tmp/agy-logs/check-c%d.log", i+1)
 	}
 	rendered, over := CheckList(manyChecks, stagedMap)
@@ -338,7 +338,8 @@ func TestCheckListAndPRCommentListBudgeting(t *testing.T) {
 	// Tiny checks overflow fallback to paths-only and hard clip.
 	hugeChecks := make([]task.Check, 2000)
 	for i := range hugeChecks {
-		hugeChecks[i] = task.Check{ID: fmt.Sprintf("C%d", i+1), Name: strings.Repeat("n", 40), Summary: "x"}
+		id := fmt.Sprintf("C%d", i+1)
+		hugeChecks[i] = task.Check{ID: id, Name: strings.Repeat("n", 40), Summary: id}
 	}
 	if _, overHuge := CheckList(hugeChecks, nil); !overHuge {
 		t.Fatal("expected huge CheckList to report overflow")

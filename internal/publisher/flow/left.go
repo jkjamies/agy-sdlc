@@ -61,6 +61,9 @@ type Left struct {
 	Repro *uiverify.ReproResult
 	// ReproSeconds is the total wall-clock seconds spent in bug reproduction.
 	ReproSeconds float64
+	// HandoffSummary is a concise, credential-scrubbed, Go-synthesized summary
+	// of what this run left behind (outcome, rounds, key failures, patch).
+	HandoffSummary string
 }
 
 // LeftCheck is one check run during a round.
@@ -414,6 +417,7 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 		patch, cut, err := readRegular(root, name, maxLeftPatch, false)
 		if err != nil {
 			l.Missing = append(l.Missing, "the patch")
+			l.HandoffSummary = buildHandoffSummary(l)
 			return l, nil
 		}
 		if cut {
@@ -422,7 +426,84 @@ func readLeftFromRoot(root *os.Root, dirPath, id string, withPatch bool) (Left, 
 		l.Patch, l.PatchAt = leftText(string(patch), maxLeftPatch), filepath.Join(dirPath, name)
 		l.PatchCut = cut && l.Patch != leftWithheld
 	}
+	l.HandoffSummary = buildHandoffSummary(l)
 	return l, nil
+}
+
+func buildHandoffSummary(l Left) string {
+	var bullets []string
+	outcome := strings.TrimSpace(l.Outcome)
+	if outcome == "" {
+		outcome = "unknown"
+	}
+	head := "Outcome: " + outcome
+	if r := strings.TrimSpace(l.Reason); r != "" {
+		head += " — " + firstSummaryLine(r, 160)
+	}
+	bullets = append(bullets, "- "+head)
+
+	if len(l.Rounds) > 0 {
+		last := l.Rounds[len(l.Rounds)-1]
+		roundLine := fmt.Sprintf("Rounds: %d", len(l.Rounds))
+		if last.Failed != "" {
+			roundLine += " (last failed check: " + firstSummaryLine(last.Failed, 80) + ")"
+		}
+		bullets = append(bullets, "- "+roundLine)
+		if last.Failed != "" && last.Tail != "" {
+			if errLine := firstInterestingLogLine(last.Tail); errLine != "" {
+				bullets = append(bullets, "- Check clue: "+firstSummaryLine(errLine, 180))
+			}
+		}
+		if last.Review != nil && len(last.Review.Findings) > 0 {
+			top := last.Review.Findings[0]
+			loc := top.File
+			if top.Line > 0 {
+				loc = fmt.Sprintf("%s:%d", loc, top.Line)
+			}
+			bullets = append(bullets, fmt.Sprintf("- Review: %d finding(s), top: %s — %s", len(last.Review.Findings), firstSummaryLine(loc, 80), firstSummaryLine(top.Title, 120)))
+		}
+	}
+	if l.UIVerification != nil && l.UIVerification.Status != "" {
+		uiLine := "UI verify: " + l.UIVerification.Status
+		if s := strings.TrimSpace(l.UIVerification.Summary); s != "" {
+			uiLine += " — " + firstSummaryLine(s, 140)
+		}
+		bullets = append(bullets, "- "+uiLine)
+	}
+	if s := strings.TrimSpace(l.Summary); s != "" && !strings.EqualFold(s, strings.TrimSpace(l.Reason)) {
+		bullets = append(bullets, "- Summary: "+firstSummaryLine(s, 180))
+	}
+	if l.Patch != "" {
+		bullets = append(bullets, "- Saved patch: available")
+	}
+	return leftText(strings.Join(bullets, "\n"), maxLeftText)
+}
+
+func firstSummaryLine(s string, maxRunes int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	r := []rune(s)
+	if len(r) > maxRunes && maxRunes > 1 {
+		return string(r[:maxRunes-1]) + "…"
+	}
+	return s
+}
+
+func firstInterestingLogLine(tail string) string {
+	var fallback string
+	for _, raw := range strings.Split(tail, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "... [") {
+			continue
+		}
+		if fallback == "" {
+			fallback = line
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "error") || strings.Contains(lower, "fail") || strings.Contains(lower, "panic") || strings.Contains(lower, "undefined:") {
+			return line
+		}
+	}
+	return fallback
 }
 
 // HasPatch verifies that task t's last run left a regular, non-empty saved

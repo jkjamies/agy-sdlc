@@ -35,6 +35,10 @@ import (
 type Dirs struct {
 	Outputs layout.Layout
 	Own     string
+	// PRAuthor, when non-nil, optionally drafts a crisp PR title, summary, and
+	// filled repo PR template body on KindNew pull requests. Errors or invalid
+	// outputs fail open gracefully to deterministic publish.Title / publish.Body.
+	PRAuthor func(ctx context.Context, req publish.AuthorRequest) (publish.AuthoredPR, error)
 }
 
 func (d Dirs) out(id string) string { return d.Outputs.For(id).Out }
@@ -138,6 +142,7 @@ type newPRText struct {
 	body      string
 	readyBody string
 	findings  []coderabbit.Finding
+	authored  *publish.AuthoredPR
 }
 
 func (r *publishRun) prPath(number int) string {
@@ -414,7 +419,17 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 	}
 	var author publish.Account
 	author, ch.Message = authorship(r.sess.CommitAuthor(), bot, me, ch.Message)
-	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.ac.Web, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld)
+	var templates []publish.PRTemplate
+	var diffStat string
+	var onBaseClone func(repoDir, baseSHA string)
+	_, authorEnabled := r.cfg.EffectivePRAuthorModel()
+	if r.t.Kind == task.KindNew && !r.t.NoPR && r.dirs.PRAuthor != nil && authorEnabled {
+		onBaseClone = func(repoDir, baseSHA string) {
+			templates = discoverPRTemplatesAtBase(ctx, repoDir, baseSHA)
+			diffStat = collectDiffStat(ctx, repoDir, baseSHA)
+		}
+	}
+	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.ac.Web, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld, onBaseClone)
 	if err != nil {
 		return err
 	}
@@ -437,14 +452,56 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 	if err := writeJSON(r.marker, *p); err != nil {
 		return fmt.Errorf("pushed %s to %s, but recording it failed: %w", p.Commit, p.Branch, err)
 	}
+	if r.applyPRAuthoring(ctx, *res, txt, pushed.Files, templates, diffStat) {
+		return nil
+	}
 	if addedHeld && r.t.Kind == task.KindNew && !r.t.NoPR {
-		txt.body = publish.Body(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, true)
-		txt.readyBody = publish.Body(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, false)
+		txt.body = publish.BodyWithAuthor(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, true, txt.authored)
+		txt.readyBody = publish.BodyWithAuthor(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, false, txt.authored)
 		if err := publish.CheckOutgoing(txt.body, txt.readyBody); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *publishRun) applyPRAuthoring(ctx context.Context, res task.Result, txt *newPRText, files []string, templates []publish.PRTemplate, diffStat string) bool {
+	authorModel, authorEnabled := r.cfg.EffectivePRAuthorModel()
+	if r.t.Kind != task.KindNew || r.t.NoPR || r.dirs.PRAuthor == nil || !authorEnabled {
+		return false
+	}
+	var tplPtr *publish.PRTemplate
+	if tpl, ok := publish.SelectPRTemplate(templates, r.t.TriageKind, r.cfg.PRTemplate); ok {
+		tplPtr = &tpl
+	}
+	req := publish.AuthorRequest{
+		Model:        authorModel,
+		TicketKey:    r.t.Ticket.Key,
+		TicketSource: r.t.Ticket.Source,
+		TicketTitle:  r.t.Ticket.Title,
+		TriageKind:   r.t.TriageKind,
+		AgentSummary: res.AgentSummary,
+		FilesChanged: files,
+		DiffStat:     diffStat,
+		Template:     tplPtr,
+	}
+	authored, aerr := r.dirs.PRAuthor(ctx, req)
+	if aerr != nil {
+		return false
+	}
+	if publish.CheckOutgoing(authored.Title, authored.Summary, authored.TemplateBody) != nil {
+		return false
+	}
+	clean := publish.SanitizeAuthoredPR(authored)
+	candTitle := publish.TitleWithOverride(r.t, clean.Title)
+	candBody := publish.BodyWithAuthor(r.t, res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, true, &clean)
+	candReady := publish.BodyWithAuthor(r.t, res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, false, &clean)
+	if publish.CheckOutgoing(candTitle, candBody, candReady) != nil {
+		return false
+	}
+	txt.title, txt.body, txt.readyBody = candTitle, candBody, candReady
+	txt.authored = &clean
+	return true
 }
 
 func (r *publishRun) publishNewPR(ctx context.Context, res task.Result, holds publishHolds, txt newPRText, p Published) (Published, error) {

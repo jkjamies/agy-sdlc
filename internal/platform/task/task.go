@@ -57,6 +57,10 @@ type Task struct {
 	// used to skip the local CodeRabbit CLI review on low-risk new-change PRs
 	// and run a single local CLI review pass otherwise.
 	Risk string `json:"risk,omitempty"`
+	// TriageKind is the ticket's triage classification (e.g. "bugfix",
+	// "feature", "docs", "test", "deps", "refactor", "other"), distinct from
+	// Kind (new/resolve/repro). Used for repo-agnostic PR template selection.
+	TriageKind string `json:"triage_kind,omitempty"`
 	// RepoConfig is the resolved configuration for Repo, carried with the
 	// task so the worker needs no separate repo config directory on disk.
 	RepoConfig repoconfig.Config `json:"repo_config,omitzero"`

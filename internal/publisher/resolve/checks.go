@@ -238,9 +238,7 @@ func hydrateJobLogsWithBudget(ctx context.Context, api GraphQL, owner, repo stri
 			}
 			continue
 		}
-		if rules := secretscan.Found(logTail); len(rules) > 0 {
-			logTail = fmt.Sprintf("[credential withheld: %s]", strings.Join(rules, ", "))
-		}
+		logTail, _ = secretscan.RedactLines(logTail)
 		if logTail = strings.TrimSpace(logTail); logTail != "" {
 			checks[i].Text = logTail
 		}
