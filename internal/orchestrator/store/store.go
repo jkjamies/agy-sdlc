@@ -379,10 +379,9 @@ type Run struct {
 	ReviewSeconds float64 `json:"review_seconds,omitempty"`
 }
 
-// Tokens returns r's clamped input and output tokens, which a budget counts.
+// Tokens returns r's clamped weighted budget tokens (input + output + 10% cache reads).
 func (r Run) Tokens() int64 {
-	u := r.Usage.Clamp()
-	return u.Input + u.Output
+	return r.Usage.BudgetTokens()
 }
 
 // StageName returns r.Stage, or StageRun when unset on an older record.

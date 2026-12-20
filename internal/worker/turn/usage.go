@@ -166,13 +166,14 @@ func HasUsageBreakdown(u agy.Usage) bool {
 	return u.InputTokens > 0 || u.OutputTokens > 0 || u.ThinkingTokens > 0 || u.CacheReadTokens > 0
 }
 
-// CounterReset reports whether any counter in cur dropped below prev.
+// CounterReset reports whether a monotonic core counter in cur dropped below
+// prev. CacheReadTokens and ThinkingTokens are excluded because transient dips
+// in those fields are clamped per field and must not trigger full cumulative
+// re-charging.
 func CounterReset(cur, prev agy.Usage) bool {
 	return cur.TotalTokens < prev.TotalTokens ||
 		cur.InputTokens < prev.InputTokens ||
-		cur.OutputTokens < prev.OutputTokens ||
-		cur.ThinkingTokens < prev.ThinkingTokens ||
-		cur.CacheReadTokens < prev.CacheReadTokens
+		cur.OutputTokens < prev.OutputTokens
 }
 
 // CloneUsageMap returns a shallow copy of m, or nil when m is empty.

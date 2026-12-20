@@ -266,7 +266,7 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 		Usage:        task.Usage{Input: 1000, Output: 200, Thinking: 40, CacheRead: 5000},
 		AgentSeconds: 18,
 	})
-	if len(r.Runs) != 3 || r.Total.Runs != 3 || !r.Runs[2].InProgress || r.Runs[2].Tokens() != 1200 {
+	if len(r.Runs) != 3 || r.Total.Runs != 3 || !r.Runs[2].InProgress || r.Runs[2].Tokens() != 1700 {
 		t.Fatalf("after round 1 checkpoint: runs=%+v total=%+v", r.Runs, r.Total)
 	}
 	// LastWorkerRun skips InProgress runs and returns the prior finished worker run.
@@ -304,7 +304,7 @@ func TestUpsertRunMonotonicDeltasAndFinalization(t *testing.T) {
 	if got.Mode != "continue" || got.Model.Label != "Pro" || got.Model.Effort != "high" {
 		t.Fatalf("round 2 upsert lost Mode/Model metadata: %+v", got)
 	}
-	if got.Usage != (task.Usage{Input: 1000, Output: 500, Thinking: 40, CacheRead: 9000}) || got.Tokens() != 1500 || got.ReviewStats.CLIReviews != 1 || got.ReviewStats.Major != 2 {
+	if got.Usage != (task.Usage{Input: 1000, Output: 500, Thinking: 40, CacheRead: 9000}) || got.Tokens() != 2400 || got.ReviewStats.CLIReviews != 1 || got.ReviewStats.Major != 2 {
 		t.Fatalf("round 2 upsert usage/reviews = %+v", got)
 	}
 	if r.Total.Usage != (task.Usage{Input: 1300, Output: 650, Thinking: 40, CacheRead: 9000}) || r.Total.ReviewStats.CLIReviews != 1 || r.Total.Rounds != 4 {

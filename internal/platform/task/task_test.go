@@ -890,3 +890,22 @@ func TestValidatePlaywrightReproFlow(t *testing.T) {
 		t.Fatal("Maestro task unexpectedly accepted Playwright JSON ReproFlow")
 	}
 }
+
+func TestUsageBudgetTokens(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		u    Usage
+		want int64
+	}{
+		{"zero", Usage{}, 0},
+		{"no cache", Usage{Input: 1000, Output: 250, Thinking: 100}, 1250},
+		{"weighted cache", Usage{Input: 1000, Output: 250, CacheRead: 5000}, 1750},
+		{"negative clamped", Usage{Input: -5, Output: 200, CacheRead: -100}, 200},
+	}
+	for _, tc := range cases {
+		if got := tc.u.BudgetTokens(); got != tc.want {
+			t.Errorf("%s: BudgetTokens() = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}

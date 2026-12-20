@@ -71,6 +71,15 @@ type Usage struct {
 	TotalTokens     int64 `json:"total_tokens"`
 }
 
+// BudgetTokens returns effective budget-counted tokens (input + output + 10% of
+// cache reads when a breakdown is present, otherwise clamped TotalTokens).
+func (u Usage) BudgetTokens() int64 {
+	if u.InputTokens > 0 || u.OutputTokens > 0 || u.ThinkingTokens > 0 || u.CacheReadTokens > 0 {
+		return max(u.InputTokens, 0) + max(u.OutputTokens, 0) + max(u.CacheReadTokens, 0)/10
+	}
+	return max(u.TotalTokens, 0)
+}
+
 // Report is the structured output the brief's schema asks the agent for.
 // The worker records it but verifies the change itself: in testing, a
 // resumed conversation returned its previous turn's report unchanged.
@@ -97,20 +106,22 @@ type ThreadReport struct {
 
 // Run is the outcome of one agy process.
 type Run struct {
-	Envelope         Envelope
-	Report           Report
-	Stdout           []byte
-	Stderr           string
-	ExitCode         int
-	Stalled          time.Duration // non-zero when killed after this much inactivity
-	TimedOut         time.Duration // non-zero when killed at this wall-clock ceiling
-	Denied           []string      // permissions agy auto-denied, from stderr and denied_actions
-	DeniedDetails    []string      // bounded, scrubbed tool/command details from aborted step_update events or denied_actions when Denied is non-empty
-	ContextTokens    int64         // latest active single-step context window (input + cache_read) from step_update
-	UsageIsTurnDelta bool          // true when Envelope.Usage came from accumulated step_update fallback
-	stderrProcessed  bool          // true when streamState already framed stderr incrementally
-	sawFinish        bool          // true when stream-json's final finish step ended without error, cancel, or denial
-	noOutputStderr   bool          // true when stderr included a "no output produced" line
+	Envelope            Envelope
+	Report              Report
+	Stdout              []byte
+	Stderr              string
+	ExitCode            int
+	Stalled             time.Duration // non-zero when killed after this much inactivity
+	TimedOut            time.Duration // non-zero when killed at this wall-clock ceiling
+	TokenBudgetExceeded bool          // true when killed mid-turn at TurnOpts.MaxTokens
+	TokenLimit          int64         // TurnOpts.MaxTokens ceiling that tripped TokenBudgetExceeded
+	Denied              []string      // permissions agy auto-denied, from stderr and denied_actions
+	DeniedDetails       []string      // bounded, scrubbed tool/command details from aborted step_update events or denied_actions when Denied is non-empty
+	ContextTokens       int64         // latest active single-step context window (input + cache_read) from step_update
+	UsageIsTurnDelta    bool          // true when Envelope.Usage came from accumulated step_update fallback
+	stderrProcessed     bool          // true when streamState already framed stderr incrementally
+	sawFinish           bool          // true when stream-json's final finish step ended without error, cancel, or denial
+	noOutputStderr      bool          // true when stderr included a "no output produced" line
 }
 
 const maxErrorDetailRunes = 160
@@ -150,6 +161,8 @@ func (r Run) Problem() string {
 		return fmt.Sprintf("agy stalled for %s without output", r.Stalled)
 	case r.TimedOut > 0:
 		return fmt.Sprintf("agy exceeded %s max duration", r.TimedOut)
+	case r.TokenBudgetExceeded:
+		return fmt.Sprintf("agy exceeded %d token budget", r.TokenLimit)
 	case r.ExitCode != 0:
 		if detail := r.Envelope.ErrorDetail(); detail != "" {
 			return fmt.Sprintf("agy exited %d: %s", r.ExitCode, detail)
@@ -191,6 +204,7 @@ type TurnProgress struct {
 // TurnOpts configures one headless agy turn beyond Runner's defaults.
 type TurnOpts struct {
 	MaxDuration time.Duration
+	MaxTokens   int64
 	Steps       io.Writer
 	OnProgress  func(TurnProgress)
 }
@@ -264,7 +278,7 @@ func defaultSleep(ctx context.Context, d time.Duration) error {
 }
 
 func shouldRetryStartup(run Run, sawStep bool, ctxErr error) bool {
-	cannotRetry := ctxErr != nil || run.TimedOut > 0 || run.Stalled > 0 || len(run.Denied) > 0 || sawStep
+	cannotRetry := ctxErr != nil || run.TimedOut > 0 || run.Stalled > 0 || run.TokenBudgetExceeded || len(run.Denied) > 0 || sawStep
 	if cannotRetry {
 		return false
 	}
@@ -288,8 +302,8 @@ func shouldRetryStartup(run Run, sawStep bool, ctxErr error) bool {
 	return false
 }
 
-// RunTurnOpts starts agy in dir with per-turn duration, step log, and live
-// progress callback options.
+// RunTurnOpts starts agy in dir with per-turn duration, token-budget, step log,
+// and live progress callback options.
 func (r Runner) RunTurnOpts(ctx context.Context, dir, prompt, conversationID string, opts TurnOpts) (Run, error) {
 	if opts.MaxDuration > 0 && (r.MaxDuration == 0 || opts.MaxDuration < r.MaxDuration) {
 		r.MaxDuration = opts.MaxDuration
@@ -316,7 +330,7 @@ func (r Runner) RunTurnOpts(ctx context.Context, dir, prompt, conversationID str
 	for attempt := 0; ; attempt++ {
 		attemptRunner := r
 		attemptRunner.MaxDuration = nextMax
-		run, sawStep, err := attemptRunner.runTurnOnce(ctx, dir, args, steps, opts.OnProgress)
+		run, sawStep, err := attemptRunner.runTurnOnce(ctx, dir, args, steps, opts.MaxTokens, opts.OnProgress)
 		if err != nil {
 			return run, err
 		}
@@ -367,13 +381,15 @@ func (r Runner) turnArgs(prompt, conversationID string) []string {
 	return args
 }
 
-func (r Runner) runTurnOnce(ctx context.Context, dir string, args []string, steps io.Writer, onProgress func(TurnProgress)) (Run, bool, error) {
+func (r Runner) runTurnOnce(ctx context.Context, dir string, args []string, steps io.Writer, maxTokens int64, onProgress func(TurnProgress)) (Run, bool, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	state := newStreamState(time.Now(), steps, cmp.Or(r.maxStdout, maxRetainedStdout))
 	state.setWorkDir(dir)
 	state.onProgress = onProgress
+	state.maxTokens = maxTokens
+	state.cancel = cancel
 	cmd := exec.CommandContext(runCtx, r.Bin, args...)
 	cmd.Dir = dir
 	cmd.Env = proc.CleanEnv(r.Env...)

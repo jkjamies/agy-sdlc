@@ -632,3 +632,32 @@ func TestRunTurnOptsStartupRetryBackoffAndBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestRunTurnOptsCancelsMidTurnAtMaxTokens(t *testing.T) {
+	t.Parallel()
+	step1 := `{"event":"step_update","step_update":{"step_index":0,"step_type":"model_response","state":"DONE","usage":{"input_tokens":800,"output_tokens":100,"cache_read_tokens":2000}}}` + "\n"
+	step2 := `{"event":"step_update","step_update":{"step_index":1,"step_type":"model_response","state":"DONE","usage":{"input_tokens":100,"output_tokens":50}}}` + "\n"
+	// Keep process alive briefly after emitting step1 so cancellation kills it before any result event.
+	r, _ := fake(t, scriptEnv(t,
+		fakeAction{Stdout: step1},
+		fakeAction{SleepMillis: 5000, Stdout: step2},
+	))
+	slept := 0
+	r.Sleep = func(_ context.Context, _ time.Duration) error {
+		slept++
+		return nil
+	}
+	got, err := r.RunTurnOpts(t.Context(), t.TempDir(), brief, "", TurnOpts{MaxTokens: 1000})
+	if err != nil {
+		t.Fatalf("RunTurnOpts() = %v", err)
+	}
+	if !got.TokenBudgetExceeded || got.TokenLimit != 1000 || slept != 0 {
+		t.Fatalf("got TokenBudgetExceeded=%v TokenLimit=%d slept=%d", got.TokenBudgetExceeded, got.TokenLimit, slept)
+	}
+	if got.Problem() != "agy exceeded 1000 token budget" {
+		t.Fatalf("Problem() = %q", got.Problem())
+	}
+	if !got.UsageIsTurnDelta || got.Envelope.Usage == nil || got.Envelope.Usage.BudgetTokens() < 1000 {
+		t.Fatalf("expected stepUsage fallback preserved: UsageIsTurnDelta=%v usage=%+v", got.UsageIsTurnDelta, got.Envelope.Usage)
+	}
+}

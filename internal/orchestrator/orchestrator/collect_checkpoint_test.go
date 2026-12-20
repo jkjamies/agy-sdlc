@@ -68,7 +68,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		if len(r1.Runs) != 1 || !r1.Runs[0].InProgress || r1.Runs[0].Outcome != "running (checks)" || r1.Runs[0].Mode != "implementing" {
 			t.Fatalf("after Round 1 checks checkpoint: runs=%+v", r1.Runs)
 		}
-		if r1.Tokens != 1200 || r1.Total.Runs != 1 || r1.Total.Usage.Input != 1000 || !r1.CountedAt.IsZero() {
+		if r1.Tokens != 1600 || r1.Total.Runs != 1 || r1.Total.Usage.Input != 1000 || !r1.CountedAt.IsZero() {
 			t.Fatalf("after Round 1 checks checkpoint: tokens=%d total=%+v countedAt=%v", r1.Tokens, r1.Total, r1.CountedAt)
 		}
 
@@ -88,7 +88,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		e.tick(t)
 		r2Agent := e.want(t, store.Queued)
-		if r2Agent.Tokens != 1200 || r2Agent.Total.Usage.Input != 1000 || r2Agent.Runs[0].Rounds != 1 {
+		if r2Agent.Tokens != 1600 || r2Agent.Total.Usage.Input != 1000 || r2Agent.Runs[0].Rounds != 1 {
 			t.Fatalf("Round 2 intra-agent leaked streaming tokens: tokens=%d total=%+v run=%+v", r2Agent.Tokens, r2Agent.Total, r2Agent.Runs[0])
 		}
 
@@ -112,7 +112,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		e.tick(t)
 		r2Rev := e.want(t, store.Queued)
-		if len(r2Rev.Runs) != 1 || r2Rev.Total.Runs != 1 || r2Rev.Tokens != 2200 || r2Rev.Reviews != 1 || r2Rev.Runs[0].Outcome != "running (review)" {
+		if len(r2Rev.Runs) != 1 || r2Rev.Total.Runs != 1 || r2Rev.Tokens != 3000 || r2Rev.Reviews != 1 || r2Rev.Runs[0].Outcome != "running (review)" {
 			t.Fatalf("after Round 2 review checkpoint: tokens=%d reviews=%d total=%+v runs=%+v", r2Rev.Tokens, r2Rev.Reviews, r2Rev.Total, r2Rev.Runs)
 		}
 
@@ -141,7 +141,7 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		if len(pub.Runs) != 1 || pub.Runs[0].InProgress || pub.Runs[0].Outcome != string(task.ReadyForPR) || pub.Runs[0].Mode != "implementing" {
 			t.Fatalf("finalized runs = %+v", pub.Runs)
 		}
-		if pub.Total.Runs != 1 || pub.Total.Usage.Input != 1800 || pub.Total.Usage.Output != 400 || pub.Tokens != 2200 || pub.Reviews != 1 || !pub.CountedAt.Equal(finAt) {
+		if pub.Total.Runs != 1 || pub.Total.Usage.Input != 1800 || pub.Total.Usage.Output != 400 || pub.Tokens != 3000 || pub.Reviews != 1 || !pub.CountedAt.Equal(finAt) {
 			t.Fatalf("finalized totals double-counted or wrong: total=%+v tokens=%d reviews=%d countedAt=%v", pub.Total, pub.Tokens, pub.Reviews, pub.CountedAt)
 		}
 	})
@@ -337,7 +337,8 @@ func TestWorkerPerRoundCheckpointKeepOutputsAndCrashFallback(t *testing.T) {
 		}
 		run := got.Runs[0]
 		b := rec.Task.Budget
-		if run.Tokens() != 2*b.Tokens() || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.ReviewStats.CLIReviews != maxCLIReviewsPerRun || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
+		wantTokens := 2*b.Tokens() + (100*2*b.Tokens())/task.CacheReadTokenWeightDivisor
+		if run.Tokens() != wantTokens || run.Usage.Input != 2*b.Tokens() || run.Usage.Output != 0 || run.Usage.CacheRead != 100*2*b.Tokens() || run.ReviewStats.CLIReviews != maxCLIReviewsPerRun || run.Rounds != b.MaxRounds() || run.AgentSeconds != maxRunSeconds {
 			t.Fatalf("clamped progress bounds failed: %+v", run)
 		}
 		if strings.Contains(run.Model.Label, tok) {

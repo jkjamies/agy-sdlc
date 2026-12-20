@@ -57,6 +57,9 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	if err != nil {
 		return err
 	}
+	if o.holdOverSpent(rec, cfg) {
+		return nil
+	}
 	if rec.Account == "" && cfg.Account != "" {
 		rec.Account = cfg.Account
 	}

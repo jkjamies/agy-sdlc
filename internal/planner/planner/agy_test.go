@@ -1554,3 +1554,26 @@ func TestAgySharedCheckoutHydrationAndReadOnlyCheck(t *testing.T) {
 	var nilProg *planProgress
 	nilProg.reset()
 }
+
+func TestStageMaxTokens(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		stage string
+		max   int64
+		want  int64
+	}{
+		{"route default", "route", 0, DefaultRouteMaxTokens},
+		{"triage default", "triage", 0, DefaultTriageMaxTokens},
+		{"plan default", "plan", 0, DefaultPlanMaxTokens},
+		{"unknown default", "other", 0, DefaultPlanMaxTokens},
+		{"clamped smaller budget", "plan", 100_000, 100_000},
+		{"larger budget keeps stage default", "route", 900_000, DefaultRouteMaxTokens},
+	}
+	for _, tc := range cases {
+		cfg := repoconfig.Config{Budget: task.Budget{MaxTokens: tc.max}}
+		if got := stageMaxTokens(tc.stage, cfg); got != tc.want {
+			t.Errorf("%s: stageMaxTokens(%q, %d) = %d, want %d", tc.name, tc.stage, tc.max, got, tc.want)
+		}
+	}
+}

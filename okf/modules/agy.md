@@ -115,11 +115,20 @@ non-`"result"` `step_update` events—leaving `ContextTokens` `0` when no
 fallback `DeniedDetails`), and clears stale `Envelope.StructuredOutput` and
 `Run.Report` whenever a denial or `"no output produced"` signal appears
 alongside an empty trimmed `Envelope.Response` and `!sawFinish`.
+`Usage.BudgetTokens()` returns effective budget-counted tokens (`InputTokens +
+OutputTokens + CacheReadTokens / 10` when a breakdown is present, otherwise
+clamped `TotalTokens`). When `TurnOpts.MaxTokens > 0`, `streamState` cancels
+the turn live as soon as accumulated `stepUsage.total.BudgetTokens()` reaches
+`MaxTokens` before a `result` event arrives, setting `Run.TokenBudgetExceeded`
+and `Run.TokenLimit`, reporting `agy exceeded <limit> token budget` from
+`Run.Problem()`, keeping `stepUsage` fallback with `UsageIsTurnDelta = true`,
+and skipping startup retries in `shouldRetryStartup`.
 
 `Run`'s promises have tests of their own. The test binary stands in for
 `agy`, records the arguments, environment and directory it was started
 with, and answers as each test tells it, including multi-event streams,
-stalled process groups and chattering turns that hit `MaxDuration`.
+stalled process groups, mid-turn `MaxTokens` cancellations, and chattering turns
+that hit `MaxDuration`.
 
 ## Which model a run uses
 

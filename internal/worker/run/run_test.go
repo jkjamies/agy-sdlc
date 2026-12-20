@@ -117,8 +117,8 @@ func TestTheTokenBudgetStopsTheNextRound(t *testing.T) {
 	t.Parallel()
 	tk := newTask()
 	tk.Budget.MaxTokens = 10_000
-	// Exactly the budget: it is spent.
-	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done", tokens: 10_000}}}
+	// Exactly the budget: it is spent (explicit usage without synthetic cache reads).
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done", usage: &agy.Usage{InputTokens: 9_000, OutputTokens: 1_000, TotalTokens: 10_000}}}}
 	res, p := executeTask(context.Background(), t, tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}})
 	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || len(agent.prompts) != 1 || res.TotalTokens != 10_000 {
 		t.Fatalf("result = %+v; no fix round starts once the tokens are spent", res)
@@ -128,6 +128,62 @@ func TestTheTokenBudgetStopsTheNextRound(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
 		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
+func TestCacheReadTokensCountTowardBudget(t *testing.T) {
+	t.Parallel()
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	// Raw Input+Output is only 5000, but 60000 CacheRead adds 6000 budget tokens (11000 >= 10000).
+	agent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "hello?\n"), outcome: "done", usage: &agy.Usage{InputTokens: 4_000, OutputTokens: 1_000, CacheReadTokens: 60_000, TotalTokens: 5_000}}}}
+	res, p := executeTask(context.Background(), t, tk, agent, &fakeReviewer{}, checkScript{fail: map[string][]int{"a11y": {1}}})
+	if res.Outcome != task.NeedsHuman || len(res.Rounds) != 1 || len(agent.prompts) != 1 || res.TotalTokens != 5_000 {
+		t.Fatalf("result = %+v; weighted cache reads must stop the next round", res)
+	}
+	if !strings.Contains(res.Reason, "11000 tokens") || !strings.Contains(res.Reason, "budget is 10000") {
+		t.Fatalf("reason = %q", res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("the work so far must be packaged for a person")
+	}
+}
+
+type budgetExceedAgent struct {
+	fakeAgent
+	seenMaxTokens []int64
+}
+
+func (a *budgetExceedAgent) RunTurnOpts(_ context.Context, dir, _ string, _ string, opts agy.TurnOpts) (agy.Run, error) {
+	a.seenMaxTokens = append(a.seenMaxTokens, opts.MaxTokens)
+	write("site.txt", "partial\n")(a.t, dir)
+	return agy.Run{
+		Envelope: agy.Envelope{
+			ConversationID: "conv-1",
+			Status:         "ERROR",
+			Usage:          &agy.Usage{InputTokens: 8_000, OutputTokens: 2_500, TotalTokens: 10_500},
+		},
+		ExitCode:            -1,
+		TokenBudgetExceeded: true,
+		TokenLimit:          opts.MaxTokens,
+		UsageIsTurnDelta:    true,
+	}, nil
+}
+
+func TestMidTurnTokenBudgetStopsWithPatch(t *testing.T) {
+	t.Parallel()
+	tk := newTask()
+	tk.Budget.MaxTokens = 10_000
+	agent := &budgetExceedAgent{fakeAgent: fakeAgent{t: t}}
+	res, p := executeWith(t, tk, &agent.fakeAgent, &fakeReviewer{}, checkScript{}, func(d *Deps) { d.Agent = agent })
+	if res.Outcome != task.NeedsHuman || len(agent.seenMaxTokens) != 1 || agent.seenMaxTokens[0] != 10_000 {
+		t.Fatalf("result=%+v seenMaxTokens=%v", res, agent.seenMaxTokens)
+	}
+	if !strings.Contains(res.Reason, "10000 token budget mid-turn") {
+		t.Fatalf("reason = %q", res.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(p.Out, "change.patch")); err != nil {
+		t.Fatal("mid-turn budget stop must save change.patch")
 	}
 }
 

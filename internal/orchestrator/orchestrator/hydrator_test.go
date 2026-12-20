@@ -362,7 +362,7 @@ func TestOrchestratorUnifiedHydrationSyncAndAsync(t *testing.T) {
 
 		e.tick(t) // Found -> Triaged (unified Layer 1 + Layer 2)
 		r := e.want(t, store.Triaged)
-		if !triageSawMCP || hydrateCalls != 1 || mcpRuns != 1 || len(r.Runs) != 1 || r.Runs[0].Stage != "hydrate" || r.Runs[0].Outcome != "hydrated" || r.Tokens != 0 || r.Attempts != 0 {
+		if !triageSawMCP || hydrateCalls != 1 || mcpRuns != 1 || len(r.Runs) != 1 || r.Runs[0].Stage != "hydrate" || r.Runs[0].Outcome != "hydrated" || r.Tokens != 70 || r.Attempts != 0 {
 			t.Fatalf("after Found: triageSawMCP=%v hydrateCalls=%d mcpRuns=%d record=%+v", triageSawMCP, hydrateCalls, mcpRuns, r)
 		}
 

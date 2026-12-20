@@ -327,12 +327,22 @@ const (
 	maxStageWhy        = 200
 )
 
-func recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, now time.Time) {
+func (o *Orchestrator) repoBudget(repo string) task.Budget {
+	if o.Repos == nil || repo == "" {
+		return task.Budget{}
+	}
+	cfg, err := o.Repos(repo)
+	if err != nil {
+		return task.Budget{}
+	}
+	return cfg.Budget
+}
+
+func recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, budget task.Budget, now time.Time) {
 	if sr == nil {
 		return
 	}
-	var b task.Budget
-	spend := 2 * b.Tokens()
+	spend := 2 * budget.Tokens()
 	u := clampBudgetUsage(sr.Usage, spend)
 	finished := sr.FinishedAt
 	if finished.IsZero() || finished.After(now.Add(clockSkew)) {
@@ -343,12 +353,15 @@ func recordStageRun(rec *store.Record, stage, outcome string, sr *StageRun, now 
 		FinishedAt:   finished,
 		Outcome:      cut(outcome, maxShortFieldRunes),
 		Model:        task.Model{ID: cut(sr.Model.ID, maxModelNameRunes), Label: cut(sr.Model.Label, maxModelNameRunes), Effort: cut(sr.Model.Effort, maxShortFieldRunes)},
-		Rounds:       min(max(sr.Rounds, 0), b.MaxRounds()),
+		Rounds:       min(max(sr.Rounds, 0), budget.MaxRounds()),
 		Usage:        u,
 		Why:          cut(sr.Why, maxStageWhy),
 		AgentSeconds: seconds(sr.AgentSeconds),
 	}
 	rec.AddRun(run)
+	if run.FinishedAt.After(rec.OwnerActivityAt) {
+		rec.Tokens += run.Tokens()
+	}
 }
 
 // runOf is what a record keeps of a result. Each kind of token is cut to

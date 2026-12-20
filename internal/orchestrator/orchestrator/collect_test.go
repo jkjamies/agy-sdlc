@@ -418,7 +418,8 @@ func TestARecordKeepsEachRunsModelAndTokens(t *testing.T) {
 	r = e.record(t)
 	b := r.Task.Budget
 	got := r.Runs[len(r.Runs)-1]
-	if got.Rounds != b.MaxRounds() || got.Usage.Input != 2*b.Tokens() || got.Tokens() != 2*b.Tokens() || got.Usage.CacheRead != 200*b.Tokens() || got.ReviewStats.CLIReviews != maxCLIReviewsPerRun {
+	wantTokens := 2*b.Tokens() + (200*b.Tokens())/task.CacheReadTokenWeightDivisor
+	if got.Rounds != b.MaxRounds() || got.Usage.Input != 2*b.Tokens() || got.Tokens() != wantTokens || got.Usage.CacheRead != 200*b.Tokens() || got.ReviewStats.CLIReviews != maxCLIReviewsPerRun {
 		t.Errorf("a forged run kept as %+v", got)
 	}
 	if len([]rune(got.Model.Label)) != 100 || len([]rune(got.Model.ID)) != 100 || len([]rune(got.Model.Effort)) != 40 {

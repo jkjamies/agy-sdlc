@@ -366,7 +366,7 @@ func (o *Orchestrator) hydrateRecord(ctx context.Context, rec *store.Record, sco
 	}
 	b, sr, outcome, err := o.Hydrate(ctx, *rec, scope)
 	if sr != nil {
-		recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, now)
+		recordStageRun(rec, store.StageHydrate, defaultHydrateOutcome(outcome, err), sr, o.repoBudget(rec.Ticket.Repo), now)
 	}
 	if b != nil {
 		return b

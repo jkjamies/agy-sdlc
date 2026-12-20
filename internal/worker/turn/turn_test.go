@@ -31,6 +31,7 @@ type fakeAgent struct {
 	optsCalls int
 	turnCalls int
 	runCalls  int
+	maxTokens []int64
 	stepEmit  *agy.TurnProgress
 }
 
@@ -73,6 +74,7 @@ type fakeOptsAgent struct {
 
 func (a fakeOptsAgent) RunTurnOpts(_ context.Context, _, prompt, conv string, opts agy.TurnOpts) (agy.Run, error) {
 	a.optsCalls++
+	a.maxTokens = append(a.maxTokens, opts.MaxTokens)
 	if a.stepEmit != nil && opts.OnProgress != nil {
 		opts.OnProgress(*a.stepEmit)
 	}
@@ -1808,5 +1810,124 @@ func TestRunRoundResumedStaleStructuredOutputDenialRecoveryAndFailure(t *testing
 	outSkip := rSkip.RunRound(context.Background(), &rdSkip, "fix review findings", &convSkip)
 	if agSkip.runCalls != 1 || !strings.Contains(outSkip.FailReason, "no structured output") || !strings.Contains(outSkip.FailReason, "agy denied command") {
 		t.Fatalf("skipped recovery = %+v, calls=%d", outSkip, agSkip.runCalls)
+	}
+}
+
+func TestCounterResetAndTokenBudgetEnforcement(t *testing.T) {
+	t.Parallel()
+	prev := agy.Usage{InputTokens: 1000, OutputTokens: 200, ThinkingTokens: 100, CacheReadTokens: 5000, TotalTokens: 1200}
+	if CounterReset(agy.Usage{InputTokens: 1100, OutputTokens: 250, ThinkingTokens: 40, CacheReadTokens: 3000, TotalTokens: 1350}, prev) {
+		t.Fatal("CounterReset returned true on CacheReadTokens/ThinkingTokens dip alone")
+	}
+	if !CounterReset(agy.Usage{InputTokens: 900, OutputTokens: 250, TotalTokens: 1350}, prev) {
+		t.Fatal("CounterReset returned false on InputTokens dip")
+	}
+	if !CounterReset(agy.Usage{InputTokens: 1100, OutputTokens: 150, TotalTokens: 1350}, prev) {
+		t.Fatal("CounterReset returned false on OutputTokens dip")
+	}
+	if !CounterReset(agy.Usage{InputTokens: 1100, OutputTokens: 250, TotalTokens: 1000}, prev) {
+		t.Fatal("CounterReset returned false on TotalTokens dip")
+	}
+
+	outDir := t.TempDir()
+	baseTime := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	var spent int64
+	tk := newTestTask()
+	tk.Budget.MaxTokens = 10_000
+	ag := &fakeAgent{
+		runs: []agy.Run{{
+			Envelope: agy.Envelope{
+				ConversationID: "conv-b",
+				Status:         "ERROR",
+				Usage:          &agy.Usage{InputTokens: 9_000, OutputTokens: 1_500, TotalTokens: 10_500},
+			},
+			ExitCode:            -1,
+			TokenBudgetExceeded: true,
+			TokenLimit:          7_000,
+			Denied:              []string{"command"},
+			UsageIsTurnDelta:    true,
+		}},
+	}
+	spent = 3_000
+	r := &Runner{
+		Agent:        fakeOptsAgent{fakeAgent: ag},
+		Task:         tk,
+		Config:       newTestConfig(),
+		Checkout:     t.TempDir(),
+		OutDir:       outDir,
+		StartedAt:    baseTime,
+		Now:          func() time.Time { return baseTime.Add(time.Second) },
+		Sleep:        func(context.Context, time.Duration) error { return nil },
+		BudgetTokens: func() int64 { return spent },
+		TreeIntact:   func(context.Context) bool { return true },
+	}
+	if rem, reason := r.TokenCeiling(); rem != 7_000 || reason != "" {
+		t.Fatalf("TokenCeiling() = (%d, %q), want (7000, \"\")", rem, reason)
+	}
+	conv := ""
+	rd := task.Round{N: 1}
+	out := r.RunRound(context.Background(), &rd, "implement", &conv)
+	if !out.TokenBudgetExceeded || !strings.Contains(out.TokenBudgetReason, "10000 token budget mid-turn") {
+		t.Fatalf("RunRound out = %+v", out)
+	}
+	if len(ag.maxTokens) != 1 || ag.maxTokens[0] != 7_000 || ag.optsCalls != 1 {
+		t.Fatalf("expected single RunTurnOpts with MaxTokens=7000, got maxTokens=%v calls=%d", ag.maxTokens, ag.optsCalls)
+	}
+	if r.canContinue(context.Background(), ag.runs[0]) || r.canRecoverDenial(context.Background(), ag.runs[0]) {
+		t.Fatal("TokenBudgetExceeded run must never continue or trigger denial recovery")
+	}
+
+	// TokenCeiling already exhausted stops before calling the agent.
+	spent = 10_000
+	if rem, reason := r.TokenCeiling(); rem != 0 || !strings.Contains(reason, "10000 tokens") {
+		t.Fatalf("exhausted TokenCeiling() = (%d, %q)", rem, reason)
+	}
+	rd2 := task.Round{N: 2}
+	out2 := r.RunRound(context.Background(), &rd2, "retry", &conv)
+	if !out2.TokenBudgetExceeded || ag.optsCalls != 1 {
+		t.Fatalf("exhausted RunRound = %+v, calls=%d", out2, ag.optsCalls)
+	}
+	// Continuation stops cleanly when TokenCeiling is exhausted.
+	outCont := Outcome{}
+	rd3 := task.Round{N: 3}
+	if _, _, tokWhy, cerr := r.continueTurn(context.Background(), &rd3, 1, 0, &conv, nil, io.Discard, &outCont); cerr != nil || tokWhy == "" {
+		t.Fatalf("continueTurn exhausted = (%q, %v)", tokWhy, cerr)
+	}
+
+	// Stalled turn followed by continuation hitting mid-turn TokenBudgetExceeded propagates through RunRound.
+	spent = 1_000
+	agCont := &fakeAgent{
+		runs: []agy.Run{
+			{
+				Envelope: agy.Envelope{ConversationID: "conv-c", Status: "ERROR", Usage: &agy.Usage{InputTokens: 500, OutputTokens: 100, TotalTokens: 600}},
+				ExitCode: -1,
+				Stalled:  time.Minute,
+			},
+			{
+				Envelope:            agy.Envelope{ConversationID: "conv-c", Status: "ERROR", Usage: &agy.Usage{InputTokens: 8_500, OutputTokens: 1_000, TotalTokens: 9_500}},
+				ExitCode:            -1,
+				TokenBudgetExceeded: true,
+				TokenLimit:          9_000,
+				UsageIsTurnDelta:    true,
+			},
+		},
+	}
+	rCont := &Runner{
+		Agent:        fakeOptsAgent{fakeAgent: agCont},
+		Task:         tk,
+		Config:       newTestConfig(),
+		Checkout:     t.TempDir(),
+		OutDir:       outDir,
+		StartedAt:    baseTime,
+		Now:          func() time.Time { return baseTime.Add(time.Second) },
+		Sleep:        func(context.Context, time.Duration) error { return nil },
+		BudgetTokens: func() int64 { return spent },
+		TreeIntact:   func(context.Context) bool { return true },
+	}
+	convC := ""
+	rd4 := task.Round{N: 4}
+	out4 := rCont.RunRound(context.Background(), &rd4, "implement", &convC)
+	if !out4.TokenBudgetExceeded || rd4.Verdict != "token budget spent" || !strings.Contains(out4.TokenBudgetReason, "10000 token budget mid-turn") {
+		t.Fatalf("continuation mid-turn budget stop = %+v verdict=%q", out4, rd4.Verdict)
 	}
 }

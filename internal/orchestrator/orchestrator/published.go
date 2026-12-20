@@ -14,6 +14,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/flow"
@@ -729,6 +730,39 @@ func cleanTaskQuestions(questions []string) []string {
 	return out
 }
 
+func (o *Orchestrator) holdOverSpent(rec *store.Record, cfg repoconfig.Config) bool {
+	over := overSpent(rec, cfg)
+	if over == "" {
+		return false
+	}
+	why := "The ticket's spend cap is reached: " + over + "."
+	if rec.PR != 0 {
+		if rec.State == store.Waiting && strings.HasPrefix(rec.Reason, "The ticket's spend cap is reached:") {
+			return true
+		}
+		rec.HandOff, rec.PostAttempts = why, 0
+		notePRHandoff(rec, why)
+	} else {
+		rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
+		rec.Task.Resume = false
+		queueNote(rec, "The agent stopped: this ticket's spend cap is reached.", over)
+	}
+	rec.RetryAfter = time.Time{}
+	rec.Move(store.Waiting, why, o.Now())
+	return true
+}
+
+func (o *Orchestrator) holdRepoOverSpent(rec *store.Record) bool {
+	if o.Repos == nil || rec.Ticket.Repo == "" {
+		return false
+	}
+	cfg, err := o.Repos(rec.Ticket.Repo)
+	if err != nil {
+		return false
+	}
+	return o.holdOverSpent(rec, cfg)
+}
+
 // dispatch queues the record's task, unless it is already queued.
 func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store.State, why string) error {
 	pending, err := o.Queue.Pending(rec.Task.ID)
@@ -741,21 +775,7 @@ func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store
 			return err
 		}
 		// A new run is the point the ticket's spend cap bounds.
-		if over := overSpent(rec, cfg); over != "" {
-			why := "The ticket's spend cap is reached: " + over + "."
-			if rec.PR != 0 {
-				if rec.State == store.Waiting && strings.HasPrefix(rec.Reason, "The ticket's spend cap is reached:") {
-					return nil
-				}
-				rec.HandOff, rec.PostAttempts = why, 0
-				notePRHandoff(rec, why)
-			} else {
-				rec.Resume, rec.KeepPlan, rec.UnverifiedCheckpoint = false, false, false
-				rec.Task.Resume = false
-				queueNote(rec, "The agent stopped: this ticket's spend cap is reached.", over)
-			}
-			rec.RetryAfter = time.Time{}
-			rec.Move(store.Waiting, why, o.Now())
+		if o.holdOverSpent(rec, cfg) {
 			return nil
 		}
 		// The model is chosen as the task is queued, so a pick or a rule

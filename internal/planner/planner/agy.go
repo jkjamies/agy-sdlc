@@ -40,6 +40,14 @@ var (
 // Agy.Timeout is zero.
 const DefaultAgyTimeout = 10 * time.Minute
 
+// Default per-stage effective budget-token ceilings for headless agy planner
+// turns (clamped lower when a repo configures a smaller budget.max_tokens).
+const (
+	DefaultRouteMaxTokens  int64 = 250_000
+	DefaultTriageMaxTokens int64 = 500_000
+	DefaultPlanMaxTokens   int64 = 1_500_000
+)
+
 // triageJSONSchema is passed to agy --json-schema for triage turns.
 const triageJSONSchema = `{
   "type": "object",
@@ -237,7 +245,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		strings.TrimSpace(fencedMessage(in, "route", "")),
 	)
 	started := time.Now()
-	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), tracker)
+	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), stageMaxTokens("route", repos[0]), tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return nil, buildStageRun(res, model, why, elapsed), err
@@ -450,7 +458,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage string, schemaFn func(re
 		return "", attachHydrate(nil), err
 	}
 	started := time.Now()
-	res, err := a.runAgyWithSettings(ctx, checkout, prompt, model, schemaPath, stepLogPath, settings, tracker)
+	res, err := a.runAgyWithSettings(ctx, checkout, prompt, model, schemaPath, stepLogPath, settings, stageMaxTokens(stage, cfg), tracker)
 	elapsed := time.Since(started)
 	if err != nil {
 		return "", attachHydrate(buildStageRun(res, model, why, elapsed)), err
@@ -550,11 +558,27 @@ func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
 	return cleanup, settings, nil
 }
 
-func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agy.Run, error) {
-	return a.runAgyWithSettings(ctx, dir, prompt, model, schemaPath, stepLogPath, "", tracker)
+func stageMaxTokens(stage string, cfg repoconfig.Config) int64 {
+	var limit int64
+	switch stage {
+	case "route":
+		limit = DefaultRouteMaxTokens
+	case "triage":
+		limit = DefaultTriageMaxTokens
+	default:
+		limit = DefaultPlanMaxTokens
+	}
+	if cfg.Budget.MaxTokens > 0 && cfg.Budget.MaxTokens < limit {
+		return cfg.Budget.MaxTokens
+	}
+	return limit
 }
 
-func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath, settings string, tracker *planProgress) (agy.Run, error) {
+func (a *Agy) runAgy(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath string, tracker *planProgress) (agy.Run, error) {
+	return a.runAgyWithSettings(ctx, dir, prompt, model, schemaPath, stepLogPath, "", DefaultPlanMaxTokens, tracker)
+}
+
+func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schemaPath, stepLogPath, settings string, maxTokens int64, tracker *planProgress) (agy.Run, error) {
 	timeout := a.Timeout
 	if timeout <= 0 {
 		timeout = DefaultAgyTimeout
@@ -582,7 +606,8 @@ func (a *Agy) runAgyWithSettings(ctx context.Context, dir, prompt, model, schema
 		Sleep:       a.Sleep,
 	}
 	return runner.RunTurnOpts(ctx, dir, prompt, "", agy.TurnOpts{
-		Steps: stepFile,
+		MaxTokens: maxTokens,
+		Steps:     stepFile,
 		OnProgress: func(tp agy.TurnProgress) {
 			tracker.step(tp)
 		},
