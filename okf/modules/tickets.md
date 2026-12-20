@@ -69,9 +69,10 @@ access until there is something to say, and no label marks a ticket started.
 `tickets.GitHub` reads one repository's issues as the owner, with their
 login, and comments in their name.
 
-- **The query:** open issues assigned to the owner. The label is matched here
-  rather than in the query, so its case doesn't matter, and pull requests,
-  which the issues API also returns, are skipped. It pages 100 at a time.
+- **The query:** open issues assigned to the owner, with `labels=<trigger>`
+  sent on the REST request when a trigger label is configured (and contains no
+  commas; still case-insensitively matched in code), skipping pull requests,
+  which the issues API also returns. It pages 100 at a time.
 - **Keys:** `owner/repo#12`. The pull request body then starts with
   `Closes owner/repo#12`, so GitHub links and closes the issue on merge.
 - **Native hydration (`HydrateData`, `DownloadImage`, `DownloadFile`, `GitHubRefResolver`):**
@@ -132,13 +133,16 @@ token, kept in a file that only its owner can read.
   host or one under it, whatever the scheme, so the token could otherwise
   go over plain http, or to a host the config never named.
 
-- **The query:** `POST /rest/api/3/search/jql` with
-  `assignee = currentUser() AND statusCategory != Done`. The token belongs to
-  the owner, so `currentUser()` is the owner. The label and the project are
-  matched in code.
+- **The query:** `POST /rest/api/3/search/jql` with validated
+  `project in (...) AND assignee = currentUser() AND statusCategory != Done`
+  (project keys checked against `jiraProjectKey`). The token belongs to the
+  owner, so `currentUser()` is the owner. Labels stay matched in code because
+  Jira JQL label matching is case-sensitive.
 - **The assignee:** every issue, whether found or read again, must be
-  assigned to the token's account, which is read once from `/myself`. An
-  issue reassigned away from the owner stops qualifying.
+  assigned to the token's account, which is read once from `/myself` and cached
+  across unchanged reloads via `SetOwnerID` / `OnOwnerID` (keyed in
+  `sourceLoader` by site, API, email, and SHA-256 of the token). An issue
+  reassigned away from the owner stops qualifying.
 - **`Myself`** reads the same `/myself` to say whose the token is: the
   connection test for the doctor ([doctor](/modules/doctor.md)). The name
   is Jira's, so it is shown as text.

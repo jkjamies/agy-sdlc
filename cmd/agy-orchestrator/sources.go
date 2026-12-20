@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/notify"
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/orchestrator"
@@ -134,6 +137,10 @@ type sourceLoader struct {
 	token    string
 	tokenErr error
 	read     bool
+
+	jiraOwnerMu  sync.Mutex
+	jiraOwnerKey string
+	jiraOwnerID  string
 }
 
 type sourceSnapshot struct {
@@ -259,7 +266,9 @@ func (l *sourceLoader) jiraSource(snap sourceSnapshot) (tickets.Source, error) {
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(j.Email+":"+snap.token))
 	allRepos := snap.ghCfg.repoNames()
 	jiraRepos := routableRepoNames(snap.ghCfg, snap.reg)
-	var src tickets.Source = &tickets.Jira{
+	tokenSum := sha256.Sum256([]byte(snap.token))
+	ownerKey := j.BaseURL + "\x00" + j.api() + "\x00" + j.Email + "\x00" + hex.EncodeToString(tokenSum[:])
+	jiraSrc := &tickets.Jira{
 		BaseURL:    j.BaseURL,
 		API:        j.api(),
 		Auth:       auth,
@@ -269,6 +278,18 @@ func (l *sourceLoader) jiraSource(snap sourceSnapshot) (tickets.Source, error) {
 		Label:      snap.cfg.Label,
 		HTTP:       l.jiraHTTP,
 	}
+	l.jiraOwnerMu.Lock()
+	if l.jiraOwnerKey == ownerKey && l.jiraOwnerID != "" {
+		jiraSrc.SetOwnerID(l.jiraOwnerID)
+	}
+	l.jiraOwnerMu.Unlock()
+	jiraSrc.OnOwnerID = func(id string) {
+		l.jiraOwnerMu.Lock()
+		l.jiraOwnerKey = ownerKey
+		l.jiraOwnerID = id
+		l.jiraOwnerMu.Unlock()
+	}
+	var src tickets.Source = jiraSrc
 	if j.Off || len(j.Projects) == 0 {
 		src = offSource{src}
 	}

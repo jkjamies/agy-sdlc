@@ -190,7 +190,7 @@ func PlanRoundWith(ctx context.Context, ac app.Config, cfg repoconfig.Config, di
 	rr := &roundRunner{
 		ac: ac, cfg: cfg, dirs: dirs, locks: locks,
 		owner: owner, repo: repo, number: number,
-		recPath: recPath, sess: s, now: now,
+		recPath: recPath, sess: s, reader: reader, now: now,
 	}
 	p, handled, err := rr.reconcilePendingHandoff(ctx, p, pr, policy, rec.Unreviewed)
 	if handled || err != nil {

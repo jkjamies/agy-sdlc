@@ -31,7 +31,8 @@ type Jira struct {
 	KnownRepos []string // all configured repository names for explicit repo: labels; Repos when empty
 	Label      string   // the trigger label, such as "AGY"
 	HTTP       *http.Client
-	owner      string // the token's account ID, once read
+	owner      string       // the token's account ID, once read
+	OnOwnerID  func(string) // optional callback invoked when owner ID is fetched from /myself
 }
 
 func (j *Jira) Name() string { return task.SourceJira }
@@ -99,6 +100,12 @@ func staying(hc *http.Client) *http.Client {
 	return &c
 }
 
+// SetOwnerID seeds the cached Jira account ID for the current token so
+// callers reusing credentials across polls avoid repeating GET /myself.
+func (j *Jira) SetOwnerID(id string) {
+	j.owner = strings.TrimSpace(id)
+}
+
 // ownerID reads the token's account ID, once.
 func (j *Jira) ownerID(ctx context.Context) (string, error) {
 	if j.owner != "" {
@@ -114,6 +121,9 @@ func (j *Jira) ownerID(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("Jira named no account for the token")
 	}
 	j.owner = me.AccountID
+	if j.OnOwnerID != nil {
+		j.OnOwnerID(j.owner)
+	}
 	return j.owner, nil
 }
 
@@ -261,9 +271,23 @@ func (j *Jira) IntakeEnabled() bool {
 	return j != nil && len(j.Projects) > 0
 }
 
+func projectJQLPrefix(projects []string) string {
+	var valid []string
+	for _, p := range projects {
+		p = strings.TrimSpace(p)
+		if jiraProjectKey.MatchString(strings.ToUpper(p)) {
+			valid = append(valid, `"`+p+`"`)
+		}
+	}
+	if len(valid) == 0 {
+		return ""
+	}
+	return "project in (" + strings.Join(valid, ", ") + ") AND "
+}
+
 // Find lists the owner's open issues with the trigger label, in the
-// configured projects. The label and project are matched here, not in the
-// JQL, so case doesn't matter and the query needs no escaping.
+// configured projects. Validated project keys narrow the JQL search while
+// labels stay matched here (Jira JQL label matching is case-sensitive).
 func (j *Jira) Find(ctx context.Context) ([]Ticket, error) {
 	if len(j.Projects) == 0 {
 		return nil, nil
@@ -272,12 +296,13 @@ func (j *Jira) Find(ctx context.Context) ([]Ticket, error) {
 	if err != nil {
 		return nil, err
 	}
+	jql := projectJQLPrefix(j.Projects) + "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
 	var out []Ticket
 	seen := map[string]bool{}
 	token := ""
 	for page := 0; page < maxJiraPages; page++ {
 		body := map[string]any{
-			"jql":        "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC",
+			"jql":        jql,
 			"fields":     jiraFields,
 			"maxResults": 50,
 		}

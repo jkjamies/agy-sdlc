@@ -2047,6 +2047,58 @@ func TestPlanRoundHydratesFailedActionsJobLogsAndFallsBackOnDenied(t *testing.T)
 	if err != nil || p403.Task == nil || len(p403.Task.PR.Checks) != 1 || p403.Task.PR.Checks[0].Text != "" || !strings.Contains(p403.Task.PR.Checks[0].Summary, "exit code 2") {
 		t.Fatalf("PlanRound(403 fallback) = %+v, %v", p403, err)
 	}
+
+	// Idle/waiting PR (held by needs-human label so Decide does not plan a fix round)
+	// must make zero JobLogTail requests even when a check is failing.
+	idlePR := ready()
+	idlePR["labels"] = map[string]any{"nodes": []any{map[string]any{"name": "needs-human"}}}
+	fIdle := &fakeGitHub{
+		t:            t,
+		pr:           idlePR,
+		checks:       []any{failed},
+		jobLogStatus: map[string]int{"/repos/o/r/actions/jobs/555/logs": http.StatusFound},
+		jobLogs:      map[string]string{"/repos/o/r/actions/jobs/555/logs": blobSrv.URL + "/blob/555"},
+	}
+	planIdle, _ := planOn(t, fIdle)
+	pIdle, err := planIdle()
+	if err != nil || pIdle.Task != nil {
+		t.Fatalf("PlanRound(idle PR) = %+v, %v", pIdle, err)
+	}
+	for _, c := range fIdle.calls {
+		if strings.Contains(c, "/actions/jobs/") && strings.HasSuffix(c, "/logs") {
+			t.Fatalf("idle PR unexpectedly fetched job logs: %v", fIdle.calls)
+		}
+	}
+
+	// A PR that has hit maxFailures and hands off must also skip JobLogTail on the handoff pass.
+	fHandoff := &fakeGitHub{
+		t:            t,
+		pr:           ready(),
+		checks:       []any{failed},
+		jobLogStatus: map[string]int{"/repos/o/r/actions/jobs/555/logs": http.StatusFound},
+		jobLogs:      map[string]string{"/repos/o/r/actions/jobs/555/logs": blobSrv.URL + "/blob/555"},
+	}
+	planHandoff, dirsHandoff := planOn(t, fHandoff)
+	for i := range maxFailures {
+		ph, err := planHandoff()
+		if err != nil || ph.Task == nil {
+			t.Fatalf("PlanRound(handoff setup %d) = %+v, %v", i+1, ph, err)
+		}
+		writeResult(t, dirsHandoff.out(ph.Task.ID), task.Result{
+			TaskID: ph.Task.ID, Outcome: task.Failed, Reason: "check fix failed",
+			FinishedAt: time.Now().Add(time.Duration(i+1) * time.Minute),
+		})
+	}
+	fHandoff.calls = nil
+	pHand, err := planHandoff()
+	if err != nil || !pHand.HandedOff || pHand.Task != nil {
+		t.Fatalf("PlanRound(maxFailures handoff) = %+v, %v", pHand, err)
+	}
+	for _, c := range fHandoff.calls {
+		if strings.Contains(c, "/actions/jobs/") && strings.HasSuffix(c, "/logs") {
+			t.Fatalf("maxFailures handoff unexpectedly fetched job logs: %v", fHandoff.calls)
+		}
+	}
 }
 
 func TestAdoptDraftAndReadyPullRequestsAndCleanMergeCoverage(t *testing.T) {

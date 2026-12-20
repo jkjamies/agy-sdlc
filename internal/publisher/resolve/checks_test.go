@@ -305,6 +305,12 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchChecks() = %v", err)
 	}
+	if len(api.calls) != 0 {
+		t.Fatalf("FetchChecks called JobLogTail %v; expected lazy hydration via HydrateCheckLogs", api.calls)
+	}
+	if err := HydrateCheckLogs(context.Background(), api, "o", "r", checks); err != nil {
+		t.Fatalf("HydrateCheckLogs() = %v", err)
+	}
 	if len(api.calls) != 4 || api.calls[0] != 1001 || api.calls[1] != 1002 || api.calls[2] != 1007 || api.calls[3] != 1008 {
 		t.Fatalf("JobLogTail calls = %v, want [1001 1002 1007 1008]", api.calls)
 	}
@@ -334,8 +340,11 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 	]}}}}}`
 	forbidAPI := &fakeJobLogsAPI{data: twoJobs, errs: map[int64]error{11: fakeStatusErr{code: 403, msg: "forbidden"}}}
 	gotForbid, err := FetchChecks(context.Background(), forbidAPI, "o", "r", 7, "abc")
-	if err != nil || len(forbidAPI.calls) != 1 || gotForbid[0].Summary != "s1" || gotForbid[0].Text != "" {
-		t.Fatalf("FetchChecks(403) = %+v, calls=%v, err=%v", gotForbid, forbidAPI.calls, err)
+	if err != nil {
+		t.Fatalf("FetchChecks(403) = %v", err)
+	}
+	if err := HydrateCheckLogs(context.Background(), forbidAPI, "o", "r", gotForbid); err != nil || len(forbidAPI.calls) != 1 || gotForbid[0].Summary != "s1" || gotForbid[0].Text != "" {
+		t.Fatalf("HydrateCheckLogs(403) = %+v, calls=%v, err=%v", gotForbid, forbidAPI.calls, err)
 	}
 
 	// A per-request HTTP client timeout while the parent context is still active
@@ -346,16 +355,20 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 		logs: map[int64]string{12: "FAIL: TestSecond"},
 	}
 	gotTimeout, err := FetchChecks(context.Background(), timeoutAPI, "o", "r", 7, "abc")
-	if err != nil || len(timeoutAPI.calls) != 2 || gotTimeout[0].Summary != "s1" || gotTimeout[0].Text != "" || gotTimeout[1].Text != "FAIL: TestSecond" {
-		t.Fatalf("FetchChecks(client timeout) = %+v, calls=%v, err=%v", gotTimeout, timeoutAPI.calls, err)
+	if err != nil {
+		t.Fatalf("FetchChecks(client timeout) = %v", err)
+	}
+	if err := HydrateCheckLogs(context.Background(), timeoutAPI, "o", "r", gotTimeout); err != nil || len(timeoutAPI.calls) != 2 || gotTimeout[0].Summary != "s1" || gotTimeout[0].Text != "" || gotTimeout[1].Text != "FAIL: TestSecond" {
+		t.Fatalf("HydrateCheckLogs(client timeout) = %+v, calls=%v, err=%v", gotTimeout, timeoutAPI.calls, err)
 	}
 
 	// Parent context cancellation (both pre-canceled and in-flight) propagates instead of silently falling back.
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cancelAPI := &fakeJobLogsAPI{data: twoJobs, errs: map[int64]error{11: context.Canceled}}
-	if _, err := FetchChecks(canceledCtx, cancelAPI, "o", "r", 7, "abc"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("FetchChecks(canceled) = %v, want context.Canceled", err)
+	cancelChecks := []Check{{Name: "a", State: CheckFailed, Summary: "s1", URL: "https://github.com/o/r/actions/runs/1/job/11"}}
+	if err := HydrateCheckLogs(canceledCtx, cancelAPI, "o", "r", cancelChecks); !errors.Is(err, context.Canceled) {
+		t.Fatalf("HydrateCheckLogs(canceled) = %v, want context.Canceled", err)
 	}
 	inFlightCtx, inFlightCancel := context.WithCancel(context.Background())
 	defer inFlightCancel()
@@ -366,8 +379,12 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 			return "", context.Canceled
 		},
 	}
-	if _, err := FetchChecks(inFlightCtx, inFlightAPI, "o", "r", 7, "abc"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("FetchChecks(in-flight cancel) = %v, want context.Canceled", err)
+	inFlightChecks := []Check{
+		{Name: "a", State: CheckFailed, Summary: "s1", URL: "https://github.com/o/r/actions/runs/1/job/11"},
+		{Name: "b", State: CheckFailed, Summary: "s2", URL: "https://github.com/o/r/actions/runs/1/job/12"},
+	}
+	if err := HydrateCheckLogs(inFlightCtx, inFlightAPI, "o", "r", inFlightChecks); !errors.Is(err, context.Canceled) {
+		t.Fatalf("HydrateCheckLogs(in-flight cancel) = %v, want context.Canceled", err)
 	}
 
 	// Exhausting the shared hydration budget stops further log fetches while preserving GraphQL checks.
@@ -394,7 +411,7 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 		}
 	})
 
-	// At most maxChecksARound failed Actions jobs are fetched per FetchChecks call.
+	// At most maxChecksARound failed Actions jobs are fetched per HydrateCheckLogs call.
 	var manyNodes []string
 	manyLogs := map[int64]string{}
 	for i := range maxChecksARound + 2 {
@@ -405,8 +422,14 @@ func TestFetchChecksHydratesFailedActionsJobLogs(t *testing.T) {
 	manyData := `{"repository":{"object":{"statusCheckRollup":{"contexts":{"totalCount":12,"nodes":[` + strings.Join(manyNodes, ",") + `]}}}}}`
 	manyAPI := &fakeJobLogsAPI{data: manyData, logs: manyLogs}
 	gotMany, err := FetchChecks(context.Background(), manyAPI, "o", "r", 7, "abc")
-	if err != nil || len(manyAPI.calls) != maxChecksARound || gotMany[maxChecksARound-1].Text != "log-9" || gotMany[maxChecksARound].Text != "" {
+	if err != nil || len(manyAPI.calls) != 0 {
 		t.Fatalf("FetchChecks(capped jobs) calls=%d, err=%v", len(manyAPI.calls), err)
+	}
+	if err := HydrateCheckLogs(context.Background(), manyAPI, "o", "r", gotMany); err != nil || len(manyAPI.calls) != maxChecksARound || gotMany[maxChecksARound-1].Text != "log-9" || gotMany[maxChecksARound].Text != "" {
+		t.Fatalf("HydrateCheckLogs(capped jobs) calls=%d, err=%v", len(manyAPI.calls), err)
+	}
+	if err := HydrateCheckLogs(context.Background(), fakeGraphQL{}, "o", "r", budgetChecks); err != nil {
+		t.Fatalf("HydrateCheckLogs(no JobLogs) = %v, want nil", err)
 	}
 }
 

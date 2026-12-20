@@ -1931,3 +1931,66 @@ func TestCounterResetAndTokenBudgetEnforcement(t *testing.T) {
 		t.Fatalf("continuation mid-turn budget stop = %+v verdict=%q", out4, rd4.Verdict)
 	}
 }
+
+func TestClipDiscussionTailKeep(t *testing.T) {
+	t.Parallel()
+	entries := []string{
+		"oldest-round-1 " + strings.Repeat("a", 80),
+		"middle-round-2",
+		"newest-round-3",
+	}
+	got := ClipDiscussion(entries, 90)
+	if !strings.HasPrefix(got, "[earlier discussion omitted]\n\n---\n\n") {
+		t.Fatalf("missing omission marker: %q", got)
+	}
+	if strings.Contains(got, "oldest-round-1") {
+		t.Fatalf("oldest entry should be dropped: %q", got)
+	}
+	midIdx, newIdx := strings.Index(got, "middle-round-2"), strings.Index(got, "newest-round-3")
+	if midIdx < 0 || newIdx < 0 || midIdx >= newIdx {
+		t.Fatalf("kept entries not chronological: %q", got)
+	}
+	single := ClipDiscussion([]string{strings.Repeat("x", 60) + "éFINAL-ANSWER"}, 45)
+	if !strings.Contains(single, "FINAL-ANSWER") || len(single) > 45 {
+		t.Fatalf("single oversized tail clip = %q (len %d)", single, len(single))
+	}
+	// When n <= len(singleMarker) no marker prefix fits; falls back to raw tail clip.
+	if raw := ClipDiscussion([]string{"abcdef"}, 3); raw != "def" {
+		t.Fatalf("tiny cap = %q, want def", raw)
+	}
+	// Single entry larger than budget with n > len(marker) uses singleMarker branch.
+	if sm := ClipDiscussion([]string{"é" + strings.Repeat("z", 80)}, 40); !strings.HasPrefix(sm, "[earlier discussion omitted]\n") || len(sm) > 40 {
+		t.Fatalf("singleMarker branch = %q (len %d)", sm, len(sm))
+	}
+	// Multi-byte rune straddling the cut boundary advances to RuneStart.
+	if mb := ClipDiscussion([]string{"abcdeé"}, 2); mb != "é" {
+		t.Fatalf("multibyte tail clip = %q, want é", mb)
+	}
+	// Non-truncated discussion returns joined string unchanged.
+	if ok := ClipDiscussion([]string{"a", "b"}, 20); ok != "a\n\n---\n\nb" {
+		t.Fatalf("short discussion = %q", ok)
+	}
+	// Verify clipTailUTF8 skips continuation byte mid-rune and returns short strings unchanged.
+	if ct := clipTailUTF8("aé", 1); ct != "" {
+		t.Fatalf("clipTailUTF8 mid-rune = %q, want empty", ct)
+	}
+	if ct := clipTailUTF8("ok", 5); ct != "ok" {
+		t.Fatalf("clipTailUTF8 short = %q, want ok", ct)
+	}
+	// Single entry larger than n when n < len(singleMarker) drops marker and clips tail.
+	if sm := ClipDiscussion([]string{"0123456789abcdef"}, 10); sm != "6789abcdef" {
+		t.Fatalf("no-marker tail clip = %q, want 6789abcdef", sm)
+	}
+	if got := ClipDiscussion([]string{"abcdef"}, 0); got != "" {
+		t.Fatalf("ClipDiscussion(0) = %q, want empty", got)
+	}
+	if got := ClipDiscussion([]string{"abcdef"}, -5); got != "" {
+		t.Fatalf("ClipDiscussion(-5) = %q, want empty", got)
+	}
+	if got := clipTailUTF8("abcdef", 0); got != "" {
+		t.Fatalf("clipTailUTF8(0) = %q, want empty", got)
+	}
+	if got := clipTailUTF8("abcdef", -3); got != "" {
+		t.Fatalf("clipTailUTF8(-3) = %q, want empty", got)
+	}
+}

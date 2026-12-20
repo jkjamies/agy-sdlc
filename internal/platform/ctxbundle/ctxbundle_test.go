@@ -785,3 +785,40 @@ func TestExtractURLsSkipsCodeAndPlaceholders(t *testing.T) {
 		})
 	}
 }
+
+func TestInlineBoundedEvictionPriority(t *testing.T) {
+	t.Parallel()
+	b := Bundle{
+		Version: 1,
+		Items: []Item{
+			{Source: "mcp:confluence", Kind: "doc", Title: "MCP Doc", Body: strings.Repeat("m", 400)},
+			{Source: "jira", Kind: "comment", Title: "Old Comment", Body: strings.Repeat("c", 400)},
+			{Source: "jira", Kind: "linked_issue", Title: "Linked Issue", Body: strings.Repeat("l", 400)},
+			{Source: "jira", Kind: "comment", Title: "New Comment", Body: strings.Repeat("n", 400)},
+		},
+	}
+	// After inlineBodyTightBytes clipping each item is ~200B JSON, so 600B forces
+	// dropping both comments while keeping Linked Issue and MCP Doc.
+	bounded := b.InlineBounded(600)
+	if encodedSize(bounded) > 600 {
+		t.Fatalf("encoded size %d exceeds maxBytes 600", encodedSize(bounded))
+	}
+	var titles []string
+	for _, it := range bounded.Items {
+		titles = append(titles, it.Title)
+	}
+	if !slices.Contains(titles, "MCP Doc") {
+		t.Fatalf("MCP item evicted too early; kept=%v", titles)
+	}
+	if slices.Contains(titles, "Old Comment") {
+		t.Fatalf("oldest native comment should have been evicted first; kept=%v", titles)
+	}
+	// Tighter budget (300B) drops Linked Issue before the MCP doc.
+	tight := b.InlineBounded(300)
+	if encodedSize(tight) > 300 {
+		t.Fatalf("encoded size %d exceeds maxBytes 300", encodedSize(tight))
+	}
+	if len(tight.Items) == 0 || tight.Items[0].Title != "MCP Doc" {
+		t.Fatalf("expected MCP Doc to survive native eviction; got=%+v", tight.Items)
+	}
+}

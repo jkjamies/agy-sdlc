@@ -55,7 +55,7 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   inline per item and in `ResolveBrief` and `FixResetBrief` via
   `Prompts.ManifestOnlyContext` using manifest-only 1-line summaries plus staged
   `/tmp/agy-ctx-*/*.md` file paths, scrubbed per field via `secretscan.Found`
-  and naming any worker-staged `/tmp/agy-ctx-*` attachment paths), discussion, pull-request, denial, reset-handoff, and checkpoint report text with fresh
+  and naming any worker-staged `/tmp/agy-ctx-*` attachment paths), discussion (tail-kept via `ClipDiscussion` to preserve the newest entries chronologically with `[earlier discussion omitted]` when older entries are dropped), pull-request, denial, reset-handoff, and checkpoint report text with fresh
   130-bit random fences (`RandomFence`, stripping copies of the marker from
   input) and scoping checkout read, write, protected-path, and command rules
   (advertising safe quoted `grep -rn|-rl|-n [-E|-F] [-i] [-w] [-c] [-A N] [-B N] [-C N] [--] 'pattern' <path>...`

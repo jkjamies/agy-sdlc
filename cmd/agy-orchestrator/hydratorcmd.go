@@ -537,7 +537,8 @@ func loadCachedContext(ctxStore hydrator.Store) func(string) (*ctxbundle.Bundle,
 		if err != nil || !ok || b.Empty() {
 			return nil, err
 		}
-		return &b, nil
+		bounded := b.InlineBounded(ctxbundle.DefaultMaxInlineBytes)
+		return &bounded, nil
 	}
 }
 

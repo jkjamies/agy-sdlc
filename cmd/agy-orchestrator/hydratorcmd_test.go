@@ -1016,3 +1016,36 @@ func TestHydratorAdaptersSourceResolutionAndBlobEdgeCases(t *testing.T) {
 		t.Fatalf("localBlobLookup(missing bare copy) = (%q, %v)", data, ok)
 	}
 }
+
+func TestLoadCachedContextBoundsOversizedBundle(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st := hydrator.Store{Root: dir}
+	var items []ctxbundle.Item
+	for i := range 25 {
+		items = append(items, ctxbundle.Item{
+			Source: "jira",
+			Kind:   "comment",
+			Title:  fmt.Sprintf("Comment %d", i),
+			Body:   strings.Repeat("x", 4000),
+		})
+	}
+	if err := st.Save("KW-BIG", ctxbundle.Bundle{Version: 1, Items: items}); err != nil {
+		t.Fatalf("st.Save: %v", err)
+	}
+	got, err := loadCachedContext(st)("KW-BIG")
+	if err != nil || got == nil {
+		t.Fatalf("loadCachedContext = (%v, %v)", got, err)
+	}
+	tk := task.Task{
+		ID:      "KW-BIG",
+		Kind:    task.KindNew,
+		Repo:    "demo",
+		BaseRef: "main",
+		Ticket:  task.Ticket{Source: task.SourceJira, Key: "KW-BIG", Title: "Big"},
+		Context: got,
+	}
+	if err := tk.Validate(); err != nil {
+		t.Fatalf("Task.Validate() failed on cached context: %v", err)
+	}
+}

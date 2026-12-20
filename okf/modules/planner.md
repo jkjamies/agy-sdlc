@@ -160,6 +160,8 @@ back to bounded `<<<PRIOR-TICKET-...>>>` only when the diff is larger than
 `PriorTicket` (or empty), and omitting both on Q&A-only replans where the
 ticket text is unchanged so unchanged ticket text is never duplicated. During
 `GrillPlan`, prior owner replies in the discussion block
+(tail-kept via `clipDiscussion` to preserve the newest entries chronologically
+with `[earlier discussion omitted]` when older rounds are dropped)
 are treated as authoritative answers so resolved questions are not asked again.
 
 *Why it matters:* ADK fills `{name}`, `{app:name}` and `{artifact.name}`

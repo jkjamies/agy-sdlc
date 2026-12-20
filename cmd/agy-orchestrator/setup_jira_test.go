@@ -904,3 +904,48 @@ func TestDoctorAsksJiraAsThePassesDo(t *testing.T) {
 		t.Fatalf("jiraCheck() without a cloud ID = %+v", r)
 	}
 }
+
+func TestSourceLoaderCachesJiraOwnerID(t *testing.T) {
+	t.Parallel()
+	var myselfCalls int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/3/myself":
+			myselfCalls++
+			w.Write([]byte(`{"accountId":"acc-cached"}`))
+		case "/rest/api/3/search/jql":
+			w.Write([]byte(`{"issues":[],"isLast":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	l := &sourceLoader{jiraHTTP: srv.Client()}
+	snap := sourceSnapshot{
+		cfg:   config{Label: "AGY", Jira: &jiraConfig{BaseURL: srv.URL, Email: "me@example.com", Projects: []string{"KW"}}},
+		token: "tok-1",
+	}
+	for i := range 2 {
+		src, err := l.jiraSource(snap)
+		if err != nil {
+			t.Fatalf("pass %d jiraSource: %v", i, err)
+		}
+		if _, err := src.Find(context.Background()); err != nil {
+			t.Fatalf("pass %d Find: %v", i, err)
+		}
+	}
+	if myselfCalls != 1 {
+		t.Fatalf("unchanged reloads called /myself %d times, want 1", myselfCalls)
+	}
+	// Changing token invalidates the cache key and re-fetches /myself.
+	snap.token = "tok-2"
+	src, err := l.jiraSource(snap)
+	if err != nil {
+		t.Fatalf("changed token jiraSource: %v", err)
+	}
+	if _, err := src.Find(context.Background()); err != nil {
+		t.Fatalf("changed token Find: %v", err)
+	}
+	if myselfCalls != 2 {
+		t.Fatalf("changed token called /myself %d times, want 2", myselfCalls)
+	}
+}
