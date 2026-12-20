@@ -191,7 +191,10 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   directly from the semantic `WorkflowView` JSON produced by `BuildWorkflow`
   (`internal/orchestrator/page/workflow.go`, including layer-safe `HydrationInfo`
   populated via `Page.Hydration` without linking `internal/hydrator/hydrator`
-  and `WorkflowVerifier` derived in `workflow_verifier.go`)
+  and excluding `Kind: "discussion"` items from `NativeItems` while
+  `Page.DiscussionText` resolves full disk-staged Q&A text with
+  `EffectiveDiscussion()` fallback post-prune, plus `WorkflowVerifier` derived
+  in `workflow_verifier.go`)
   with no server-side hardcoded SVG paths. It draws all 10 declarative main-row
   orchestrator stages (`Intake`, `Route`, `Triage`, `Plan`, `Approval`, `Agent`,
   `Checks`, `Review`, `Open PR`, `Merged`), four rolled-up dotted Go-package
