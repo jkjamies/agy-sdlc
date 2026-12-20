@@ -124,9 +124,14 @@ func fitTaskContextPreserveDiscussion(t *task.Task) {
 	discFiles := map[string]bool{}
 	for _, it := range orig.Items {
 		if ctxbundle.IsDiscussionItem(it) {
-			keep.Items = append(keep.Items, it)
-			if it.StagedFile != "" {
-				discFiles[it.StagedFile] = true
+			trimmed := it
+			if len(trimmed.Body) > 1024 {
+				trimmed.Body = clipUTF8Bytes(trimmed.Body, 1024) + "…"
+				trimmed.Truncated = true
+			}
+			keep.Items = append(keep.Items, trimmed)
+			if trimmed.StagedFile != "" {
+				discFiles[trimmed.StagedFile] = true
 			}
 		}
 	}
@@ -135,7 +140,34 @@ func fitTaskContextPreserveDiscussion(t *task.Task) {
 			keep.Attachments = append(keep.Attachments, att)
 		}
 	}
+	// If multiple discussion rounds still push the task over queue.MaxItem,
+	// shed oldest discussion rounds (and their overflow pointers) until it fits.
+	for len(keep.Items) > 0 {
+		cand := *t
+		cand.Context = &keep
+		if taskContextFits(cand) {
+			break
+		}
+		dropped := keep.Items[0]
+		keep.Items = keep.Items[1:]
+		if dropped.StagedFile != "" {
+			keep.Attachments = slices.DeleteFunc(keep.Attachments, func(att ctxbundle.Attachment) bool {
+				return strings.HasPrefix(att.SourceID, "overflow:") && att.Name == dropped.StagedFile
+			})
+		}
+	}
 	t.Context = &keep
+}
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return s[:cut]
 }
 
 func fitTaskContext(t *task.Task) {
@@ -143,8 +175,14 @@ func fitTaskContext(t *task.Task) {
 	if t.Context == nil || taskContextFits(*t) {
 		return
 	}
-	if len(t.Context.Attachments) > 0 {
-		trimmed := ctxbundle.Bundle{Version: 1, RecordID: t.Context.RecordID, Attachments: slices.Clone(t.Context.Attachments)}
+	var nonOverflow []ctxbundle.Attachment
+	for _, att := range t.Context.Attachments {
+		if !strings.HasPrefix(att.SourceID, "overflow:") {
+			nonOverflow = append(nonOverflow, att)
+		}
+	}
+	if len(nonOverflow) > 0 {
+		trimmed := ctxbundle.Bundle{Version: 1, RecordID: t.Context.RecordID, Attachments: nonOverflow}
 		t.Context = &trimmed
 		if taskContextFits(*t) {
 			return

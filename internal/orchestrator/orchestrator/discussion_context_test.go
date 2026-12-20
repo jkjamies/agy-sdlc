@@ -141,19 +141,21 @@ func TestAppendDiscussionRoundAndExtremeFitFallbacks(t *testing.T) {
 		t.Fatalf("ensureDiscussionContext(empty ID) = %+v", got)
 	}
 
-	// Force fitTaskContextPreserveDiscussion and fitTaskContext into extreme fallback paths.
-	huge := task.Task{
-		ID:     "KW-HUGE",
+	// Force fitTaskContextPreserveDiscussion:
+	// (a) When Ticket.Body is slightly below MaxItem and orig has bloated items,
+	// keep bounds discussion items instead of restoring unclipped bodies.
+	tight := task.Task{
+		ID:     "KW-TIGHT",
 		Kind:   task.KindNew,
 		Repo:   "demo",
 		Issued: now,
-		Ticket: task.Ticket{Body: strings.Repeat("b", 265000)},
+		Ticket: task.Ticket{Body: strings.Repeat("b", 259000)},
 		Context: &ctxbundle.Bundle{
 			Version:  1,
-			RecordID: "KW-HUGE",
+			RecordID: "KW-TIGHT",
 			Items: []ctxbundle.Item{
-				{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: strings.Repeat("d", 3000), StagedFile: "dddddddddddd-d1.md"},
-				{ID: "c1", Kind: "comment", Source: "jira", Body: strings.Repeat("x", 3000)},
+				{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: strings.Repeat("d", 3500), StagedFile: "dddddddddddd-d1.md"},
+				{ID: "c1", Kind: "comment", Source: "jira", Body: strings.Repeat("x", 3500)},
 			},
 			Attachments: []ctxbundle.Attachment{
 				{Name: "dddddddddddd-d1.md", SourceID: "overflow:discussion-1", Kind: "text", SHA256: strings.Repeat("d", 64)},
@@ -162,15 +164,90 @@ func TestAppendDiscussionRoundAndExtremeFitFallbacks(t *testing.T) {
 			},
 		},
 	}
-	fitTaskContextPreserveDiscussion(&huge)
-	if huge.Context == nil || len(huge.Context.Items) != 1 || huge.Context.Items[0].ID != "discussion-1" {
-		t.Fatalf("preserve fallback unexpected context: %+v", huge.Context)
+	fitTaskContextPreserveDiscussion(&tight)
+	if tight.Context == nil || len(tight.Context.Items) == 0 || tight.Context.Items[0].ID != "discussion-1" || !tight.Context.Items[0].Truncated {
+		t.Fatalf("tight preserve fallback unexpected items: %+v", tight.Context)
 	}
-	if len(huge.Context.Attachments) != 2 {
-		t.Fatalf("preserve fallback attachments = %+v, want discussion overflow + user attachment", huge.Context.Attachments)
+	if len(tight.Context.Items[0].Body) > 1030 {
+		t.Fatalf("tight preserve fallback did not bound discussion body: len=%d", len(tight.Context.Items[0].Body))
+	}
+	// (b) When Ticket.Body alone exceeds queue.MaxItem, oldest discussion items
+	// and dangling overflow attachments are shed cleanly.
+	huge := tight
+	huge.Ticket.Body = strings.Repeat("b", 265000)
+	fitTaskContextPreserveDiscussion(&huge)
+	if huge.Context == nil || len(huge.Context.Items) != 0 {
+		t.Fatalf("huge preserve fallback should shed discussion items when Ticket.Body > MaxItem: %+v", huge.Context)
+	}
+	if len(huge.Context.Attachments) != 1 || huge.Context.Attachments[0].SourceID != "att-1" {
+		t.Fatalf("huge preserve fallback left dangling overflow attachment: %+v", huge.Context.Attachments)
 	}
 	fitTaskContext(&huge)
 	if huge.Context != nil {
 		t.Fatalf("fitTaskContext on >MaxItem task should clear Context, got %+v", huge.Context)
 	}
+
+	// Verify legacy formatted Q&A and feedback migration avoids double-wrapping,
+	// stages >4 KiB legacy entries, handles stageFn errors, and marks Truncated
+	// when large Questions push fullText over maxDiscussionRawBytes.
+	longLegacy := "Owner's feedback on plan:\n" + strings.Repeat("é", 2500) // >4 KiB UTF-8
+	legRec := store.Record{
+		ID: "KW-LEG-MIG",
+		Discussion: []string{
+			"Questions asked:\n1. Pick auth?\n2. Use OIDC?\n\nOwner's reply:\nYes, OIDC.",
+			longLegacy,
+		},
+	}
+	var stagedIDs []string
+	legStage := func(recordID, roundID, fullText string) (string, string, int64, error) {
+		stagedIDs = append(stagedIDs, roundID)
+		return "111111111111-" + roundID + ".md", strings.Repeat("1", 64), int64(len(fullText)), nil
+	}
+	legRec.Questions = []string{strings.Repeat("q", maxDiscussionRawBytes+10)}
+	appendDiscussionRound(&legRec, "short", nil, legStage, now)
+	if len(legRec.DiscussionRounds) != 3 {
+		t.Fatalf("legacy migration rounds = %d, want 3", len(legRec.DiscussionRounds))
+	}
+	r0 := legRec.DiscussionRounds[0]
+	if len(r0.Questions) != 2 || r0.Questions[0] != "Pick auth?" || r0.Reply != "Yes, OIDC." {
+		t.Fatalf("legacy Q&A mis-parsed: %+v", r0)
+	}
+	if strings.Contains(store.FormatDiscussionRound(r0, ""), "Owner's feedback on plan:\nQuestions asked:") {
+		t.Fatalf("legacy Q&A double-wrapped: %q", store.FormatDiscussionRound(r0, ""))
+	}
+	r1 := legRec.DiscussionRounds[1]
+	if !r1.Truncated || r1.StagedFile == "" {
+		t.Fatalf("long multi-byte legacy entry should be truncated and staged: %+v", r1)
+	}
+	r2 := legRec.DiscussionRounds[2]
+	if !r2.Truncated {
+		t.Fatalf("round pushed over 1 MiB by Questions should set Truncated=true: %+v", r2)
+	}
+	if len(stagedIDs) < 2 {
+		t.Fatalf("expected legacy >4 KiB entry and new round staged, got %v", stagedIDs)
+	}
+	// stageFn error does not fail or populate StagedFile (new and legacy rounds).
+	errStage := func(string, string, string) (string, string, int64, error) {
+		return "", "", 0, contextCanceledErr{}
+	}
+	legRec.Questions = nil
+	appendDiscussionRound(&legRec, "ok", nil, errStage, now)
+	if got := legRec.DiscussionRounds[len(legRec.DiscussionRounds)-1]; got.StagedFile != "" {
+		t.Fatalf("failed stageFn should leave StagedFile empty: %+v", got)
+	}
+	legErrRec := store.Record{ID: "KW-LEG-ERR", Discussion: []string{strings.Repeat("é", 2500)}}
+	appendDiscussionRound(&legErrRec, "ok", nil, errStage, now)
+	if len(legErrRec.DiscussionRounds) != 2 || legErrRec.DiscussionRounds[0].StagedFile != "" {
+		t.Fatalf("failed legacy stageFn unexpected rounds: %+v", legErrRec.DiscussionRounds)
+	}
+	if got := clipUTF8Bytes("abc", 10); got != "abc" {
+		t.Fatalf("clipUTF8Bytes(short) = %q", got)
+	}
+	if got := clipUTF8Bytes("aéé", 2); got != "a" {
+		t.Fatalf("clipUTF8Bytes(multibyte) = %q, want %q", got, "a")
+	}
 }
+
+type contextCanceledErr struct{}
+
+func (contextCanceledErr) Error() string { return "disk full" }
