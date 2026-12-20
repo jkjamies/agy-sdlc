@@ -153,10 +153,7 @@ func anySetupRelevantPath(paths []string, setupCmds []repoconfig.Command) bool {
 		if strings.HasSuffix(base, ".lock") || strings.Contains(base, "-lock.") {
 			return true
 		}
-		if strings.HasPrefix(base, "requirements-") && strings.HasSuffix(base, ".txt") {
-			return true
-		}
-		if strings.HasPrefix(base, "constraints") && strings.HasSuffix(base, ".txt") {
+		if isPythonDepFile(lower, base) {
 			return true
 		}
 		for _, ext := range []string{".gemspec", ".csproj", ".fsproj", ".vbproj", ".sln"} {
@@ -168,22 +165,59 @@ func anySetupRelevantPath(paths []string, setupCmds []repoconfig.Command) bool {
 	return false
 }
 
+func isPythonDepFile(cleanLower, base string) bool {
+	if strings.Contains(cleanLower, "/requirements/") || strings.HasPrefix(cleanLower, "requirements/") {
+		if strings.HasSuffix(base, ".txt") || strings.HasSuffix(base, ".in") {
+			return true
+		}
+	}
+	if strings.HasSuffix(base, ".txt") || strings.HasSuffix(base, ".in") {
+		for _, kw := range []string{"requirements", "constraints"} {
+			if strings.HasPrefix(base, kw) || strings.HasSuffix(strings.TrimSuffix(strings.TrimSuffix(base, ".txt"), ".in"), "-"+kw) || strings.HasSuffix(strings.TrimSuffix(strings.TrimSuffix(base, ".txt"), ".in"), "_"+kw) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isShellCFlag(tok string) bool {
+	return len(tok) >= 2 && tok[0] == '-' && tok[1] != '-' && strings.ContainsRune(tok[1:], 'c')
+}
+
+func addRelativeScriptToken(out map[string]bool, tok string) {
+	s := strings.TrimSpace(tok)
+	if s == "" || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") {
+		return
+	}
+	clean := path.Clean(strings.ReplaceAll(s, "\\", "/"))
+	clean = strings.TrimPrefix(clean, "./")
+	if clean == "" || clean == "." || strings.HasPrefix(clean, "..") {
+		return
+	}
+	if strings.Contains(clean, "/") || strings.Contains(clean, ".") {
+		out[strings.ToLower(clean)] = true
+	}
+}
+
 func extractSetupScriptPaths(setupCmds []repoconfig.Command) map[string]bool {
 	out := map[string]bool{}
+	splitShell := func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\n', '\r', ';', '&', '|', '(', ')', '"', '\'', '`':
+			return true
+		}
+		return false
+	}
 	for _, argv := range setupCmds {
-		for _, tok := range argv {
-			s := strings.TrimSpace(tok)
-			if s == "" || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "/") {
+		for i, tok := range argv {
+			if i > 0 && isShellCFlag(argv[i-1]) {
+				for _, sub := range strings.FieldsFunc(tok, splitShell) {
+					addRelativeScriptToken(out, sub)
+				}
 				continue
 			}
-			clean := path.Clean(strings.ReplaceAll(s, "\\", "/"))
-			clean = strings.TrimPrefix(clean, "./")
-			if clean == "" || clean == "." || strings.HasPrefix(clean, "..") {
-				continue
-			}
-			if strings.Contains(clean, "/") || strings.Contains(clean, ".") {
-				out[strings.ToLower(clean)] = true
-			}
+			addRelativeScriptToken(out, tok)
 		}
 	}
 	return out

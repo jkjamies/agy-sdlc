@@ -177,3 +177,67 @@ func TestResumeSeedMergeNonManifestRunsSetupOnce(t *testing.T) {
 		t.Fatalf("resume non-manifest seed merge = %+v, err=%v, setupCalls=%d; want ReadyForPR, 1", res2, err, setupCalls)
 	}
 }
+
+func TestResumeSeedMergeManifestTriggersSetupRefresh(t *testing.T) {
+	t.Parallel()
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	withBaseFiles := func(d Deps, advance func(ctx context.Context, repo gitx.Repo) error) Deps {
+		origClone := d.Clone
+		d.Clone = func(ctx context.Context, url, branch string, repo gitx.Repo) error {
+			if err := origClone(ctx, url, branch, repo); err != nil {
+				return err
+			}
+			write("deps.lock", "pkg@1.0.0\n")(t, repo.WorkTree)
+			if err := runTestGitRepo(ctx, repo, "2026-10-13T12:05:00Z", "add", "-A"); err != nil {
+				return err
+			}
+			if err := runTestGitRepo(ctx, repo, "2026-10-13T12:05:00Z", "commit", "-q", "-m", "seed-base"); err != nil {
+				return err
+			}
+			if advance != nil {
+				return advance(ctx, repo)
+			}
+			return nil
+		}
+		return d
+	}
+
+	first := newTask()
+	first.Budget.MaxCheckFixes = ptr(0)
+	first.Budget.MaxTokens = 10_000
+	seedAgent := &fakeAgent{t: t, steps: []step{{
+		edit:    write("deps.lock", "pkg@2.0.0\n"),
+		outcome: "done",
+		tokens:  10_000,
+	}}}
+	res1, err := Execute(context.Background(), first, config(), ly, withBaseFiles(newDeps(t, seedAgent, &fakeReviewer{results: []string{blocking}}, checkScript{}), nil))
+	if err != nil || res1.Patch != "change.patch" || !res1.PatchVerified {
+		t.Fatalf("seed run = %+v, %v", res1, err)
+	}
+
+	advanceOther := func(ctx context.Context, repo gitx.Repo) error {
+		write("notes.txt", "upstream note\n")(t, repo.WorkTree)
+		if err := runTestGitRepo(ctx, repo, "2026-10-13T12:10:00Z", "add", "-A"); err != nil {
+			return err
+		}
+		return runTestGitRepo(ctx, repo, "2026-10-13T12:10:00Z", "commit", "-q", "-m", "main-advanced")
+	}
+
+	var setupCalls int
+	cont := newTask()
+	cont.Resume = true
+	contAgent := &fakeAgent{t: t, steps: []step{{
+		edit:    write("feature.txt", "final edit\n"),
+		outcome: "done",
+		tokens:  1_000,
+	}}}
+	cs := checkScript{
+		effect: map[string]func(t *testing.T, dir string){
+			"ci": func(_ *testing.T, _ string) { setupCalls++ },
+		},
+	}
+	res2, err := Execute(context.Background(), cont, config(), ly, withBaseFiles(newDeps(t, contAgent, &fakeReviewer{results: []string{clean}}, cs), advanceOther))
+	if err != nil || res2.Outcome != task.ReadyForPR || setupCalls != 2 {
+		t.Fatalf("resume manifest seed merge = %+v, err=%v, setupCalls=%d; want ReadyForPR, 2", res2, err, setupCalls)
+	}
+}

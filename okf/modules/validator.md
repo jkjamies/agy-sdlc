@@ -48,7 +48,10 @@ validator verification through typed values.
    `MergeSetupTree` against the current tree with `gitx.Repo.DiffTreePaths` for
    tech-stack-agnostic manifests, lockfiles, and relative setup script paths;
    failing open when `MergeSetupTree` is empty and never advancing it on skip)
-   in `RunInitialMergeSetup` and `refreshMergeSetup`.
+   in `RunInitialMergeSetup` and `refreshMergeSetup` (on base syncs,
+   `RunInitialMergeSetup` runs after `Baseline.Capture` so `cfg.Setup` must not
+   mutate protected/held paths, and leaves `MergeSetupTree` empty on failure so
+   Round 1 can harmonize semantic dependency mismatches before retrying).
 3. **Repository checks and post-check guards.** Runs `Config.Checks` in order
    with per-check timeouts, re-verifies `HEAD`, hard-protected paths,
    review-held paths (refusing `.gitignore`-hidden edits and `NoPR` review-held
