@@ -182,12 +182,18 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	var totalUsage agy.Usage
 	var allDenied []string
 	var retryFeedback string
+	var conversationID string
 	var finalRes uiverify.ReproResult
 	attempts := 0
 
 	for attempt := 1; attempt <= maxReproAttempts; attempt++ {
 		attempts = attempt
-		prompt := v.buildReproPrompt(req, sess, attempt, retryFeedback, mcpVideoEnabled)
+		var prompt string
+		if attempt > 1 && conversationID != "" && strings.TrimSpace(retryFeedback) != "" {
+			prompt = v.buildReproRepairPrompt(sess, retryFeedback)
+		} else {
+			prompt = v.buildReproPrompt(req, sess, attempt, retryFeedback, mcpVideoEnabled)
+		}
 		turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
 			VerifyDir:        req.ReproDir,
 			Prompt:           prompt,
@@ -204,7 +210,11 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 			MaxDuration:      req.Timeout,
 			Steps:            req.Steps,
 			OnProgress:       func(p agy.TurnProgress) { rec.onProgress(ctx, p) },
+			ConversationID:   conversationID,
 		})
+		if cid := strings.TrimSpace(turnRes.Run.Envelope.ConversationID); cid != "" {
+			conversationID = cid
+		}
 		warnings = append(warnings, turnRes.SyncWarnings...)
 		if turnRes.Run.Envelope.Usage != nil {
 			totalUsage.InputTokens += turnRes.Run.Envelope.Usage.InputTokens
@@ -245,6 +255,9 @@ func (v Verifier) Reproduce(ctx context.Context, req ReproRequest) (ReproRespons
 	}
 	if err := sess.CaptureScreenshot(ctx, req.ReproDir, "after.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
+	}
+	if flusher, ok := sess.(interface{ FlushBackgroundLogs() }); ok {
+		flusher.FlushBackgroundLogs()
 	}
 
 	manifest, collectWarns, collectErr := sess.CollectArtifacts(req.ReproDir, req.Limits, req.AllowRunScript)
@@ -512,6 +525,20 @@ func (v Verifier) buildReproPrompt(req ReproRequest, sess Session, attempt int, 
 		b.WriteString("\n\n## Previous Attempt Feedback\n")
 		b.WriteString(v.fence("REPRO-RETRY-FEEDBACK", scrubBlock(retryFeedback)))
 	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func (v Verifier) buildReproRepairPrompt(sess Session, retryFeedback string) string {
+	hints := sess.PromptHints()
+	flowRules := cmp.Or(strings.TrimSpace(hints.ReproFlowRules), "Record exact minimal reproduction steps in `steps_tried` and clear observed behavior in `observed`.")
+	var b strings.Builder
+	b.WriteString("Your previous reproduction attempt could not be accepted as a confirmed deterministic Red flow. ")
+	b.WriteString("Using the context and observations from this conversation, repair ONLY the flow/verdict and return the full structured JSON output matching the schema.\n\n")
+	b.WriteString("## Flow Rules Reminder\n")
+	b.WriteString(flowRules)
+	b.WriteString("\n\n## Previous Attempt Feedback\n")
+	b.WriteString(v.fence("REPRO-RETRY-FEEDBACK", scrubBlock(retryFeedback)))
 	b.WriteString("\n")
 	return b.String()
 }

@@ -93,10 +93,26 @@ func TestAgyPlannerVerificationPlanRequiredWhenEnabled(t *testing.T) {
 		t.Fatalf("expected verification instructions and PRIOR-VERIFICATION fence in prompt:\n%s", sawPrompt)
 	}
 
-	// Missing verification_plan when enabled must fail.
+	// Missing verification_plan without verification_skip_reason when enabled must fail.
 	missingReply := `{"plan":"Update login screen.","questions":[]}`
 	if _, _, err := newPlanner(missingReply, true).TargetPlanStage(context.Background(), in); err == nil {
 		t.Fatal("expected error when verification_plan missing on ui_verify repo")
+	}
+
+	// Non-UI ticket with verification_plan: null and skip reason succeeds.
+	skipReply := `{"plan":"Update backend query.","questions":[],"verification_plan":null,"verification_skip_reason":"Backend-only SQL index change with no visible UI impact."}`
+	resSkip, _, err := newPlanner(skipReply, true).TargetPlanStage(context.Background(), in)
+	if err != nil {
+		t.Fatalf("TargetPlanStage(null verification_plan) = %v", err)
+	}
+	if resSkip.VerificationPlan != nil || !strings.Contains(resSkip.VerificationSkipReason, "Backend-only") {
+		t.Fatalf("unexpected skip result: %+v", resSkip)
+	}
+
+	// null verification_plan with empty skip reason when enabled must fail.
+	nullNoReason := `{"plan":"Update backend query.","questions":[],"verification_plan":null,"verification_skip_reason":"   "}`
+	if _, _, err := parseVerificationPlan(nullNoReason, true); err == nil {
+		t.Fatal("expected error when verification_plan is null without skip reason")
 	}
 
 	// TriageStage uses triage schema and does not require verification_plan even when ui_verify is enabled.
@@ -119,11 +135,16 @@ func TestAgyPlannerVerificationPlanRequiredWhenEnabled(t *testing.T) {
 	}
 
 	// Malformed JSON and invalid verification_plan payload fail parseVerificationPlan.
-	if _, err := parseVerificationPlan("not json", true); err == nil {
+	if _, _, err := parseVerificationPlan("not json", true); err == nil {
 		t.Fatal("parseVerificationPlan accepted malformed JSON")
 	}
-	if _, err := parseVerificationPlan(`{"verification_plan":{"summary":"","scenarios":[]}}`, true); err == nil {
+	if _, _, err := parseVerificationPlan(`{"verification_plan":{"summary":"","scenarios":[]}}`, true); err == nil {
 		t.Fatal("parseVerificationPlan accepted invalid verification_plan")
+	}
+	// Secret in skip reason is withheld.
+	secReply := `{"verification_plan":null,"verification_skip_reason":"skipped with ghp_123456789012345678901234567890123456"}`
+	if _, reason, err := parseVerificationPlan(secReply, true); err != nil || !strings.Contains(reason, "withheld") {
+		t.Fatalf("secret skip reason = %q, %v; want withheld", reason, err)
 	}
 }
 

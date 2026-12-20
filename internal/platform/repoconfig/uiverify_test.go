@@ -186,3 +186,71 @@ func TestUIVerifyConfigWebFields(t *testing.T) {
 		}
 	}
 }
+
+func TestUIPathsValidationCloneAndMatch(t *testing.T) {
+	cfg := UIVerifyConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:3000",
+		UIPaths:  []string{"web/", "**/*.tsx", "web/**/*.jsx", "src/**/components/*.vue", "packages/**/ui/", "packages/*/ui-kit/", "static/index.html", "**/ui/", "**/nested/path/*.css", "**/exact/subpath.ts", "**/widget.js"},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid UIPaths failed: %v", err)
+	}
+	cp := cfg.Clone()
+	cp.UIPaths[0] = "changed/"
+	if cfg.UIPaths[0] != "web/" {
+		t.Fatal("Clone aliased UIPaths")
+	}
+
+	var empty *UIVerifyConfig
+	if !empty.MatchesAnyUIPath([]string{"internal/server/handler.go"}) {
+		t.Fatal("nil UIVerifyConfig should match by default")
+	}
+	noPaths := UIVerifyConfig{Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000"}
+	if !noPaths.MatchesAnyUIPath([]string{"internal/server/handler.go"}) {
+		t.Fatal("empty UIPaths should match by default")
+	}
+	if matchUIPath("", "web/app.js") {
+		t.Fatal("empty pattern should not match")
+	}
+	for _, tc := range []struct {
+		files []string
+		want  bool
+	}{
+		{[]string{"", "   "}, false},
+		{[]string{"internal/api/handler.go", "docs/README.md"}, false},
+		{[]string{"web/app.js"}, true},
+		{[]string{"WEB/Styles.css"}, true},
+		{[]string{"packages/app/Button.tsx"}, true},
+		{[]string{"web/Button.jsx"}, true},
+		{[]string{"web/a/b/Button.jsx"}, true},
+		{[]string{"src/components/Modal.vue"}, true},
+		{[]string{"src/features/auth/components/Modal.vue"}, true},
+		{[]string{"packages/ui/button.ts"}, true},
+		{[]string{"packages/apps/admin/ui/panel.ts"}, true},
+		{[]string{"packages/apps/admin/api/panel.ts"}, false},
+		{[]string{"packages/admin/ui-kit/button.ts"}, true},
+		{[]string{"packages/a/b/ui-kit/button.ts"}, false},
+		{[]string{"static/index.html"}, true},
+		{[]string{"apps/mobile/ui/screen.kt"}, true},
+		{[]string{"nested/path/app.css"}, true},
+		{[]string{"pkg/nested/path/theme.css"}, true},
+		{[]string{"pkg/other/path/theme.css"}, false},
+		{[]string{"pkg/exact/subpath.ts"}, true},
+		{[]string{"a/b/widget.js"}, true},
+	} {
+		if got := cfg.MatchesAnyUIPath(tc.files); got != tc.want {
+			t.Errorf("MatchesAnyUIPath(%v) = %v, want %v", tc.files, got, tc.want)
+		}
+	}
+
+	tooLong := strings.Repeat("a", 257)
+	for _, bad := range []string{"", "  ", "/abs/path", "../escape", "web\\app.js", "**/", "[unclosed", tooLong, "web/\x00app.js"} {
+		bcfg := cfg
+		bcfg.UIPaths = []string{bad}
+		if err := bcfg.Validate(); err == nil {
+			t.Errorf("expected validation error for bad ui_paths entry %q", bad)
+		}
+	}
+}

@@ -76,7 +76,7 @@ func verifierSetCmd(args []string) (int, error) {
 	var tools wordList
 	fs.Var(&tools, "tool", "allowlisted MCP tool name (bare tool or SERVER/TOOL); once per tool, replacing defaults")
 	defaultTools := fs.Bool("default-tools", false, "reset allowed_tools back to the selected provider's built-in safe tools")
-	recordVideo := fs.Bool("record-video", true, "record harness-owned MP4 video by default")
+	recordVideo := fs.Bool("record-video", false, "record video on every attempt (when unset, records automatically on retries only)")
 	defaultMode := fs.String("default-mode", "", "default verification mode when a repo enables ui_verify (gate|advisory|off)")
 	maxVideoMB := fs.Int64("max-video-mb", 0, "maximum retained video size in MiB (1..256)")
 	maxShotMB := fs.Int64("max-screenshot-mb", 0, "maximum retained screenshot size in MiB (1..32)")
@@ -234,7 +234,7 @@ func repoVerifyCmd(args []string) (int, error) {
 	fs.Var(&startCmds, "start", "target start command (argv split on spaces); once per command, replacing previous")
 	fs.Var(&readyCmds, "ready-check", "target readiness command (argv split on spaces); once per command, replacing previous")
 	fs.Var(&teardownCmds, "teardown", "target teardown command (argv split on spaces); once per command, replacing previous")
-	recordVideo := fs.Bool("record-video", true, "override video recording for this repository")
+	recordVideo := fs.Bool("record-video", false, "override video recording for this repository")
 	strictDev := fs.Bool("strict-deviations", false, "hold PR as draft whenever a verification criterion passes with deviation")
 	reproBugs := fs.Bool("reproduce-bugs", false, "run pre-planning bug reproduction on clean base_branch for bugfix tickets (default false)")
 	maxFixes := fs.Int("max-verify-fixes", repoconfig.DefaultVerifyFixes, fmt.Sprintf("fix rounds triggered by failed UI verification (%d..%d; default %d)", repoconfig.MinVerifyFixes, repoconfig.MaxVerifyFixes, repoconfig.DefaultVerifyFixes))

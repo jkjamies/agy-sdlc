@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -56,6 +58,11 @@ type UIVerifyConfig struct {
 	Start      []Command `json:"start,omitempty"`
 	ReadyCheck []Command `json:"ready_check,omitempty"`
 	Teardown   []Command `json:"teardown,omitempty"`
+	// UIPaths optionally lists repo-relative path globs (for example "web/",
+	// "**/*.tsx", "src/components/*.vue") identifying user-visible UI files.
+	// When set, PR fix rounds (KindResolve) whose diff touches only non-UI
+	// paths skip re-running UI verification. Unset means always eligible.
+	UIPaths []string `json:"ui_paths,omitempty"`
 	// RecordVideo overrides the global record_video setting when non-nil.
 	RecordVideo *bool `json:"record_video,omitempty"`
 	// AllowRunScript allows Maestro runScript commands in flows (false by default).
@@ -126,6 +133,92 @@ func (u *UIVerifyConfig) EffectiveTimeout(fallback time.Duration) time.Duration 
 	return uiverify.DefaultTimeout
 }
 
+// MatchesAnyUIPath reports whether any repo-relative path in files matches
+// u.UIPaths. When u is nil or u.UIPaths is empty, it returns true so
+// verification remains eligible by default.
+func (u *UIVerifyConfig) MatchesAnyUIPath(files []string) bool {
+	if u == nil || len(u.UIPaths) == 0 {
+		return true
+	}
+	for _, f := range files {
+		clean := strings.ToLower(filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(f), "./")))
+		if clean == "" {
+			continue
+		}
+		for _, raw := range u.UIPaths {
+			pat := strings.ToLower(filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(raw), "./")))
+			if matchUIPath(pat, clean) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchUIPath(pattern, p string) bool {
+	if pattern == "" || p == "" {
+		return false
+	}
+	dirPrefix := strings.HasSuffix(pattern, "/")
+	if dirPrefix && !strings.Contains(pattern, "**") && !strings.ContainsAny(pattern, "*?[") {
+		return strings.HasPrefix(p, pattern)
+	}
+	if !dirPrefix && !strings.Contains(pattern, "**") {
+		if strings.ContainsAny(pattern, "*?[") {
+			ok, err := path.Match(pattern, p)
+			return err == nil && ok
+		}
+		return p == pattern
+	}
+	patTrim := strings.TrimSuffix(pattern, "/")
+	patSegs := strings.Split(patTrim, "/")
+	pathSegs := strings.Split(p, "/")
+	if dirPrefix {
+		// Directory prefix pattern like "packages/**/ui/" matches any file inside a matching dir prefix.
+		if len(pathSegs) < 2 {
+			return false
+		}
+		for end := 1; end < len(pathSegs); end++ {
+			if matchSegments(patSegs, pathSegs[:end]) {
+				return true
+			}
+		}
+		return false
+	}
+	return matchSegments(patSegs, pathSegs)
+}
+
+func matchSegments(patSegs, pathSegs []string) bool {
+	pi, si := 0, 0
+	starPat, starPath := -1, -1
+	for si < len(pathSegs) {
+		if pi < len(patSegs) && patSegs[pi] == "**" {
+			starPat = pi
+			starPath = si
+			pi++
+			continue
+		}
+		if pi < len(patSegs) {
+			if ok, err := path.Match(patSegs[pi], pathSegs[si]); err == nil && ok {
+				pi++
+				si++
+				continue
+			}
+		}
+		if starPat >= 0 {
+			pi = starPat + 1
+			starPath++
+			si = starPath
+			continue
+		}
+		return false
+	}
+	for pi < len(patSegs) && patSegs[pi] == "**" {
+		pi++
+	}
+	return pi == len(patSegs)
+}
+
 // Clone returns a deep copy of u, or nil when u is nil.
 func (u *UIVerifyConfig) Clone() *UIVerifyConfig {
 	if u == nil {
@@ -133,6 +226,7 @@ func (u *UIVerifyConfig) Clone() *UIVerifyConfig {
 	}
 	cp := *u
 	cp.AllowedOrigins = slices.Clone(u.AllowedOrigins)
+	cp.UIPaths = slices.Clone(u.UIPaths)
 	cp.Build = cloneCommands(u.Build)
 	cp.Install = cloneCommands(u.Install)
 	cp.Start = cloneCommands(u.Start)
@@ -202,6 +296,11 @@ func (u *UIVerifyConfig) Validate() error {
 			seen[norm] = true
 		}
 	}
+	for i, raw := range u.UIPaths {
+		if err := validateUIPathPattern(raw); err != nil {
+			errs = append(errs, fmt.Errorf("ui_paths[%d]: %w", i, err))
+		}
+	}
 	if u.MaxVerifyFixes != nil {
 		if n := *u.MaxVerifyFixes; n < MinVerifyFixes || n > MaxVerifyFixes {
 			errs = append(errs, fmt.Errorf("max_verify_fixes %d must be between %d and %d", n, MinVerifyFixes, MaxVerifyFixes))
@@ -249,6 +348,33 @@ func (u *UIVerifyConfig) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func validateUIPathPattern(raw string) error {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return errors.New("must not be empty")
+	}
+	if len(p) > 256 || strings.ContainsFunc(p, unicode.IsControl) {
+		return errors.New("must be at most 256 printable characters")
+	}
+	if strings.Contains(p, "\\") || strings.HasPrefix(p, "/") {
+		return errors.New("must be a relative slash-separated pattern")
+	}
+	for _, seg := range strings.Split(strings.TrimSuffix(p, "/"), "/") {
+		if seg == ".." {
+			return errors.New("must not contain '..'")
+		}
+	}
+	check := strings.TrimPrefix(p, "**/")
+	check = strings.TrimSuffix(check, "/")
+	if check == "" {
+		return errors.New("must name a path or glob")
+	}
+	if _, err := path.Match(check, "a"); err != nil {
+		return fmt.Errorf("invalid glob syntax: %w", err)
+	}
+	return nil
 }
 
 func validateCommandList(errs *[]error, field string, cmds []Command) {

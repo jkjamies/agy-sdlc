@@ -123,11 +123,12 @@ func TestUIVerifyGateRetryThenHoldAndResolveDeltas(t *testing.T) {
 	v, _ := setupUIVerifyValidator(t, uv, ui, true)
 	v.Task.ReproFlow = "appId: com.example.app\n---\n- launchApp\n- assertVisible: Saved\n"
 	v.StageVerifyFeedback = func(uiverify.Result) []string { return []string{"/tmp/agy-verify-x/after.png"} }
+	v.ReadVerifyDiagnostics = func() string { return "Browser diagnostics:\n- console: boom" }
 
-	// Attempt 1: fails -> KindRetry with 1 fix round allowed by default, staged screenshot & deltas passed.
+	// Attempt 1: fails -> KindRetry with 1 fix round allowed by default, staged screenshot, diagnostics & deltas passed.
 	r1 := &task.Round{N: 1}
 	out1 := v.VerifyRound(t.Context(), r1, RoundInput{Report: agy.Report{Outcome: "done"}})
-	if out1.Kind != KindRetry || !strings.Contains(out1.Feedback, "UI-VERIFY-FAILURES-TEST") || !strings.Contains(out1.Feedback, "/tmp/agy-verify-x/after.png") {
+	if out1.Kind != KindRetry || !strings.Contains(out1.Feedback, "UI-VERIFY-FAILURES-TEST") || !strings.Contains(out1.Feedback, "/tmp/agy-verify-x/after.png") || !strings.Contains(out1.Feedback, "console: boom") {
 		t.Fatalf("attempt 1 out = %+v", out1)
 	}
 	if len(out1.FixItems) != 1 || out1.FixItems[0].Where != "V1" {
@@ -145,6 +146,39 @@ func TestUIVerifyGateRetryThenHoldAndResolveDeltas(t *testing.T) {
 	}
 	if v.VerifySeconds() < 7 || v.VerifyUsage().Input != 600 || v.LastUIVerification() == nil {
 		t.Fatalf("telemetry seconds=%v usage=%+v last=%+v", v.VerifySeconds(), v.VerifyUsage(), v.LastUIVerification())
+	}
+}
+
+func TestUIVerifyGateUIPathsSkipOnResolve(t *testing.T) {
+	uv := &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:3000",
+		UIPaths:  []string{"web/", "**/*.tsx"},
+	}
+	ui := &fakeUIVerifier{}
+	v, _ := setupUIVerifyValidator(t, uv, ui, false)
+	v.Task.Kind = task.KindResolve
+
+	// Backend-only fix round skips UI verification.
+	if out := v.runUIVerifyGate(t.Context(), &task.Round{N: 1}, nil, []string{"internal/api/server.go"}); out != nil {
+		t.Fatalf("expected nil outcome for skipped non-UI resolve round, got %+v", out)
+	}
+	if len(ui.calls) != 0 {
+		t.Fatalf("expected 0 VerifyUI calls for non-UI resolve diff, got %d", len(ui.calls))
+	}
+
+	// UI fix round still runs UI verification.
+	patch, _, err := v.Repo.Patch(t.Context(), v.BaseSHA)
+	if err != nil {
+		t.Fatalf("Patch = %v", err)
+	}
+	ui.resps = []UIVerifyResponse{{Result: uiverify.Result{Status: uiverify.StatusPassed}}}
+	if out := v.runUIVerifyGate(t.Context(), &task.Round{N: 2}, patch, []string{"internal/api/server.go", "web/index.tsx"}); out != nil {
+		t.Fatalf("expected nil outcome for passing UI resolve round, got %+v", out)
+	}
+	if len(ui.calls) != 1 {
+		t.Fatalf("expected 1 VerifyUI call for UI resolve diff, got %d", len(ui.calls))
 	}
 }
 

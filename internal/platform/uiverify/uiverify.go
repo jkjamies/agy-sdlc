@@ -120,7 +120,8 @@ type GlobalConfig struct {
 	// Providers holds per-provider MCP server and tool allowlist overrides
 	// keyed by provider name ("maestro", "playwright").
 	Providers map[string]ProviderConfig `json:"providers,omitempty"`
-	// RecordVideo enables harness-owned video recording by default (true when nil).
+	// RecordVideo configures harness-owned video recording. When nil, recording
+	// defaults to off globally and failures-only on verification retries (attempt > 1).
 	RecordVideo *bool `json:"record_video,omitempty"`
 	// DefaultMode is the mode used when a repository enables ui_verify without
 	// naming a mode ("gate" when empty).
@@ -170,9 +171,22 @@ func (g GlobalConfig) EffectiveTools(serverOverride string) []string {
 	return g.EffectiveToolsFor(ProviderMaestro, serverOverride)
 }
 
-// EffectiveRecordVideo reports whether video recording is enabled by default.
+// EffectiveRecordVideo reports whether video recording is explicitly enabled
+// by default. When unset, recording defaults to off (see
+// EffectiveRecordVideoForAttempt for failures-only retry recording).
 func (g GlobalConfig) EffectiveRecordVideo() bool {
-	return g.RecordVideo == nil || *g.RecordVideo
+	return g.RecordVideo != nil && *g.RecordVideo
+}
+
+// EffectiveRecordVideoForAttempt reports whether video recording should run
+// for the given 1-based verification attempt. Explicit true/false settings
+// always win; when unset, recording activates automatically on retry attempts
+// (attempt > 1) so passing first attempts avoid video overhead.
+func (g GlobalConfig) EffectiveRecordVideoForAttempt(attempt int) bool {
+	if g.RecordVideo != nil {
+		return *g.RecordVideo
+	}
+	return attempt > 1
 }
 
 // EffectiveDefaultMode returns g.DefaultMode or ModeGate when unset.

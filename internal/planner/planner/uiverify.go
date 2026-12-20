@@ -66,7 +66,7 @@ func reproTriageInstructionSection(cfg repoconfig.Config) string {
 }
 
 const verificationPlanSchemaProperty = `"verification_plan": {
-      "type": "object",
+      "type": ["object", "null"],
       "required": ["summary", "scenarios"],
       "properties": {
         "summary": { "type": "string" },
@@ -88,6 +88,8 @@ const verificationPlanSchemaProperty = `"verification_plan": {
         }
       }
     }`
+
+const maxVerificationSkipReasonRunes = 300
 
 const planVerifyJSONSchema = `{
   "type": "object",
@@ -114,7 +116,8 @@ const planVerifyJSONSchema = `{
         }
       }
     },
-    ` + verificationPlanSchemaProperty + `
+    ` + verificationPlanSchemaProperty + `,
+    "verification_skip_reason": { "type": "string" }
   }
 }
 `
@@ -133,24 +136,45 @@ func verificationInstructionSection(cfg repoconfig.Config) string {
 	return fmt.Sprintf(strings.TrimSpace(verificationPlanSectionTemplate), cfg.UIVerify.Provider, cfg.UIVerify.Platform)
 }
 
-func parseVerificationPlan(answer string, required bool) (*uiverify.Plan, error) {
+func parseVerificationPlan(answer string, uiVerifyEnabled bool) (*uiverify.Plan, string, error) {
 	var out struct {
-		VerificationPlan *uiverify.Plan `json:"verification_plan"`
+		VerificationPlan       *uiverify.Plan `json:"verification_plan"`
+		VerificationSkipReason string         `json:"verification_skip_reason"`
 	}
 	if err := json.Unmarshal([]byte(answer), &out); err != nil {
-		return nil, fmt.Errorf("parse verification_plan: %w", err)
+		return nil, "", fmt.Errorf("parse verification_plan: %w", err)
 	}
 	if out.VerificationPlan == nil {
-		if required {
-			return nil, errors.New("verification_plan is required when ui_verify is enabled")
+		if !uiVerifyEnabled {
+			return nil, "", nil
 		}
-		return nil, nil
+		reason := strings.TrimSpace(out.VerificationSkipReason)
+		if reason == "" {
+			return nil, "", errors.New("verification_plan is required when ui_verify is enabled (or set verification_plan to null with a non-empty verification_skip_reason for non-UI changes)")
+		}
+		if len(secretscan.Found(reason)) > 0 {
+			reason = "(withheld: matched credential pattern)"
+		} else {
+			reason = clipRunes(reason, maxVerificationSkipReasonRunes)
+		}
+		return nil, reason, nil
 	}
 	out.VerificationPlan.Normalize()
 	if err := out.VerificationPlan.Validate(); err != nil {
-		return nil, fmt.Errorf("verification_plan: %w", err)
+		return nil, "", fmt.Errorf("verification_plan: %w", err)
 	}
-	return out.VerificationPlan, nil
+	return out.VerificationPlan, "", nil
+}
+
+func clipRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
 }
 
 func isHexSHA(s string) bool {

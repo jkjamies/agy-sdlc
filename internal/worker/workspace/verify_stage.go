@@ -1,12 +1,17 @@
 package workspace
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
@@ -164,4 +169,209 @@ func ArchiveVerifyDir(srcVerifyDir, dstVerifyDir string) {
 		}
 		_ = os.WriteFile(filepath.Join(dstVerifyDir, name), data, layout.FileMode)
 	}
+}
+
+const (
+	maxVerifyDiagReadBytes = 256 << 10
+	maxVerifyDiagOutBytes  = 3 << 10
+	maxStartLogReadBytes   = 32 << 10
+	maxStartLogOutBytes    = 2 << 10
+)
+
+type verifyBrowserDiag struct {
+	TargetURL       string           `json:"target_url"`
+	ConsoleErrors   []string         `json:"console_errors"`
+	PageErrors      []string         `json:"page_errors"`
+	FailedRequests  []verifyNetEntry `json:"failed_requests"`
+	BlockedRequests []verifyNetEntry `json:"blocked_requests"`
+}
+
+type verifyNetEntry struct {
+	URL     string `json:"url"`
+	Method  string `json:"method"`
+	Status  int    `json:"status"`
+	Failure string `json:"failure"`
+}
+
+// ReadVerifyDiagnostics reads bounded, credential-scrubbed summaries of
+// logs/browser-diagnostics.json and logs/start-*.log from verifyOutDir via
+// os.OpenRoot so coding fix rounds can diagnose runtime and server failures.
+func ReadVerifyDiagnostics(verifyOutDir string) string {
+	if strings.TrimSpace(verifyOutDir) == "" {
+		return ""
+	}
+	root, err := os.OpenRoot(verifyOutDir)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+
+	var sections []string
+	if browserSummary := readBrowserDiagSummary(root); browserSummary != "" {
+		sections = append(sections, browserSummary)
+	}
+	if serverSummary := readStartLogsSummary(root); serverSummary != "" {
+		sections = append(sections, serverSummary)
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func readBrowserDiagSummary(root *os.Root) string {
+	data, cut, err := readRootRegular(root, "logs/browser-diagnostics.json", maxVerifyDiagReadBytes, false)
+	if err != nil || cut || len(data) == 0 {
+		return ""
+	}
+	var diag verifyBrowserDiag
+	if err := json.Unmarshal(data, &diag); err != nil {
+		return ""
+	}
+	var lines []string
+	for _, e := range diag.PageErrors {
+		if s := scrubDiagLine(e); s != "" {
+			lines = append(lines, "page_error: "+s)
+		}
+	}
+	for _, e := range diag.ConsoleErrors {
+		if s := scrubDiagLine(e); s != "" {
+			lines = append(lines, "console: "+s)
+		}
+	}
+	for _, n := range diag.FailedRequests {
+		if line := formatNetDiagLine("network", n); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for _, n := range diag.BlockedRequests {
+		if line := formatNetDiagLine("blocked", n); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Browser diagnostics:\n")
+	for _, l := range lines {
+		entry := "- " + l + "\n"
+		if b.Len()+len(entry) > maxVerifyDiagOutBytes {
+			b.WriteString("- ...(truncated)\n")
+			break
+		}
+		b.WriteString(entry)
+	}
+	out := strings.TrimSpace(b.String())
+	if rules := secretscan.Found(out); len(rules) > 0 {
+		return "Browser diagnostics: [REDACTED: " + strings.Join(rules, ",") + "]"
+	}
+	return out
+}
+
+func formatNetDiagLine(kind string, n verifyNetEntry) string {
+	urlStr := scrubDiagLine(n.URL)
+	method := scrubDiagLine(n.Method)
+	failStr := scrubDiagLine(n.Failure)
+	if urlStr == "" && failStr == "" && n.Status == 0 {
+		return ""
+	}
+	var parts []string
+	if n.Status > 0 {
+		parts = append(parts, fmt.Sprintf("%d", n.Status))
+	}
+	if method != "" {
+		parts = append(parts, method)
+	}
+	if urlStr != "" {
+		parts = append(parts, urlStr)
+	}
+	if failStr != "" {
+		parts = append(parts, "("+failStr+")")
+	}
+	return kind + ": " + strings.Join(parts, " ")
+}
+
+func readStartLogsSummary(root *os.Root) string {
+	logsDir, err := root.Open(layout.LogsDir)
+	if err != nil {
+		return ""
+	}
+	entries, err := logsDir.ReadDir(-1)
+	_ = logsDir.Close()
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	var names []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.Type().IsRegular() || !strings.HasPrefix(name, "start-") || !strings.HasSuffix(name, ".log") {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, name := range names {
+		data, truncated, rerr := readRootRegular(root, layout.LogsDir+"/"+name, maxStartLogReadBytes, true)
+		if rerr != nil || len(data) == 0 {
+			continue
+		}
+		text := strings.TrimSpace(string(data))
+		if isPlaceholderStartLog(text) {
+			continue
+		}
+		if truncated {
+			text = "[withheld: server log exceeded secret-scan tail limit]"
+		} else if rules := secretscan.Found(text); len(rules) > 0 {
+			text = "[REDACTED: " + strings.Join(rules, ",") + "]"
+		}
+		header := fmt.Sprintf("Server log (%s):\n", name)
+		remaining := maxStartLogOutBytes - b.Len() - len(header) - 1
+		if remaining <= 64 {
+			break
+		}
+		if len(text) > remaining {
+			text = trailingLogTail(text, remaining)
+		}
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(header)
+		b.WriteString(text)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isPlaceholderStartLog(text string) bool {
+	if text == "" {
+		return true
+	}
+	lines := strings.Split(text, "\n")
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "$ ") || line == "--- stdout ---" || line == "--- stderr ---" {
+			continue
+		}
+		if line != "started in background" {
+			return false
+		}
+	}
+	return true
+}
+
+func scrubDiagLine(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if rules := secretscan.Found(s); len(rules) > 0 {
+		return "[REDACTED: " + strings.Join(rules, ",") + "]"
+	}
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+	if len(s) > 300 {
+		end := 300
+		for end > 0 && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		s = s[:end]
+	}
+	return s
 }

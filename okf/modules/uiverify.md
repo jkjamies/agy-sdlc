@@ -42,7 +42,7 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
 ## Global verifier driver config and verdicts
 
 - **`GlobalConfig` (`verifier` in `orchestrator.json`) and per-provider registry (`provider.go`):** holds shared UI MCP
-  driver defaults (`record_video` default `true`, `default_mode` default
+  driver defaults (`record_video` unset defaults to off via `EffectiveRecordVideo()` and failures-only retries via `EffectiveRecordVideoForAttempt(attempt)`—recording automatically when `attempt > 1` unless explicitly set `true`/`false`, `default_mode` default
   `"gate"`, and media/timeout `Limits`: `64 MiB` video, `10 MiB` per
   screenshot, `32` screenshots, `15m` default timeout) plus per-provider MCP
   settings under `providers.{maestro,playwright}` (`ProviderConfig` with

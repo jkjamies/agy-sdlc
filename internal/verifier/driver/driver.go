@@ -119,6 +119,7 @@ type TurnRequest struct {
 	Steps            io.Writer
 	OnProgress       func(agy.TurnProgress)
 	Env              []string
+	ConversationID   string
 }
 
 // TurnResult captures the outcome of one blind headless agy MCP turn.
@@ -397,9 +398,13 @@ func defaultExec(ctx context.Context, dir string, env, argv []string) ([]byte, [
 	return outBuf.Bytes(), errBuf.Bytes(), err
 }
 
+const bgProcOutputLimit = 256 << 10
+
 type osRunningProc struct {
-	cmd  *exec.Cmd
-	done chan error
+	cmd    *exec.Cmd
+	done   chan error
+	stdout *syncCappedBuffer
+	stderr *syncCappedBuffer
 }
 
 func (p *osRunningProc) Signal(sig os.Signal) error {
@@ -421,6 +426,20 @@ func (p *osRunningProc) Kill() error {
 	return nil
 }
 
+func (p *osRunningProc) Output() ([]byte, []byte) {
+	if p == nil {
+		return nil, nil
+	}
+	var out, errb []byte
+	if p.stdout != nil {
+		out = p.stdout.Bytes()
+	}
+	if p.stderr != nil {
+		errb = p.stderr.Bytes()
+	}
+	return out, errb
+}
+
 func defaultStart(ctx context.Context, dir string, env, argv []string) (RunningProc, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("empty command")
@@ -431,6 +450,10 @@ func defaultStart(ctx context.Context, dir string, env, argv []string) (RunningP
 		cmd.Dir = dir
 	}
 	cmd.Env = proc.CleanEnv(env...)
+	stdout := &syncCappedBuffer{limit: bgProcOutputLimit}
+	stderr := &syncCappedBuffer{limit: bgProcOutputLimit}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -438,7 +461,28 @@ func defaultStart(ctx context.Context, dir string, env, argv []string) (RunningP
 	go func() {
 		done <- cmd.Wait()
 	}()
-	return &osRunningProc{cmd: cmd, done: done}, nil
+	return &osRunningProc{cmd: cmd, done: done, stdout: stdout, stderr: stderr}, nil
+}
+
+type syncCappedBuffer struct {
+	mu    sync.Mutex
+	buf   cappedBuffer
+	limit int
+}
+
+func (b *syncCappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.limit == 0 {
+		b.buf.limit = b.limit
+	}
+	return b.buf.Write(p)
+}
+
+func (b *syncCappedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
 }
 
 type cappedBuffer struct {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 )
@@ -22,24 +23,32 @@ const (
 	httpReadyInterval  = 200 * time.Millisecond
 	httpProbeTimeout   = 3 * time.Second
 	defaultHTTPTimeout = 2 * time.Minute
+	bgExitTailBytes    = 400
 )
 
+type procOutput interface {
+	Output() (stdout, stderr []byte)
+}
+
 type bgProcess struct {
-	argv   []string
-	proc   RunningProc
-	cancel context.CancelFunc
-	done   chan struct{}
+	argv    []string
+	logPath string
+	proc    RunningProc
+	cancel  context.CancelFunc
+	done    chan struct{}
 
 	exitMu  sync.Mutex
 	exitErr error
+	logMu   sync.Mutex
 }
 
-func newBGProcess(argv []string, proc RunningProc, cancel context.CancelFunc) *bgProcess {
+func newBGProcess(argv []string, logPath string, proc RunningProc, cancel context.CancelFunc) *bgProcess {
 	p := &bgProcess{
-		argv:   append([]string(nil), argv...),
-		proc:   proc,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		argv:    append([]string(nil), argv...),
+		logPath: logPath,
+		proc:    proc,
+		cancel:  cancel,
+		done:    make(chan struct{}),
 	}
 	if proc == nil {
 		close(p.done)
@@ -50,9 +59,67 @@ func newBGProcess(argv []string, proc RunningProc, cancel context.CancelFunc) *b
 		p.exitMu.Lock()
 		p.exitErr = err
 		p.exitMu.Unlock()
+		p.flushLog()
 		close(p.done)
 	}()
 	return p
+}
+
+func (p *bgProcess) flushLog() {
+	if p == nil || p.logPath == "" {
+		return
+	}
+	po, ok := p.proc.(procOutput)
+	if !ok {
+		return
+	}
+	stdout, stderr := po.Output()
+	if len(stdout) == 0 && len(stderr) == 0 {
+		return
+	}
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
+	writeScrubbedLog(p.logPath, p.argv, stdout, stderr)
+}
+
+func (p *bgProcess) outputTail() string {
+	if p == nil {
+		return ""
+	}
+	po, ok := p.proc.(procOutput)
+	if !ok {
+		return ""
+	}
+	stdout, stderr := po.Output()
+	raw := strings.TrimSpace(string(stderr))
+	if raw == "" {
+		raw = strings.TrimSpace(string(stdout))
+	}
+	if raw == "" {
+		return ""
+	}
+	raw = scrubLogText(raw)
+	raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r", " "), "\n", " | ")
+	if len(raw) > bgExitTailBytes {
+		i := len(raw) - bgExitTailBytes
+		for i < len(raw) && !utf8.RuneStart(raw[i]) {
+			i++
+		}
+		raw = raw[i:]
+	}
+	return raw
+}
+
+func (p *bgProcess) exitSummary(err error) string {
+	cmd := scrubLogText(firstArg(p.argv))
+	msg := fmt.Sprintf("%s exited with status 0", cmd)
+	if err != nil {
+		msg = fmt.Sprintf("%s exited: %s", cmd, scrubLogText(err.Error()))
+	}
+	if tail := p.outputTail(); tail != "" {
+		msg += " (output: " + tail + ")"
+	}
+	return msg
 }
 
 func (p *bgProcess) exited() (bool, error) {
@@ -85,6 +152,7 @@ func (p *bgProcess) stop(ctx context.Context) {
 	case <-ctx.Done():
 		p.forceKill()
 	}
+	p.flushLog()
 	if p.cancel != nil {
 		p.cancel()
 	}
@@ -170,11 +238,12 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 			cleanup()
 			return fmt.Errorf("target start command %d (%s): %s", i+1, scrubLogText(firstArg(argv)), scrubLogText(err.Error()))
 		}
+		var logPath string
 		if verifyDir != "" {
-			logPath := filepath.Join(verifyDir, "logs", fmt.Sprintf("start-%d.log", i+1))
+			logPath = filepath.Join(verifyDir, "logs", fmt.Sprintf("start-%d.log", i+1))
 			writeScrubbedLog(logPath, argv, []byte("started in background\n"), nil)
 		}
-		started = append(started, newBGProcess(argv, proc, bgCancel))
+		started = append(started, newBGProcess(argv, logPath, proc, bgCancel))
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -190,6 +259,18 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 	s.bgProcs = started
 	s.mu.Unlock()
 	return nil
+}
+
+// FlushBackgroundLogs writes any captured stdout/stderr from running background
+// target processes to their start-N.log files before artifact collection or
+// failure feedback reads them.
+func (s *Session) FlushBackgroundLogs() {
+	s.mu.Lock()
+	procs := append([]*bgProcess(nil), s.bgProcs...)
+	s.mu.Unlock()
+	for _, p := range procs {
+		p.flushLog()
+	}
 }
 
 func (s *Session) isClosed() bool {
@@ -217,11 +298,7 @@ func (s *Session) watchBGProcExit(ctx context.Context) (context.Context, func(),
 			select {
 			case <-proc.done:
 				_, err := proc.exited()
-				cmd := scrubLogText(firstArg(proc.argv))
-				msg := fmt.Sprintf("%s exited with status 0", cmd)
-				if err != nil {
-					msg = fmt.Sprintf("%s exited: %s", cmd, scrubLogText(err.Error()))
-				}
+				msg := proc.exitSummary(err)
 				mu.Lock()
 				if !exited {
 					exited = true
@@ -371,11 +448,7 @@ func (s *Session) anyBGProcExited() (bool, string) {
 	s.mu.Unlock()
 	for _, p := range procs {
 		if done, err := p.exited(); done {
-			cmd := scrubLogText(firstArg(p.argv))
-			if err != nil {
-				return true, fmt.Sprintf("%s exited: %s", cmd, scrubLogText(err.Error()))
-			}
-			return true, fmt.Sprintf("%s exited with status 0", cmd)
+			return true, p.exitSummary(err)
 		}
 	}
 	return false, ""
