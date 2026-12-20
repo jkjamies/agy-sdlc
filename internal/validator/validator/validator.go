@@ -101,17 +101,18 @@ type Validator struct {
 	SeedPatch         []byte
 	SeedPatchVerified bool
 
-	OnSeedInvalidated   func()
-	Exec                func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
-	StageLocalLog       func(logName string) (tail, stagedPath string)
-	StageReviewDiff     func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
-	StageVerifyFeedback func(res uiverify.Result) []string
-	OpenLog             func(name string) (*os.File, error)
-	Now                 func() time.Time
-	Sleep               func(ctx context.Context, d time.Duration) error
-	Fence               func(label string) string
-	OnProgress          func(force bool, fn func(*task.Progress))
-	OnReviewEvent       func(ev coderabbit.Event)
+	OnSeedInvalidated     func()
+	Exec                  func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
+	StageLocalLog         func(logName string) (tail, stagedPath string)
+	StageReviewDiff       func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
+	StageVerifyFeedback   func(res uiverify.Result) []string
+	ReadVerifyDiagnostics func() string
+	OpenLog               func(name string) (*os.File, error)
+	Now                   func() time.Time
+	Sleep                 func(ctx context.Context, d time.Duration) error
+	Fence                 func(label string) string
+	OnProgress            func(force bool, fn func(*task.Progress))
+	OnReviewEvent         func(ev coderabbit.Event)
 
 	checkFixes          int
 	verifyFixes         int

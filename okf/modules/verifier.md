@@ -48,7 +48,8 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
     origin confinement, embedded `playwright_replay.mjs` Node runner with
     `context.route("**/*", ...)` SSRF origin blocking and exit-code `2`
     `ErrReplayInfra` classification, `secretscan` + URL query/userinfo-scrubbed
-    `logs/browser-diagnostics.json`, and `@playwright/mcp` prompt hints).
+    `logs/browser-diagnostics.json`, and `@playwright/mcp` prompt hints noting that `browser_take_screenshot`
+    returns images inline without duplicate `read_file` calls).
     `SessionConfig` also accepts optional `ProviderImpl` and `PlatformImpl`
     overrides for custom or future stacks without changing `Session` or
     `Verifier`.
@@ -70,10 +71,12 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
   element-wise and writing [secretscan](/modules/secretscan.md)-scrubbed logs
   under `<verifyDir>/logs/`. On `BackgroundStartPlatform` targets (`web`),
   `PrepareTarget` stops prior background servers before rebuilding, launches
-  `start` commands in the background under a session-owned context, and waits
-  for `ready_check` or a built-in no-redirect HTTP readiness probe (aborting
-  immediately if a server process exits early and cleaning up on failure or
-  timeout).
+  `start` commands in the background under a session-owned context with bounded
+  `stdout`/`stderr` capture flushed into `logs/start-N.log` (on exit, stop, and
+  `FlushBackgroundLogs` before artifact collection), and waits for `ready_check`
+  or a built-in no-redirect HTTP readiness probe (aborting immediately if a
+  server process exits early, including a bounded scrubbed output tail, and
+  cleaning up on failure or timeout).
 - **Harness-owned media capture & artifact collection (`WarmupDriver`,
   `StartRecording`, `StopRecording`, `CaptureScreenshot`, `CollectArtifacts`,
   `CollectArtifactsWithProvider`):** pre-warms the provider driver once per
@@ -94,7 +97,8 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
 - **Blind MCP turn & flow replay (`RunMCPTurn`, `ReplayFlow`):** runs a fresh
   headless [agy](/modules/agy.md) turn using `agy.VerifySettingsWithOptions` (exact
   `mcp(<server>/<tool>)` allowlist plus exact `execute_url(<host[:port]>)`
-  allows derived from `uiverify.EffectiveAllowedOrigins` on web sessions; when
+  allows derived from `uiverify.EffectiveAllowedOrigins` on web sessions;
+  threads optional `TurnRequest.ConversationID` into `runner.RunTurnOpts`; when
   `AllowReadWorkDir` is enabled, runs in an ephemeral `0700` working directory
   guaranteed outside state/work roots and granted read-only so the verifier can
   visually inspect screenshots it captures alongside any validated `0400` staged
@@ -126,26 +130,32 @@ and target instructions from `Session.PromptHints()`, and skipping
   `Session.ValidateFlow`, writes the provider's repro flow file into
   `<reproDir>`, and runs a deterministic plain-Go `Session.ReplayFlow` that
   **must fail (Red)** to set `ReplayConfirmedRed: true` (retrying at most once
-  if the flow passes or fails safety validation, downgrading to `not_reproduced`
-  if still Green/invalid, downgrading to `unverifiable` on
-  `driver.ErrReplayInfra` or context cancellation, and keeping
-  `ReplayConfirmedRed: false` with a warning when `driver.ErrUnsupported` is
-  returned). Providers with an empty
+  while preserving `ConversationID` and sending a concise flow-repair prompt
+  when Attempt 1 returned one, downgrading to `not_reproduced` if still
+  Green/invalid, downgrading to `unverifiable` on `driver.ErrReplayInfra` or
+  context cancellation, and keeping `ReplayConfirmedRed: false` with a warning
+  when `driver.ErrUnsupported` is returned). Providers with an empty
   `DefaultReproFlowFile()` record `reproduced` without deterministic flow
   replay (`ReplayConfirmedRed: false`). Target metadata (`AppID`, `URL`,
   `Device.ID`) is [secretscan](/modules/secretscan.md)-scrubbed before prompt
-  interpolation, and `repro.json` is written atomically (`0600`). Both
-  `Verifier.Reproduce` and `Verifier.Verify` pass `MaxDuration: req.Timeout`
-  with `Timeout: 0` so `driver` enforces its `5m` sliding inactivity timeout
-  inside the overall turn ceiling.
+  interpolation, `FlushBackgroundLogs()` runs before `CollectArtifacts`, and
+  `repro.json` is written atomically (`0600`). Both `Verifier.Reproduce` and
+  `Verifier.Verify` pass `MaxDuration: req.Timeout` with `Timeout: 0` so
+  `driver` enforces its `5m` sliding inactivity timeout inside the overall turn
+  ceiling.
 - **Post-edit blind UI verification (`Verifier.Verify`, `phase: "verify"`):**
   builds a blind prompt fencing only sanitized ticket metadata, the frozen
   upfront `uiverify.Plan`, optional PR fix-round `ReviewDeltas`, and—when a
   confirmed `ReproFlow` exists—the deterministic `REPRO-REPLAY` result of
   replaying the provider's repro flow on the patched target in the same session
-  (never git diffs, `agent_summary`, or repo code paths). Distinguishes real
-  regressions (`failed`) from intentional selector/UI drift
-  (`passed_with_deviation` with explanation), drops hallucinated evidence paths
-  with warnings, scrubs target metadata and prose with
+  (never git diffs, `agent_summary`, or repo code paths). When the plan has a
+  single `bug_repro` scenario, `len(ReviewDeltas) == 0`, and deterministic
+  replay passes (Red → Green), `canFastPathReplay` skips the LLM MCP turn and
+  records `StatusPassed` directly with zero `agy.Usage`; for multi-scenario
+  plans or review deltas, the prompt instructs the verifier to focus MCP
+  exploration on the remaining items. Distinguishes real regressions (`failed`)
+  from intentional selector/UI drift (`passed_with_deviation` with explanation),
+  drops hallucinated evidence paths with warnings, flushes background logs
+  before `CollectArtifacts`, scrubs target metadata and prose with
   [secretscan](/modules/secretscan.md), and writes `verification.json`
   atomically (`0600`).

@@ -379,7 +379,7 @@ func TestWebServerEdgeCasesAndHelpers(t *testing.T) {
 	// Stubborn process ignoring SIGTERM is forcefully killed when stop ctx is canceled.
 	stubborn := &stubbornBGProc{waitCh: make(chan error, 1)}
 	var cancelCalled atomic.Bool
-	bp := newBGProcess([]string{"node", "srv.js"}, stubborn, func() { cancelCalled.Store(true) })
+	bp := newBGProcess([]string{"node", "srv.js"}, "", stubborn, func() { cancelCalled.Store(true) })
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
 	bp.stop(canceledCtx)

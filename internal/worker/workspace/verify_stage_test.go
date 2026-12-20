@@ -105,3 +105,66 @@ func TestStageReproScreenshotsAndArchiveReproDir(t *testing.T) {
 		t.Fatalf("archived bug.png missing: %v", err)
 	}
 }
+
+func TestReadVerifyDiagnostics(t *testing.T) {
+	verifyOut := t.TempDir()
+	logsDir := filepath.Join(verifyOut, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadVerifyDiagnostics(verifyOut); got != "" {
+		t.Fatalf("empty verify dir diagnostics = %q, want empty", got)
+	}
+	diagJSON := `{
+		"target_url": "http://127.0.0.1:3000",
+		"page_errors": ["TypeError: Cannot read properties of null"],
+		"console_errors": ["hydration mismatch"],
+		"failed_requests": [{"status":500,"method":"POST","url":"http://127.0.0.1:3000/api/save","failure":"Internal Server Error"}],
+		"blocked_requests": [{"method":"GET","url":"http://169.254.169.254/latest","failure":"origin_blocked"}]
+	}`
+	if err := os.WriteFile(filepath.Join(logsDir, "browser-diagnostics.json"), []byte(diagJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Placeholder start log is ignored; real start log with secret is redacted.
+	if err := os.WriteFile(filepath.Join(logsDir, "start-1.log"), []byte("$ npm start\n--- stdout ---\nstarted in background\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "start-2.log"), []byte("$ node api.js\n--- stderr ---\nEADDRINUSE port 3001\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadVerifyDiagnostics(verifyOut)
+	for _, want := range []string{"TypeError: Cannot read properties of null", "hydration mismatch", "network: 500 POST", "blocked: GET", "origin_blocked", "EADDRINUSE port 3001"} {
+		if !containsStr(got, want) {
+			t.Errorf("ReadVerifyDiagnostics missing %q in:\n%s", want, got)
+		}
+	}
+	if containsStr(got, "start-1.log") || containsStr(got, "started in background") {
+		t.Errorf("expected placeholder start-1.log skipped, got:\n%s", got)
+	}
+	// Symlink escape must not be read.
+	outside := filepath.Join(t.TempDir(), "secret.log")
+	_ = os.WriteFile(outside, []byte("OUTSIDE_DATA"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(logsDir, "start-3.log"))
+	if containsStr(ReadVerifyDiagnostics(verifyOut), "OUTSIDE_DATA") {
+		t.Fatal("ReadVerifyDiagnostics followed symlink outside verify dir")
+	}
+	// Secret inside start log is redacted.
+	_ = os.WriteFile(filepath.Join(logsDir, "start-4.log"), []byte("token=ghp_123456789012345678901234567890123456"), 0o600)
+	gotSec := ReadVerifyDiagnostics(verifyOut)
+	if containsStr(gotSec, "ghp_123456789012345678901234567890123456") || !containsStr(gotSec, "REDACTED") {
+		t.Fatalf("expected secret redacted in start-4.log, got:\n%s", gotSec)
+	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(sub) > 0 && len(s) >= len(sub) && indexStr(s, sub) >= 0
+}
+
+func indexStr(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

@@ -169,8 +169,11 @@ func TestGlobalConfigAndLimits(t *testing.T) {
 	if err := def.Validate(); err != nil {
 		t.Fatalf("default GlobalConfig.Validate() = %v", err)
 	}
-	if def.EffectiveMCPServer() != DefaultMCPServer || def.EffectiveDefaultMode() != ModeGate || !def.EffectiveRecordVideo() {
+	if def.EffectiveMCPServer() != DefaultMCPServer || def.EffectiveDefaultMode() != ModeGate || def.EffectiveRecordVideo() {
 		t.Fatalf("unexpected defaults: %+v", def)
+	}
+	if def.EffectiveRecordVideoForAttempt(1) || !def.EffectiveRecordVideoForAttempt(2) {
+		t.Fatalf("expected failures-only retry video recording when unset")
 	}
 	tools := def.EffectiveTools("")
 	if len(tools) != len(DefaultMaestroTools) || tools[0] != "maestro/list_devices" {
@@ -186,6 +189,10 @@ func TestGlobalConfigAndLimits(t *testing.T) {
 	}
 
 	f := false
+	tr := true
+	if !(GlobalConfig{RecordVideo: &tr}).EffectiveRecordVideoForAttempt(1) {
+		t.Fatal("expected explicit RecordVideo=true to record on attempt 1")
+	}
 	custom := GlobalConfig{
 		MCPServer:    "maestro-local",
 		AllowedTools: []string{"inspect_screen", "maestro-local/run"},
@@ -201,7 +208,7 @@ func TestGlobalConfigAndLimits(t *testing.T) {
 	if err := custom.Validate(); err != nil {
 		t.Fatalf("custom.Validate() = %v", err)
 	}
-	if custom.EffectiveRecordVideo() || custom.EffectiveDefaultMode() != ModeAdvisory {
+	if custom.EffectiveRecordVideo() || custom.EffectiveRecordVideoForAttempt(2) || custom.EffectiveDefaultMode() != ModeAdvisory {
 		t.Fatal("expected RecordVideo false and advisory mode")
 	}
 	if got := (GlobalConfig{AllowedTools: []string{"  ", "run"}}).EffectiveTools(""); len(got) != 1 || got[0] != "maestro/run" {

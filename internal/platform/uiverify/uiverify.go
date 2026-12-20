@@ -170,9 +170,22 @@ func (g GlobalConfig) EffectiveTools(serverOverride string) []string {
 	return g.EffectiveToolsFor(ProviderMaestro, serverOverride)
 }
 
-// EffectiveRecordVideo reports whether video recording is enabled by default.
+// EffectiveRecordVideo reports whether video recording is explicitly enabled
+// by default. When unset, recording defaults to off (see
+// EffectiveRecordVideoForAttempt for failures-only retry recording).
 func (g GlobalConfig) EffectiveRecordVideo() bool {
-	return g.RecordVideo == nil || *g.RecordVideo
+	return g.RecordVideo != nil && *g.RecordVideo
+}
+
+// EffectiveRecordVideoForAttempt reports whether video recording should run
+// for the given 1-based verification attempt. Explicit true/false settings
+// always win; when unset, recording activates automatically on retry attempts
+// (attempt > 1) so passing first attempts avoid video overhead.
+func (g GlobalConfig) EffectiveRecordVideoForAttempt(attempt int) bool {
+	if g.RecordVideo != nil {
+		return *g.RecordVideo
+	}
+	return attempt > 1
 }
 
 // EffectiveDefaultMode returns g.DefaultMode or ModeGate when unset.

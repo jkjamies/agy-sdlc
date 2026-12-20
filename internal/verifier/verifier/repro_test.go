@@ -332,7 +332,7 @@ func TestVerifyReplaysReproFlowRedToGreenAndHandlesDrift(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify with ReproFlow pass = %v", err)
 	}
-	if resp.Result.ReproReplayStatus != uiverify.ReplayStatusPassed || !strings.Contains(sawPrompt, "REPRO-REPLAY-TEST") {
+	if resp.Result.ReproReplayStatus != uiverify.ReplayStatusPassed || !strings.Contains(sawPrompt, "REPRO-REPLAY-TEST") || !strings.Contains(sawPrompt, "focus your live MCP exploration") {
 		t.Fatalf("replayStatus=%q prompt=%s", resp.Result.ReproReplayStatus, sawPrompt)
 	}
 
@@ -602,5 +602,66 @@ func TestReproduceEdgeCasesAndHelpers(t *testing.T) {
 	}
 	if !isReplayInfraErr(&os.PathError{Op: "open", Path: "x", Err: errors.New("other")}) {
 		t.Fatal("isReplayInfraErr(*os.PathError) = false, want true")
+	}
+}
+
+type convRecordingSession struct {
+	Session
+	cids    []string
+	prompts []string
+	call    int
+}
+
+func (s *convRecordingSession) RunMCPTurn(_ context.Context, req driver.TurnRequest) (driver.TurnResult, error) {
+	s.call++
+	s.cids = append(s.cids, req.ConversationID)
+	s.prompts = append(s.prompts, req.Prompt)
+	if s.call == 1 {
+		return driver.TurnResult{
+			Run: agy.Run{
+				Envelope: agy.Envelope{
+					ConversationID:   "conv-repro-1",
+					StructuredOutput: json.RawMessage(`{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["open"],"flow_yaml":""}`),
+				},
+			},
+		}, nil
+	}
+	return driver.TurnResult{
+		Run: agy.Run{
+			Envelope: agy.Envelope{
+				ConversationID:   "conv-repro-1",
+				StructuredOutput: json.RawMessage(`{"status":"not_reproduced","summary":"Done","observed":"Fixed","steps_tried":["open"]}`),
+			},
+		},
+	}, nil
+}
+
+func TestReproducePreservesConversationIDForRepairPrompt(t *testing.T) {
+	baseCfg := makeSessionConfig(t, `{}`, nil, "")
+	baseCfg.Provider = uiverify.ProviderMaestro
+	baseCfg.Platform = uiverify.PlatformIOS
+	sess, err := driver.OpenSession(t.Context(), baseCfg)
+	if err != nil {
+		t.Fatalf("OpenSession = %v", err)
+	}
+	defer sess.Close(t.Context())
+	rec := &convRecordingSession{Session: sess}
+	_, err = (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-99",
+		TicketTitle: "Empty flow retry",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     rec,
+	})
+	if err != nil {
+		t.Fatalf("Reproduce = %v", err)
+	}
+	if len(rec.cids) != 2 || rec.cids[0] != "" || rec.cids[1] != "conv-repro-1" {
+		t.Fatalf("ConversationIDs = %v, want [\"\" \"conv-repro-1\"]", rec.cids)
+	}
+	if !strings.Contains(rec.prompts[1], "repair ONLY the flow/verdict") {
+		t.Fatalf("expected concise repair prompt on attempt 2, got:\n%s", rec.prompts[1])
 	}
 }

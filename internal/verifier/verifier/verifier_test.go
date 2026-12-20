@@ -3,6 +3,7 @@ package verifier
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -533,5 +534,53 @@ func TestVerifyAndReproUseSlidingInactivityTimeout(t *testing.T) {
 	}
 	if reproRunner.Timeout != 5*time.Minute || reproRunner.MaxDuration != 15*time.Minute {
 		t.Fatalf("Reproduce runner Timeout=%s MaxDuration=%s, want 5m and 15m", reproRunner.Timeout, reproRunner.MaxDuration)
+	}
+}
+
+func TestVerifyFastPathSingleBugReproReplay(t *testing.T) {
+	validFlow := "appId: com.example.app\n---\n- launchApp\n- assertVisible: Fixed\n"
+	singleBugPlan := &uiverify.Plan{
+		Summary: "Bug fix repro",
+		Scenarios: []uiverify.Scenario{{
+			ID:       "V1",
+			Title:    "Repro bug",
+			Kind:     uiverify.ScenarioBugRepro,
+			Steps:    []string{"Open app"},
+			Expected: []string{"Fixed"},
+		}},
+	}
+	calledLLM := false
+	scfg := makeSessionConfig(t, `{}`, nil, "")
+	origExec := scfg.Exec
+	scfg.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
+		if len(argv) >= 2 && argv[0] == "maestro" && slices.Contains(argv, "test") {
+			return []byte("Flow passed"), nil, nil
+		}
+		return origExec(ctx, dir, env, argv)
+	}
+	scfg.RunAgy = func(_ context.Context, _ agy.Runner, _, _ string) (agy.Run, error) {
+		calledLLM = true
+		return agy.Run{}, errors.New("should not run LLM turn")
+	}
+
+	resp, err := (Verifier{SessionConfig: scfg}).Verify(t.Context(), Request{
+		Plan:        singleBugPlan,
+		ReproFlow:   validFlow,
+		CheckoutDir: t.TempDir(),
+		VerifyDir:   t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil {
+		t.Fatalf("Verify fast-path = %v", err)
+	}
+	if calledLLM {
+		t.Fatal("expected fast-path single bug_repro replay to skip RunMCPTurn")
+	}
+	if resp.Result.Status != uiverify.StatusPassed || resp.Result.ReproReplayStatus != uiverify.ReplayStatusPassed || resp.Usage.InputTokens != 0 {
+		t.Fatalf("unexpected fast-path result: %+v usage=%+v", resp.Result, resp.Usage)
+	}
+	if canFastPathReplay(singleBugPlan, []string{"delta"}, uiverify.ReplayStatusPassed) {
+		t.Fatal("must not fast-path when review deltas are present")
 	}
 }

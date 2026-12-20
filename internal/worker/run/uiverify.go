@@ -82,7 +82,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 	}
 
 	model := cmp.Or(u.t.VerifyModel, uv.Model, task.DefaultVerifyModel)
-	recordVideo := u.global.EffectiveRecordVideo()
+	recordVideo := u.global.EffectiveRecordVideoForAttempt(req.Attempt)
 	if uv.RecordVideo != nil {
 		recordVideo = *uv.RecordVideo
 	}

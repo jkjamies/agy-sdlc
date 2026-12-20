@@ -91,11 +91,12 @@ type Triage struct {
 // plan and open questions with the inspected checkout commit, verified
 // symbol-anchored target hints, and optional upfront UI verification plan.
 type PlanResult struct {
-	Plan             string
-	Questions        []string
-	PlanBaseSHA      string
-	Targets          []task.PlanTarget
-	VerificationPlan *uiverify.Plan
+	Plan                   string
+	Questions              []string
+	PlanBaseSHA            string
+	Targets                []task.PlanTarget
+	VerificationPlan       *uiverify.Plan
+	VerificationSkipReason string
 }
 
 type rawPlanTarget struct {

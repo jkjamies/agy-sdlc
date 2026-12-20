@@ -314,17 +314,18 @@ func (a *Agy) TargetPlanStage(ctx context.Context, in Input) (PlanResult, *Stage
 		if perr != nil {
 			return perr
 		}
-		vp, verr := parseVerificationPlan(raw, cfg.UIVerify.Enabled())
+		vp, skipReason, verr := parseVerificationPlan(raw, cfg.UIVerify.Enabled())
 		if verr != nil {
 			return verr
 		}
 		targets := resolvePlanTargets(ctx, repo, baseSHA, rawTargets)
 		out = PlanResult{
-			Plan:             plan,
-			Questions:        questions,
-			PlanBaseSHA:      baseSHA,
-			Targets:          targets,
-			VerificationPlan: vp,
+			Plan:                   plan,
+			Questions:              questions,
+			PlanBaseSHA:            baseSHA,
+			Targets:                targets,
+			VerificationPlan:       vp,
+			VerificationSkipReason: skipReason,
 		}
 		return nil
 	})

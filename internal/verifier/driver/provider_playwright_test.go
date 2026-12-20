@@ -368,7 +368,7 @@ func TestPlaywrightProviderEdgeCases(t *testing.T) {
 	if got := (&Session{provider: maestroProvider{}}).NormalizeReproFlow("appId: x"); got != "appId: x" {
 		t.Fatalf("Maestro NormalizeReproFlow = %q", got)
 	}
-	if got := newBGProcess([]string{"node"}, nil, nil); got == nil {
+	if got := newBGProcess([]string{"node"}, "", nil, nil); got == nil {
 		t.Fatal("newBGProcess(nil) returned nil")
 	}
 
@@ -639,5 +639,70 @@ func TestRunMCPTurnPlaywrightSyncsWebMVideo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(verifyDir2, "recording.webm")); !os.IsNotExist(err) {
 		t.Fatal("expected recording.webm NOT synced when harnessRecorded=true")
+	}
+}
+
+func TestPlaywrightPromptHintsNoDuplicateScreenshotRead(t *testing.T) {
+	t.Parallel()
+	hints := (playwrightProvider{}).PromptHints()
+	if !strings.Contains(hints.VerifyEvidence, "do not call `read_file`") {
+		t.Fatalf("VerifyEvidence should forbid duplicate read_file on inline screenshot:\n%s", hints.VerifyEvidence)
+	}
+	if !strings.Contains(hints.ReproEvidence, "do not call `read_file`") {
+		t.Fatalf("ReproEvidence should forbid duplicate read_file on inline screenshot:\n%s", hints.ReproEvidence)
+	}
+}
+
+func TestDefaultStartCapturesBackgroundOutput(t *testing.T) {
+	t.Parallel()
+	verifyDir := t.TempDir()
+	logsDir := filepath.Join(verifyDir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	proc, err := defaultStart(t.Context(), verifyDir, nil, []string{"sh", "-c", "echo boot-ok; echo err-line >&2; sleep 0.1"})
+	if err != nil {
+		t.Fatalf("defaultStart = %v", err)
+	}
+	logPath := filepath.Join(logsDir, "start-1.log")
+	bg := newBGProcess([]string{"sh"}, logPath, proc, func() {})
+	<-bg.done
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read start-1.log: %v", err)
+	}
+	text := string(data)
+	if !strings.Contains(text, "boot-ok") || !strings.Contains(text, "err-line") {
+		t.Fatalf("start-1.log missing captured output:\n%s", text)
+	}
+	if tail := bg.outputTail(); !strings.Contains(tail, "err-line") {
+		t.Fatalf("outputTail = %q, want stderr tail", tail)
+	}
+	if sum := bg.exitSummary(errors.New("exit status 2")); !strings.Contains(sum, "exit status 2") || !strings.Contains(sum, "err-line") {
+		t.Fatalf("exitSummary = %q", sum)
+	}
+	sess := &Session{bgProcs: []*bgProcess{bg, newBGProcess([]string{"noop"}, logPath, nil, nil)}}
+	sess.FlushBackgroundLogs()
+	var nilProc *osRunningProc
+	if o, e := nilProc.Output(); o != nil || e != nil {
+		t.Fatalf("nil osRunningProc.Output = %v, %v", o, e)
+	}
+	var nilBG *bgProcess
+	nilBG.flushLog()
+	if nilBG.outputTail() != "" {
+		t.Fatal("nil bgProcess.outputTail should be empty")
+	}
+	if sum := newBGProcess([]string{"noop"}, "", nil, nil).exitSummary(nil); !strings.Contains(sum, "status 0") {
+		t.Fatalf("noop exitSummary = %q", sum)
+	}
+	// Stdout-only fallback and truncation in outputTail.
+	outProc, err := defaultStart(t.Context(), verifyDir, nil, []string{"sh", "-c", "printf '%500s' x"})
+	if err != nil {
+		t.Fatalf("defaultStart stdout-only = %v", err)
+	}
+	bgOut := newBGProcess([]string{"sh"}, "", outProc, func() {})
+	<-bgOut.done
+	if tail := bgOut.outputTail(); len(tail) > bgExitTailBytes {
+		t.Fatalf("expected outputTail truncated to %d bytes, got %d", bgExitTailBytes, len(tail))
 	}
 }

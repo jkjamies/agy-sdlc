@@ -280,8 +280,72 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
+	var turnRes driver.TurnResult
+	var turnErr error
+	var usage agy.Usage
+	var res uiverify.Result
+
+	if canFastPathReplay(plan, req.ReviewDeltas, replayStatus) {
+		if warn := rec.startWarning(); warn != "" {
+			warnings = append(warnings, warn)
+		}
+		if rec.wasStarted() {
+			if err := sess.StopRecording(ctx); err != nil {
+				warnings = append(warnings, "stop video recording: "+scrubLine(err.Error()))
+			}
+		}
+		if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "after.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
+			warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
+		}
+		if flusher, ok := sess.(interface{ FlushBackgroundLogs() }); ok {
+			flusher.FlushBackgroundLogs()
+		}
+		manifest, collectWarns, collectErr := sess.CollectArtifacts(req.VerifyDir, req.Limits, req.AllowRunScript)
+		if collectErr != nil {
+			warnings = append(warnings, "collect artifacts: "+scrubLine(collectErr.Error()))
+		}
+		warnings = append(warnings, collectWarns...)
+		elapsed := v.now().Sub(started)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		if ownedSession {
+			if err := sess.Close(ctx); err != nil {
+				warnings = append(warnings, "session close: "+scrubLine(err.Error()))
+			}
+		}
+		var evidence []string
+		for _, s := range manifest.Screenshots {
+			evidence = append(evidence, s.Path)
+		}
+		summary := replaySummary + "; skipped redundant LLM verification turn"
+		res = uiverify.Result{
+			Provider:           provider,
+			Platform:           sess.Platform(),
+			Phase:              uiverify.PhaseVerify,
+			Status:             uiverify.StatusPassed,
+			Summary:            scrubLine(summary),
+			ReproReplayStatus:  uiverify.ReplayStatusPassed,
+			ReproReplaySummary: replaySummary,
+			Criteria: []uiverify.CriterionVerdict{{
+				ID:            plan.Scenarios[0].ID,
+				Status:        uiverify.StatusPassed,
+				Observed:      replaySummary,
+				EvidenceFiles: evidence,
+			}},
+			Artifacts:      manifest,
+			Warnings:       scrubLines(warnings),
+			ModelID:        strings.TrimSpace(req.Model),
+			ElapsedSeconds: elapsed.Seconds(),
+		}
+		if err := writeVerificationJSON(filepath.Join(req.VerifyDir, "verification.json"), res); err != nil {
+			return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}, fmt.Errorf("write verification.json: %w", err)
+		}
+		return Response{Result: res, Elapsed: elapsed, Model: req.Model, Attempt: attempt}, nil
+	}
+
 	prompt := v.buildBlindPrompt(req, plan, sess, attempt, replayStatus, replaySummary, replayOutput, mcpVideoEnabled)
-	turnRes, turnErr := sess.RunMCPTurn(ctx, driver.TurnRequest{
+	turnRes, turnErr = sess.RunMCPTurn(ctx, driver.TurnRequest{
 		VerifyDir:        req.VerifyDir,
 		Prompt:           prompt,
 		SchemaJSON:       verdictJSONSchema,
@@ -310,6 +374,9 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	if err := sess.CaptureScreenshot(ctx, req.VerifyDir, "after.png"); err != nil && !errors.Is(err, driver.ErrUnsupported) {
 		warnings = append(warnings, "after screenshot unavailable: "+scrubLine(err.Error()))
 	}
+	if flusher, ok := sess.(interface{ FlushBackgroundLogs() }); ok {
+		flusher.FlushBackgroundLogs()
+	}
 
 	manifest, collectWarns, collectErr := sess.CollectArtifacts(req.VerifyDir, req.Limits, req.AllowRunScript)
 	if collectErr != nil {
@@ -317,7 +384,6 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 	}
 	warnings = append(warnings, collectWarns...)
 
-	var usage agy.Usage
 	if turnRes.Run.Envelope.Usage != nil {
 		usage = *turnRes.Run.Envelope.Usage
 	}
@@ -333,7 +399,7 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	res := v.evaluateTurn(evalInput{
+	res = v.evaluateTurn(evalInput{
 		req:           req,
 		plan:          plan,
 		provider:      provider,
@@ -359,6 +425,13 @@ func (v Verifier) Verify(ctx context.Context, req Request) (Response, error) {
 		Attempt: attempt,
 		Denied:  turnRes.Run.Denied,
 	}, nil
+}
+
+func canFastPathReplay(plan *uiverify.Plan, deltas []string, replayStatus string) bool {
+	if replayStatus != uiverify.ReplayStatusPassed || len(deltas) > 0 || plan == nil || len(plan.Scenarios) != 1 {
+		return false
+	}
+	return plan.Scenarios[0].Kind == uiverify.ScenarioBugRepro
 }
 
 type evalInput struct {
@@ -559,6 +632,9 @@ func (v Verifier) buildBlindPrompt(req Request, plan *uiverify.Plan, sess Sessio
 			b.WriteString(strings.TrimSpace(reproReplaySkippedSection))
 		} else {
 			b.WriteString(strings.TrimSpace(reproReplaySection))
+			if replayStatus == uiverify.ReplayStatusPassed {
+				b.WriteString("\nDeterministic replay already PASSED (Red -> Green) for the reproduced bug scenario—focus your live MCP exploration on the remaining scenarios and any review deltas instead of repeating the repro flow.")
+			}
 		}
 		b.WriteString("\n")
 		var rbody strings.Builder

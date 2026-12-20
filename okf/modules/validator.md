@@ -134,7 +134,8 @@ validator verification through typed values.
    publishable `KindPass` (`ReadyForPR` or `Unreviewed`)—other than the clean
    3-way merge fast path (`CleanMerge: true`), which returns before review and
    skips UI verification—`UIVerifier` is wired, `Config.UIVerify.Enabled()`, and
-   `Task.VerificationPlan != nil`, runs the post-edit blind UI verification flow
+   `Task.VerificationPlan != nil` (skipping `KindResolve` fix rounds when `ui_verify.ui_paths` is set and the round's diff touches only non-UI files), runs the post-edit blind UI verification flow
+   and appends bounded, secret-scrubbed `browser-diagnostics.json` / `start-*.log` output from `ReadVerifyDiagnostics` into failure feedback.
    ([verifier](/modules/verifier.md)) on the reviewed, settled code (avoiding
    duplicate simulator builds when CodeRabbit flags code issues first), updating
    `StageVerify` progress, passing `KindResolve` review deltas from `PR.Threads`

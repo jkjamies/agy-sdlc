@@ -42,6 +42,9 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 	if v.UIVerifier == nil || uv == nil || !uv.Enabled() || v.Task.VerificationPlan == nil {
 		return nil
 	}
+	if v.Task.Kind == task.KindResolve && len(uv.UIPaths) > 0 && len(files) > 0 && !uv.MatchesAnyUIPath(files) {
+		return nil
+	}
 
 	attempt := v.verifyFixes + 1
 	v.updateProgress(true, func(p *task.Progress) {
@@ -262,6 +265,16 @@ func (v *Validator) buildUIVerifyFeedback(res uiverify.Result, stagedShots []str
 		body.WriteString("\nRead-only failure screenshots you may inspect with read_file:\n")
 		for _, p := range stagedShots {
 			fmt.Fprintf(&body, "- %s\n", p)
+		}
+	}
+	if v.ReadVerifyDiagnostics != nil {
+		if diag := strings.TrimSpace(v.ReadVerifyDiagnostics()); diag != "" {
+			if rules := secretscan.Found(diag); len(rules) > 0 {
+				diag = "[REDACTED: " + strings.Join(rules, ",") + "]"
+			}
+			body.WriteString("\nBrowser & server diagnostics:\n")
+			body.WriteString(diag)
+			body.WriteByte('\n')
 		}
 	}
 	_, fenced := v.feedback().Fenced("UI-VERIFY-FAILURES", body.String())

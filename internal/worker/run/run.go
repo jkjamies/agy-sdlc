@@ -282,6 +282,9 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		StageVerifyFeedback: func(res uiverify.Result) []string {
 			return workspace.StageVerifyScreenshots(filepath.Join(r.p.Out, "verify"), d.VerifyStageDir, res)
 		},
+		ReadVerifyDiagnostics: func() string {
+			return workspace.ReadVerifyDiagnostics(filepath.Join(r.p.Out, "verify"))
+		},
 		OpenLog:           r.ws.OpenLog,
 		Now:               d.Now,
 		Sleep:             r.sleep,

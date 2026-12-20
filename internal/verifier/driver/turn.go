@@ -156,7 +156,7 @@ func (s *Session) RunMCPTurn(ctx context.Context, req TurnRequest) (TurnResult, 
 		}
 		run, err = s.cfg.RunAgy(ctx, runner, turnDir, req.Prompt)
 	} else {
-		run, err = runner.RunTurnOpts(ctx, turnDir, req.Prompt, "", agy.TurnOpts{
+		run, err = runner.RunTurnOpts(ctx, turnDir, req.Prompt, req.ConversationID, agy.TurnOpts{
 			MaxDuration: maxDur,
 			Steps:       req.Steps,
 			OnProgress:  req.OnProgress,

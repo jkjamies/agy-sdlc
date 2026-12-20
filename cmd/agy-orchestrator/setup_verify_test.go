@@ -23,7 +23,7 @@ func TestSetupVerifierAndRepoVerifyStateAndErrors(t *testing.T) {
 
 	// Defaults in State() before any config is saved.
 	st := s.State()
-	if st.Verifier.DefaultMCPServer != uiverify.DefaultMCPServer || !st.Verifier.UsingDefaultTools || !st.Verifier.RecordVideo {
+	if st.Verifier.DefaultMCPServer != uiverify.DefaultMCPServer || !st.Verifier.UsingDefaultTools || st.Verifier.RecordVideo {
 		t.Fatalf("default Verifier state = %+v", st.Verifier)
 	}
 	if st.Agent.BuiltinVerify == "" {
