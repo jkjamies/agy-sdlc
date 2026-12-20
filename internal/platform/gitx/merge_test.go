@@ -566,3 +566,36 @@ func TestCommitPatchEnsureCommitAndPrepareSeedMergeFromShallowClone(t *testing.T
 		t.Fatalf("PrepareSeedMerge(protected conflict) = %+v, %v", protPrep, err)
 	}
 }
+
+func TestDiffTreePaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, _ := newRepo(t)
+	commit(t, r, "site.txt", "initial\n")
+	if _, err := r.DiffTreePaths(ctx, "not-a-sha", strings.Repeat("a", 40)); err == nil {
+		t.Fatal("DiffTreePaths(invalid from) succeeded, want error")
+	}
+	if _, err := r.DiffTreePaths(ctx, strings.Repeat("a", 40), "bad"); err == nil {
+		t.Fatal("DiffTreePaths(invalid to) succeeded, want error")
+	}
+	treeA, err := r.TreeSHA(ctx)
+	if err != nil {
+		t.Fatalf("TreeSHA(A) = %v", err)
+	}
+	if same, err := r.DiffTreePaths(ctx, treeA, treeA); err != nil || len(same) != 0 {
+		t.Fatalf("DiffTreePaths(same) = %v, %v; want nil, nil", same, err)
+	}
+	writeFile(t, filepath.Join(r.WorkTree, "added.txt"), "new\n")
+	writeFile(t, filepath.Join(r.WorkTree, "site.txt"), "changed\n")
+	treeB, err := r.TreeSHA(ctx)
+	if err != nil {
+		t.Fatalf("TreeSHA(B) = %v", err)
+	}
+	got, err := r.DiffTreePaths(ctx, treeA, treeB)
+	if err != nil {
+		t.Fatalf("DiffTreePaths(A, B) = %v", err)
+	}
+	if !slices.Equal(got, []string{"added.txt", "site.txt"}) {
+		t.Fatalf("DiffTreePaths(A, B) = %v; want [added.txt site.txt]", got)
+	}
+}

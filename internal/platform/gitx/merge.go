@@ -866,3 +866,29 @@ func (r Repo) stageIgnoredSyncPaths(ctx context.Context, env []string) error {
 	}
 	return nil
 }
+
+// DiffTreePaths returns the sorted unique repository-relative paths that differ
+// between fromTree and toTree without following renames.
+func (r Repo) DiffTreePaths(ctx context.Context, fromTree, toTree string) ([]string, error) {
+	if !objectName.MatchString(fromTree) || !objectName.MatchString(toTree) {
+		return nil, fmt.Errorf("diff trees: invalid object ID")
+	}
+	if fromTree == toTree {
+		return nil, nil
+	}
+	args := append(append([]string{"diff"}, diffArgs...), "--name-only", "-z", "--no-renames", fromTree, toTree, "--")
+	out, err := r.git(ctx, args...)
+	if err != nil {
+		return nil, fmt.Errorf("diff trees %s %s: %w", fromTree, toTree, err)
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	sort.Strings(paths)
+	return paths, nil
+}

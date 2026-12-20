@@ -518,22 +518,11 @@ func TestBaseSyncCleanMergeRunsChecksSkipsCodeRabbitAndAllowsUpstreamProtectedUp
 			"ci": func(t *testing.T, dir string) {
 				t.Helper()
 				setupCalls++
-				if setupCalls == 1 {
-					// Pre-merge Setup runs on clean HeadSHA BEFORE PrepareMerge materializes upstream tokens.ts.
-					if _, err := os.Stat(filepath.Join(dir, "tokens.ts")); !os.IsNotExist(err) {
-						t.Fatalf("tokens.ts already present during pre-merge Setup: %v", err)
-					}
-					write("node_modules/.cache/ready", "ok\n")(t, dir)
-					return
-				}
-				// Post-merge Setup refreshes dependencies once upstream tokens.ts is materialized,
-				// while preserving untracked caches from pre-merge Setup.
+				// Post-merge Setup runs once AFTER PrepareMerge materializes upstream tokens.ts.
 				if _, err := os.Stat(filepath.Join(dir, "tokens.ts")); err != nil {
 					t.Fatalf("tokens.ts missing during post-merge Setup: %v", err)
 				}
-				if b, err := os.ReadFile(filepath.Join(dir, "node_modules", ".cache", "ready")); err != nil || string(b) != "ok\n" {
-					t.Fatalf("pre-merge Setup cache missing in post-merge Setup: %q, %v", b, err)
-				}
+				write("node_modules/.cache/ready", "ok\n")(t, dir)
 				write("node_modules/.cache/refreshed", "synced\n")(t, dir)
 			},
 			"build": func(_ *testing.T, _ string) { checksRan = append(checksRan, "build") },
@@ -547,7 +536,7 @@ func TestBaseSyncCleanMergeRunsChecksSkipsCodeRabbitAndAllowsUpstreamProtectedUp
 			t.Helper()
 			cacheBytes, err := os.ReadFile(filepath.Join(dir, "node_modules", ".cache", "ready"))
 			if err != nil {
-				t.Fatalf("Setup artifact lost during PrepareMerge: %v", err)
+				t.Fatalf("Setup artifact missing before Round 1: %v", err)
 			}
 			sawSetupCache = string(cacheBytes)
 			refreshedBytes, err := os.ReadFile(filepath.Join(dir, "node_modules", ".cache", "refreshed"))
@@ -582,8 +571,8 @@ func TestBaseSyncCleanMergeRunsChecksSkipsCodeRabbitAndAllowsUpstreamProtectedUp
 	if len(reviewer.bases) != 0 || res.ReviewsUsed != 0 {
 		t.Fatalf("CodeRabbit reviewer called %d times (%d used) on clean 3-way merge; want 0", len(reviewer.bases), res.ReviewsUsed)
 	}
-	if strings.Join(checksRan, ",") != "build,a11y" || sawSetupCache != "ok\n" || sawPostMergeCache != "synced\n" || setupCalls != 2 {
-		t.Fatalf("checksRan = %v, sawSetupCache = %q, sawPostMergeCache = %q, setupCalls = %d; want build,a11y, preserved + refreshed cache, and 2 setup calls",
+	if strings.Join(checksRan, ",") != "build,a11y" || sawSetupCache != "ok\n" || sawPostMergeCache != "synced\n" || setupCalls != 1 {
+		t.Fatalf("checksRan = %v, sawSetupCache = %q, sawPostMergeCache = %q, setupCalls = %d; want build,a11y, refreshed cache, and 1 setup call",
 			checksRan, sawSetupCache, sawPostMergeCache, setupCalls)
 	}
 	if !strings.Contains(sawDiffB, "+hello") || !strings.Contains(sawDiffA, "+export const mode = 'light'") {
@@ -876,7 +865,7 @@ func TestBaseSyncRefreshesSetupAfterConflictedManifestResolution(t *testing.T) {
 
 	var setupCalls, buildCalls int
 	cs := checkScript{
-		fail: map[string][]int{"ci": {2}},
+		fail: map[string][]int{"ci": {1}},
 		effect: map[string]func(t *testing.T, dir string){
 			"ci": func(t *testing.T, dir string) {
 				t.Helper()
@@ -916,8 +905,8 @@ func TestBaseSyncRefreshesSetupAfterConflictedManifestResolution(t *testing.T) {
 	reviewer := &fakeReviewer{results: []string{clean}}
 
 	res, _ := runMergeSyncTask(t, tk, cfg, agent, reviewer, cs, nil)
-	if res.Outcome != task.ReadyForPR || setupCalls != 3 || buildCalls != 1 {
-		t.Fatalf("result = %+v, setupCalls = %d, buildCalls = %d; want ReadyForPR, 3 setup calls, 1 build call", res, setupCalls, buildCalls)
+	if res.Outcome != task.ReadyForPR || setupCalls != 2 || buildCalls != 1 {
+		t.Fatalf("result = %+v, setupCalls = %d, buildCalls = %d; want ReadyForPR, 2 setup calls, 1 build call", res, setupCalls, buildCalls)
 	}
 	if res.Rounds[0].Verdict != "setup failed after merge" || !strings.Contains(agent.prompts[1], "The check `npm ci` failed") {
 		t.Fatalf("round 1 = %+v, prompt 2 = %q", res.Rounds[0], agent.prompts[1])
@@ -999,10 +988,10 @@ func TestBaseSyncFailedSetupClearsTreeMarkerBeforeRetry(t *testing.T) {
 
 	var setupCalls, buildCalls int
 	cs := checkScript{
-		// Setup call 1 = initial pre-merge setup; call 2 = initial post-merge setup (succeeds on Tree_A);
-		// call 3 = Round 1 refreshMergeSetup on Tree_B (clobbers node_modules/.installed and fails);
-		// call 4 = Round 2 refreshMergeSetup after reverting back to Tree_A (must re-run because call 3 cleared mergeSetupTree).
-		fail: map[string][]int{"ci": {3}},
+		// Setup call 1 = initial post-merge setup (succeeds on Tree_A);
+		// call 2 = Round 1 refreshMergeSetup on Tree_B (clobbers node_modules/.installed and fails);
+		// call 3 = Round 2 refreshMergeSetup after reverting back to Tree_A (must re-run because call 2 cleared mergeSetupTree).
+		fail: map[string][]int{"ci": {2}},
 		effect: map[string]func(t *testing.T, dir string){
 			"ci": func(t *testing.T, dir string) {
 				t.Helper()
@@ -1031,8 +1020,8 @@ func TestBaseSyncFailedSetupClearsTreeMarkerBeforeRetry(t *testing.T) {
 	reviewer := &fakeReviewer{results: []string{clean}}
 
 	res, _ := runMergeSyncTask(t, tk, cfg, agent, reviewer, cs, nil)
-	if res.Outcome != task.ReadyForPR || setupCalls != 4 || buildCalls != 1 {
-		t.Fatalf("result = %+v, setupCalls = %d, buildCalls = %d; want ReadyForPR, 4 setup calls, 1 build call", res, setupCalls, buildCalls)
+	if res.Outcome != task.ReadyForPR || setupCalls != 3 || buildCalls != 1 {
+		t.Fatalf("result = %+v, setupCalls = %d, buildCalls = %d; want ReadyForPR, 3 setup calls, 1 build call", res, setupCalls, buildCalls)
 	}
 }
 
@@ -1086,13 +1075,13 @@ func TestMergeHelpersPresetDiffDirTimeoutManifestSymlinksAndProtectedSetup(t *te
 			"ci": func(t *testing.T, dir string) {
 				t.Helper()
 				protSetupCalls++
-				if protSetupCalls == 3 {
+				if protSetupCalls == 2 {
 					write(".github/workflows/check.yml", "tampered: true\n")(t, dir)
 				}
 			},
 		},
 	}
-	protAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "harmonized\n"), outcome: "done", threads: "[]"}}}
+	protAgent := &fakeAgent{t: t, steps: []step{{edit: write("deps.lock", "pkg@2.0.0\n"), outcome: "done", threads: "[]"}}}
 	resProt, _ := runMergeSyncTask(t, tkProt, cfg, protAgent, &fakeReviewer{results: []string{clean}}, csProt, nil)
 	if resProt.Outcome != task.NeedsHuman || !strings.Contains(resProt.Reason, "running setup after merge changed protected paths: .github/workflows/check.yml") {
 		t.Fatalf("protected setup edit result = %+v; want NeedsHuman on .github/workflows/check.yml", resProt)
@@ -1101,8 +1090,8 @@ func TestMergeHelpersPresetDiffDirTimeoutManifestSymlinksAndProtectedSetup(t *te
 	// 3. Exhausting max_check_fixes on refreshMergeSetup stops as NeedsHuman naming setup.
 	tkFail := tk
 	tkFail.ID = "demo-pr7-fail-setup"
-	csFail := checkScript{fail: map[string][]int{"ci": {3}}}
-	failAgent := &fakeAgent{t: t, steps: []step{{edit: write("site.txt", "harmonized\n"), outcome: "done", threads: "[]"}}}
+	csFail := checkScript{fail: map[string][]int{"ci": {2}}}
+	failAgent := &fakeAgent{t: t, steps: []step{{edit: write("deps.lock", "pkg@2.0.0\n"), outcome: "done", threads: "[]"}}}
 	resFail, _ := runMergeSyncTask(t, tkFail, cfg, failAgent, &fakeReviewer{results: []string{clean}}, csFail, nil)
 	if resFail.Outcome != task.NeedsHuman || !strings.Contains(resFail.Reason, "still failed setup `npm ci`") {
 		t.Fatalf("exhausted refreshMergeSetup result = %+v; want NeedsHuman naming npm ci", resFail)

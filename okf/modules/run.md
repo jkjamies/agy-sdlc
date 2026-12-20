@@ -74,9 +74,11 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
      preserving `out/` and `attempts/`) or `workspace.PrepareCleanDirs`
      (clearing checkout and non-`attempts` state), checks committed
      `EscapingSymlinksFold`, resolves `PlanTargets` drift via
-     `Workspace.ResolvePlanTargets` on `KindNew`, runs `Setup` (and
-     `Workspace.ApplySeed` on `task.Resume`, falling back from 3-way
-     `PrepareSeedMerge` to 2-way `InspectPatch` + `Apply`), and snapshots
+     `Workspace.ResolvePlanTargets` on `KindNew`, runs `Setup` (deferred until
+     after `PrepareMerge` on base syncs so early aborts run `0` setups; on
+     `task.Resume` non-merge-sync runs, anchors `Validator.MergeSetupTree`
+     after `Setup` succeeds, and runs `Workspace.ApplySeed` falling back from
+     3-way `PrepareSeedMerge` to 2-way `InspectPatch` + `Apply`), and snapshots
      hard-protected and review-held baselines via `validator.NewBaseline`
      (`r.base`).
    - Resolves the model via `agy.Resolve` in the task's state directory (never
@@ -90,7 +92,8 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
      [turn](/modules/turn.md).
    - Hands each completed turn to `r.val.VerifyRound`
      ([validator](/modules/validator.md)), which runs pre-check guards, repo
-     checks (with post-merge `Setup` refresh), post-check protected/held,
+     checks (with post-merge `Setup` refresh gated by `needsMergeSetupRefresh`
+     on manifests, lockfiles, and relative setup scripts), post-check protected/held,
      symlink, and added-credential repair loops, and the risk-tiered `0`-or-`1`
      local CodeRabbit CLI review pass.
    - Checks `shouldResetContext` when `VerifyRound` requests a retry: if the

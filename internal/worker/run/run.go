@@ -419,9 +419,18 @@ func (r *runner) execute(ctx context.Context) task.Result {
 		}
 	}
 
-	r.setStage(task.StageSetup, "")
-	if err := r.ws.RunSetup(ctx); err != nil {
-		return r.finish(task.Failed, err.Error())
+	if !r.ws.IsMergeSync() {
+		r.setStage(task.StageSetup, "")
+		if err := r.ws.RunSetup(ctx); err != nil {
+			return r.finish(task.Failed, err.Error())
+		}
+		if len(r.cfg.Setup) > 0 && r.t.Resume {
+			tree, err := r.ws.Repo.TreeSHA(ctx)
+			if err != nil {
+				return r.finish(task.Failed, "hash tree after setup: "+err.Error())
+			}
+			r.val.MergeSetupTree = tree
+		}
 	}
 	cleanupDiff, err := r.ws.EnsureDiffDir(r.d.DiffDir)
 	if err != nil {
