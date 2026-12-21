@@ -96,18 +96,69 @@ func TestTriageContextStageReadNoURLSmugglingAndMCPFingerprintInvariance(t *test
 		t.Fatalf("Kind triage leaked into MCP native context summary:\n%s", summary)
 	}
 
-	// Verify unstaged inline fallback when StagedFile is empty.
+	// Verify unstaged inline fallback when StagedFile is empty, including lossless
+	// spillOverflow when full text exceeds TriageInlineBytes.
+	unstagedTail := "UNSTAGED-LOSSLESS-TAIL-AFTER-4K"
 	bInline, err := h.Hydrate(context.Background(), Input{
 		Ticket: Ticket{RecordID: "KW-TC-2", Source: "jira", Key: "KW-TC-2", Title: "Inline"},
 		TriageContext: &TriageContext{
 			RelevantFiles: []string{"main.go"},
-			Notes:         "Short inline note.",
+			Notes:         strings.Repeat("n", ctxbundle.TriageInlineBytes+100) + " " + unstagedTail,
 		},
 	})
 	if err != nil {
 		t.Fatalf("Hydrate(inline) = %v", err)
 	}
-	if len(bInline.Items) != 1 || !ctxbundle.IsTriageItem(bInline.Items[0]) || !strings.Contains(bInline.Items[0].Body, "main.go") || !strings.Contains(bInline.Items[0].Body, "Short inline note.") {
+	if len(bInline.Items) != 1 || !ctxbundle.IsTriageItem(bInline.Items[0]) || !bInline.Items[0].Truncated || bInline.Items[0].StagedFile == "" {
 		t.Fatalf("Hydrate(inline) items = %+v", bInline.Items)
+	}
+	spilled, ok := st.ReadTriageNotes("KW-TC-2", bInline.Items[0].StagedFile)
+	if !ok || !strings.Contains(spilled, unstagedTail) {
+		t.Fatalf("spillOverflow lost tail on unstaged triage item: ok=%v len=%d", ok, len(spilled))
+	}
+
+	// Verify transient Jira failure (restoreExisting) neither resurrects stale
+	// Kind "triage" when TriageContext == nil nor duplicates it when updated.
+	failJira := &fakeJiraSource{err: context.DeadlineExceeded}
+	bCleared, err := h.Hydrate(context.Background(), Input{
+		Ticket: ticket,
+		Jira:   failJira,
+	})
+	if err != nil {
+		t.Fatalf("Hydrate(failJira cleared) = %v", err)
+	}
+	for _, it := range bCleared.Items {
+		if ctxbundle.IsTriageItem(it) {
+			t.Fatalf("restoreExisting resurrected stale Kind triage item: %+v", bCleared.Items)
+		}
+	}
+	// Seed existing bundle with old triage item, then fail Jira with fresh TriageContext.
+	if _, err := h.Hydrate(context.Background(), Input{Ticket: ticket, TriageContext: tc}); err != nil {
+		t.Fatal(err)
+	}
+	freshTC := &TriageContext{
+		At:            time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC),
+		RelevantFiles: []string{"pkg/fresh.go"},
+		Notes:         "Fresh triage note.",
+	}
+	bFresh, err := h.Hydrate(context.Background(), Input{
+		Ticket:        ticket,
+		Jira:          failJira,
+		TriageContext: freshTC,
+	})
+	if err != nil {
+		t.Fatalf("Hydrate(failJira fresh) = %v", err)
+	}
+	triageCount := 0
+	for _, it := range bFresh.Items {
+		if ctxbundle.IsTriageItem(it) {
+			triageCount++
+			if !strings.Contains(it.Body, "Fresh triage note.") {
+				t.Fatalf("expected fresh triage item, got %+v", it)
+			}
+		}
+	}
+	if triageCount != 1 {
+		t.Fatalf("restoreExisting duplicated Kind triage items: count=%d items=%+v", triageCount, bFresh.Items)
 	}
 }

@@ -514,12 +514,6 @@ func (h Hydrator) addTriageItem(recordID string, tc *TriageContext, p *nativePas
 	// Triage notes are LLM-authored; scrub credentials and never extract URLs
 	// from them into UnresolvedLinks.
 	fullText = redactText(fullText)
-	body := fullText
-	truncated := tc.Truncated
-	if len(body) > ctxbundle.TriageInlineBytes {
-		body = clipUTF8(body, ctxbundle.TriageInlineBytes) + "…"
-		truncated = true
-	}
 	stagedFile := ""
 	if tc.StagedFile != "" && ctxbundle.ValidAttachmentName(tc.StagedFile) && tc.SHA256 != "" && h.Store.AttachmentExists(recordID, tc.StagedFile) {
 		stagedFile = tc.StagedFile
@@ -535,6 +529,15 @@ func (h Hydrator) addTriageItem(recordID string, tc *TriageContext, p *nativePas
 			Fenced:   true,
 			Summary:  "Triage codebase notes",
 		})
+	}
+	body := fullText
+	truncated := tc.Truncated
+	// When already staged (or when no store root is configured for spillOverflow),
+	// clip the inline preview here; otherwise let spillOverflow stage the full
+	// lossless text first and clip the inline preview afterward.
+	if (stagedFile != "" || h.Store.Root == "") && len(body) > ctxbundle.TriageInlineBytes {
+		body = clipUTF8(body, ctxbundle.TriageInlineBytes) + "…"
+		truncated = true
 	}
 	p.bundle.Items = append(p.bundle.Items, ctxbundle.Item{
 		ID:         "triage-notes",
@@ -587,8 +590,34 @@ func (p *nativePass) restoreExisting() {
 	if !p.haveExisting {
 		return
 	}
-	p.bundle.Items = append(p.bundle.Items, p.existing.Items...)
-	p.bundle.Attachments = append(p.bundle.Attachments, p.existing.Attachments...)
+	// Restore only native ticket items (never discussion, triage, or MCP items,
+	// which are materialized from current record state or preserved separately)
+	// and only non-overflow attachments plus overflow files referenced by those
+	// restored native items.
+	keepOverflow := map[string]bool{}
+	for _, it := range p.existing.Items {
+		if ctxbundle.IsDiscussionItem(it) || ctxbundle.IsTriageItem(it) || isMCPItem(it) {
+			continue
+		}
+		p.bundle.Items = append(p.bundle.Items, it)
+		if it.StagedFile != "" {
+			keepOverflow[it.StagedFile] = true
+		}
+	}
+	seenAtt := make(map[string]bool, len(p.bundle.Attachments))
+	for _, att := range p.bundle.Attachments {
+		seenAtt[att.Name] = true
+	}
+	for _, att := range p.existing.Attachments {
+		if seenAtt[att.Name] {
+			continue
+		}
+		if strings.HasPrefix(att.SourceID, "overflow:") && !keepOverflow[att.Name] {
+			continue
+		}
+		p.bundle.Attachments = append(p.bundle.Attachments, att)
+		seenAtt[att.Name] = true
+	}
 }
 
 func addRemarkItems(source, agentMarker string, remarks []Remark, p *nativePass) {

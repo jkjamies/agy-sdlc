@@ -52,7 +52,8 @@ func TestTriageContextBridgesTriageToPlanAndClearsOnInvalidation(t *testing.T) {
 		t.Fatalf("buildTriageContext(big) = %+v", tcBig)
 	}
 
-	// ensureTriageContext skips when Kind "triage" already exists and materializes otherwise.
+	// ensureTriageContext skips when matching Kind "triage" exists, strips stale
+	// Kind "triage" when nil, and replaces stale Kind "triage" when updated.
 	rec := store.Record{ID: "KW-2", TriageContext: tcBig}
 	mat := ensureTriageContext(rec, nil)
 	if mat == nil || len(mat.Items) != 1 || !ctxbundle.IsTriageItem(mat.Items[0]) || len(mat.Attachments) != 1 {
@@ -61,6 +62,63 @@ func TestTriageContextBridgesTriageToPlanAndClearsOnInvalidation(t *testing.T) {
 	dup := ensureTriageContext(rec, mat)
 	if len(dup.Items) != 1 {
 		t.Fatalf("ensureTriageContext duplicated triage item: %+v", dup.Items)
+	}
+	// When rec.TriageContext is cleared to nil, stale Kind "triage" and its overflow attachment are stripped.
+	if stripped := ensureTriageContext(store.Record{ID: "KW-2"}, mat); stripped != nil {
+		t.Fatalf("ensureTriageContext(nil TriageContext) did not strip stale bundle: %+v", stripped)
+	}
+	// When rec.TriageContext is updated, stale Kind "triage" is replaced with the fresh one.
+	updatedRec := store.Record{
+		ID: "KW-2",
+		TriageContext: &store.TriageContext{
+			At:            now.Add(time.Minute),
+			Notes:         "Updated triage note",
+			RelevantFiles: []string{"updated.go"},
+		},
+	}
+	replaced := ensureTriageContext(updatedRec, mat)
+	if replaced == nil || len(replaced.Items) != 1 || !strings.Contains(replaced.Items[0].Body, "Updated triage note") || len(replaced.Attachments) != 0 {
+		t.Fatalf("ensureTriageContext did not replace stale triage item/attachment: %+v", replaced)
+	}
+	// stripTriageContext keeps non-triage items intact.
+	mixed := &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-2",
+		Items: []ctxbundle.Item{
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: "owner reply"},
+			mat.Items[0],
+		},
+		Attachments: mat.Attachments,
+	}
+	keptOnly := stripTriageContext(mixed)
+	if keptOnly == nil || len(keptOnly.Items) != 1 || !ctxbundle.IsDiscussionItem(keptOnly.Items[0]) || len(keptOnly.Attachments) != 0 {
+		t.Fatalf("stripTriageContext(mixed) = %+v", keptOnly)
+	}
+	if stripTriageContext(nil) != nil {
+		t.Fatal("stripTriageContext(nil) != nil")
+	}
+	// Empty TriageContext returns nil when cb is empty and preserves existing items otherwise.
+	emptyTC := store.Record{ID: "KW-EMPTY", TriageContext: &store.TriageContext{At: now}}
+	if got := ensureTriageContext(emptyTC, nil); got != nil {
+		t.Fatalf("ensureTriageContext(empty, nil) = %+v, want nil", got)
+	}
+	if got := ensureTriageContext(emptyTC, keptOnly); got == nil || len(got.Items) != 1 {
+		t.Fatalf("ensureTriageContext(empty, keptOnly) = %+v", got)
+	}
+	// Unstaged TriageContext matches exact body on reload and clips oversized inline notes.
+	unstagedRec := store.Record{
+		ID: "KW-UNSTAGED",
+		TriageContext: &store.TriageContext{
+			At:    now,
+			Notes: strings.Repeat("u", ctxbundle.TriageInlineBytes+50),
+		},
+	}
+	unstagedMat := ensureTriageContext(unstagedRec, &ctxbundle.Bundle{})
+	if unstagedMat == nil || len(unstagedMat.Items) != 1 || !unstagedMat.Items[0].Truncated {
+		t.Fatalf("ensureTriageContext(unstaged oversized) = %+v", unstagedMat)
+	}
+	if same := ensureTriageContext(unstagedRec, unstagedMat); same == nil || len(same.Items) != 1 {
+		t.Fatalf("ensureTriageContext(unstaged matching) = %+v", same)
 	}
 
 	// changed() and cloneRecord() cover TriageContext.

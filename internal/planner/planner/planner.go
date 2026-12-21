@@ -309,6 +309,9 @@ func (a Agents) TriageStage(ctx context.Context, in Input) (Triage, *StageRun, e
 	if err != nil {
 		return Triage{}, sr, err
 	}
+	// Agents.TriageStage runs without a repository checkout and cannot verify
+	// relevant_files against git TargetBlobs, so never carry unverified discovery.
+	tr.Notes, tr.RelevantFiles = "", nil
 	return tr, sr, nil
 }
 
@@ -358,6 +361,9 @@ func parseTriageForConfig(answer string, reproEnabled bool) (Triage, error) {
 	if tr.Workable {
 		if rawNotes := strings.TrimSpace(out.Notes); rawNotes != "" {
 			redacted, _ := secretscan.RedactLines(rawNotes)
+			if ctxbundle.URLUserinfo(redacted) {
+				redacted = "[credential withheld: url-userinfo]"
+			}
 			tr.Notes = strings.TrimSpace(clip(redacted, maxTriageNotes))
 		}
 		tr.RelevantFiles = cleanTriageRelevantFiles(out.RelevantFiles)

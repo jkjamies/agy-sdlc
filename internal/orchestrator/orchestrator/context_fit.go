@@ -109,13 +109,75 @@ func ensureDiscussionContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.
 	return &out
 }
 
+func stripTriageContext(cb *ctxbundle.Bundle) *ctxbundle.Bundle {
+	if cb == nil {
+		return nil
+	}
+	out := cb.Clone()
+	dropOverflow := map[string]bool{}
+	kept := out.Items[:0]
+	for _, it := range out.Items {
+		if ctxbundle.IsTriageItem(it) {
+			if it.StagedFile != "" {
+				dropOverflow[it.StagedFile] = true
+			}
+			continue
+		}
+		kept = append(kept, it)
+	}
+	out.Items = kept
+	if len(dropOverflow) > 0 {
+		for _, it := range out.Items {
+			delete(dropOverflow, it.StagedFile)
+		}
+		out.Attachments = slices.DeleteFunc(out.Attachments, func(att ctxbundle.Attachment) bool {
+			return strings.HasPrefix(att.SourceID, "overflow:") && dropOverflow[att.Name]
+		})
+	}
+	if out.Empty() {
+		return nil
+	}
+	return &out
+}
+
+func triageItemMatches(it ctxbundle.Item, tc store.TriageContext, expectedBody string) bool {
+	if !it.Created.Equal(tc.At) {
+		return false
+	}
+	if tc.StagedFile != "" {
+		return it.StagedFile == tc.StagedFile
+	}
+	return it.Body == expectedBody
+}
+
 func ensureTriageContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.Bundle {
 	if rec.TriageContext == nil {
-		return cloneBundle(cb)
+		return stripTriageContext(cb)
 	}
-	var out ctxbundle.Bundle
+	tc := *rec.TriageContext
+	body := store.FormatTriageContext(tc, "")
+	truncated := tc.Truncated
+	if len(body) > ctxbundle.TriageInlineBytes {
+		body = clipUTF8Bytes(body, ctxbundle.TriageInlineBytes) + "…"
+		truncated = true
+	}
 	if cb != nil {
-		out = cb.Clone()
+		triageCount := 0
+		var existing ctxbundle.Item
+		for _, it := range cb.Items {
+			if ctxbundle.IsTriageItem(it) {
+				triageCount++
+				existing = it
+			}
+		}
+		if triageCount == 1 && triageItemMatches(existing, tc, body) {
+			return cloneBundle(cb)
+		}
+	}
+	cleaned := stripTriageContext(cb)
+	var out ctxbundle.Bundle
+	if cleaned != nil {
+		out = *cleaned
 	} else {
 		out = ctxbundle.Bundle{Version: 1, RecordID: rec.ID}
 	}
@@ -125,18 +187,11 @@ func ensureTriageContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.Bund
 	if out.RecordID == "" {
 		out.RecordID = rec.ID
 	}
-	if slices.ContainsFunc(out.Items, ctxbundle.IsTriageItem) {
-		return &out
-	}
-	tc := *rec.TriageContext
-	body := store.FormatTriageContext(tc, "")
 	if body == "" {
+		if out.Empty() {
+			return nil
+		}
 		return &out
-	}
-	truncated := tc.Truncated
-	if len(body) > ctxbundle.TriageInlineBytes {
-		body = clipUTF8Bytes(body, ctxbundle.TriageInlineBytes) + "…"
-		truncated = true
 	}
 	staged := ""
 	if tc.StagedFile != "" && ctxbundle.ValidAttachmentName(tc.StagedFile) && tc.SHA256 != "" {

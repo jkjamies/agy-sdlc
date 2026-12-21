@@ -10,10 +10,10 @@ import (
 
 // PromptOptions configures how FormatPromptOpts renders hydrated context.
 type PromptOptions struct {
-	// ManifestOnly renders a 1-line index plus staged file path per non-discussion
-	// item when stagedDir is non-empty, falling back to bounded inline previews
-	// when stagedDir is empty. Kind "discussion" items always render inline (plus
-	// their staged read_file path when truncated).
+	// ManifestOnly renders a 1-line index plus staged file path per non-discussion,
+	// non-triage item when stagedDir is non-empty, falling back to bounded inline
+	// previews when stagedDir is empty. Kind "discussion" and Kind "triage" items
+	// always render inline (plus their staged read_file path when truncated).
 	ManifestOnly bool
 }
 

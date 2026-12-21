@@ -367,7 +367,7 @@ func (o *Orchestrator) stepPublishedOrWaiting(ctx context.Context, rec *store.Re
 	}
 	if effect.dispatchWhy != "" {
 		if rec.Task.Context == nil && (rec.Task.PR == nil || !rec.Task.PR.IsPureSync()) {
-			rec.Task.Context = o.loadContext(rec.ID)
+			rec.Task.Context = stripTriageContext(o.loadContext(rec.ID))
 		}
 		return errors.Join(linkErr, planErr, notifyErr, o.dispatch(ctx, rec, store.Fixing, effect.dispatchWhy))
 	}
@@ -674,7 +674,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 		PlanTargets:      task.ClonePlanTargets(rec.PlanTargets),
 		VerificationPlan: rec.VerificationPlan.Clone(),
 		Questions:        cleanTaskQuestions(rec.Questions),
-		Context:          ensureDiscussionContext(*rec, o.loadContext(rec.ID)),
+		Context:          ensureDiscussionContext(*rec, stripTriageContext(o.loadContext(rec.ID))),
 		Resume:           resumed,
 		Budget:           cfg.Budget,
 		NoPR:             rec.NoPR,
