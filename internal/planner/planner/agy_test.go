@@ -1853,6 +1853,13 @@ func TestAgyRouteStageScrubsSecretsInSummariesAndFallsBackOnMissingMirror(t *tes
 	if strings.Contains(straddleOut, synTok[:12]) {
 		t.Fatalf("boundary-straddling secret leaked into route summary: %q", straddleOut)
 	}
+	// Embedded URL credentials in root files are redacted line-by-line while keeping clean lines.
+	userInfoOut := formatRouteRepoSummaries([]string{"alpha"}, map[string][]gitx.RepoSnippet{
+		"alpha": {{Path: "README.md", Content: "Service Alpha\nRegistry: https://ci-user:secretpass@artifactory.corp/simple\nClean footer"}},
+	})
+	if strings.Contains(userInfoOut, "secretpass") || !strings.Contains(userInfoOut, "Service Alpha") || !strings.Contains(userInfoOut, "Clean footer") {
+		t.Fatalf("URLUserinfo line redaction failed: %q", userInfoOut)
+	}
 	// Canceled ctx during collectRouteMeta must exit immediately without calling cloneRepo.
 	cancelClones := 0
 	canceledCtx, cancelFn := context.WithCancel(context.Background())

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
+	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/gitx"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
@@ -274,7 +275,7 @@ func formatRouteRepoSummaries(names []string, byRepo map[string][]gitx.RepoSnipp
 			if escapedPath == "" || len(secretscan.Found(escapedPath)) > 0 {
 				continue
 			}
-			redacted, _ := secretscan.RedactLines(sn.Content)
+			redacted := redactRouteSnippet(sn.Content)
 			content := strings.TrimSpace(clip(redacted, maxRouteSnippetBytes))
 			if content == "" {
 				continue
@@ -298,4 +299,22 @@ func formatRouteRepoSummaries(names []string, byRepo map[string][]gitx.RepoSnipp
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+func redactRouteSnippet(s string) string {
+	redacted, _ := secretscan.RedactLines(s)
+	if !ctxbundle.URLUserinfo(redacted) {
+		return redacted
+	}
+	lines := strings.Split(redacted, "\n")
+	for i, line := range lines {
+		if ctxbundle.URLUserinfo(line) {
+			lines[i] = "[REDACTED: url-userinfo]"
+		}
+	}
+	out := strings.Join(lines, "\n")
+	if ctxbundle.URLUserinfo(out) {
+		return "[credential withheld: url-userinfo]"
+	}
+	return out
 }

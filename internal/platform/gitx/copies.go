@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -137,12 +139,16 @@ func (c Copies) Blob(ctx context.Context, cloneURL, rev, filePath string) ([]byt
 		}
 		defer release()
 	}
+	dirInfo, err := os.Lstat(c.Dir)
+	if err != nil || !dirInfo.IsDir() {
+		return nil, false
+	}
 	dir := filepath.Join(c.Dir, name+".git")
 	ok, err := isCopy(dir)
 	if err != nil || !ok || !verifyReadOnlyCopy(dir) {
 		return nil, false
 	}
-	env := readOnlyCopyEnv()
+	env := readOnlyCopyEnv(dir)
 	commitOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return nil, false
@@ -184,7 +190,7 @@ const maxSnippetBlobBytes = 512 * 1024
 // snippets from cloneURL's cached bare copy at refs/heads/<branch>, without
 // fetching, modifying the copy, or creating a working tree. It returns
 // (RepoMetadata{}, false) when the copy does not exist, fails read-only
-// config/alternates/grafts verification, or lacks branch.
+// config/commondir/alternates/grafts verification, or lacks branch.
 func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snippetPaths []string, maxSnippetBytes int) (RepoMetadata, bool) {
 	if strings.TrimSpace(c.Dir) == "" || strings.TrimSpace(cloneURL) == "" || !validBranchRef(branch) {
 		return RepoMetadata{}, false
@@ -205,11 +211,14 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 		}
 		defer release()
 	}
+	if lockedInfo, err := os.Lstat(c.Dir); err != nil || !lockedInfo.IsDir() {
+		return RepoMetadata{}, false
+	}
 	ok, err := isCopy(dir)
 	if err != nil || !ok || !verifyReadOnlyCopy(dir) {
 		return RepoMetadata{}, false
 	}
-	env := readOnlyCopyEnv()
+	env := readOnlyCopyEnv(dir)
 	ref := "refs/heads/" + branch
 	commitOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 	if err != nil {
@@ -443,7 +452,7 @@ func hardenCopy(dir string) error {
 	if werr != nil {
 		return werr
 	}
-	for _, p := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+	for _, p := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
 		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
 			return err
 		}
@@ -516,26 +525,45 @@ func isSchemeChar(first bool, c byte) bool {
 // which would have it read one object in place of another.
 func copyEnv() []string { return proc.CleanEnv(append(safeEnv, "GIT_NO_REPLACE_OBJECTS=1")...) }
 
-// readOnlyCopyEnv disables replace objects, lazy promisor fetches, and all
-// transport protocols for read-only bare-mirror reads.
-func readOnlyCopyEnv() []string {
-	return proc.CleanEnv(append(safeEnv, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")...)
+// readOnlyCopyEnv pins GIT_COMMON_DIR to dir and disables replace objects,
+// lazy promisor fetches, and all transport protocols for read-only mirror reads.
+func readOnlyCopyEnv(dir string) []string {
+	return proc.CleanEnv(append(safeEnv,
+		"GIT_COMMON_DIR="+dir,
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL=",
+	)...)
 }
 
 // verifyReadOnlyCopy checks that dir has an unmodified copyConfig regular file
-// and no alternates or grafts files, refusing tampered mirrors without writing
-// to disk.
+// (opened without following symlinks and bounded to copyConfig's length) and no
+// commondir, alternates, or grafts files, refusing tampered mirrors without
+// writing to disk.
 func verifyReadOnlyCopy(dir string) bool {
-	cfgPath := filepath.Join(dir, "config")
-	info, err := os.Lstat(cfgPath)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > int64(len(copyConfig)+64) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(cfgPath)
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat("config")
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(copyConfig)) {
+		return false
+	}
+	f, err := root.OpenFile("config", os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(info, st) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(copyConfig)+1)))
 	if err != nil || string(data) != copyConfig {
 		return false
 	}
-	for _, p := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+	for _, p := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
 		if _, err := os.Lstat(filepath.Join(dir, p)); !errors.Is(err, fs.ErrNotExist) {
 			return false
 		}
