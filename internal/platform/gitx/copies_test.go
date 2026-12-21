@@ -783,10 +783,10 @@ func TestCopiesRepoMetadata(t *testing.T) {
 		t.Fatal("RepoMetadata on non-copy directory = true, want false")
 	}
 
-	// Tampered bare mirror (alternates, grafts, or modified config) is refused
-	// without running git against it.
+	// Tampered bare mirror (commondir, alternates, grafts, symlinked or modified config)
+	// is refused without running git against it.
 	copyDir := filepath.Join(c.Dir, copyName(cloneURL)+".git")
-	for _, rel := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+	for _, rel := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
 		p := filepath.Join(copyDir, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
@@ -808,10 +808,44 @@ func TestCopiesRepoMetadata(t *testing.T) {
 	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
 		t.Fatal("RepoMetadata allowed tampered config")
 	}
+	altCfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(altCfg, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(altCfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed symlinked config")
+	}
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(cfgPath, []byte(copyConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); !ok {
 		t.Fatal("RepoMetadata failed after restoring unmodified copyConfig")
+	}
+	// Same-length tampered config and missing dir are refused by verifyReadOnlyCopy.
+	sameLenBad := strings.Repeat(" ", len(copyConfig))
+	if err := os.WriteFile(cfgPath, []byte(sameLenBad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed same-length tampered config")
+	}
+	if err := os.WriteFile(cfgPath, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if verifyReadOnlyCopy(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("verifyReadOnlyCopy(missing) = true, want false")
+	}
+	// Blob refuses symlinked c.Dir.
+	if _, ok := (Copies{Dir: linkDir, Locks: c.Locks}).Blob(t.Context(), cloneURL, "deadbeef", "README.md"); ok {
+		t.Fatal("Blob allowed symlinked Copies.Dir")
 	}
 }
