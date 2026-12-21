@@ -13,6 +13,8 @@ interface ModelsSectionProps {
 
 export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSectionProps) {
   const [defaultModel, setDefaultModel] = useState(agent.default);
+  const [routeModel, setRouteModel] = useState(agent.route ?? "");
+  const [triageModel, setTriageModel] = useState(agent.triage ?? "");
   const [planModel, setPlanModel] = useState(agent.plan);
   const [hydratorModel, setHydratorModel] = useState(agent.hydrator);
   const [verifyModel, setVerifyModel] = useState(agent.verify ?? "");
@@ -28,11 +30,13 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
   useEffect(() => {
     if (dirtyRef.current) return;
     setDefaultModel(agent.default);
+    setRouteModel(agent.route ?? "");
+    setTriageModel(agent.triage ?? "");
     setPlanModel(agent.plan);
     setHydratorModel(agent.hydrator);
     setVerifyModel(agent.verify ?? "");
     setRules(agent.rules);
-  }, [agent.default, agent.plan, agent.hydrator, agent.verify, agent.rules]);
+  }, [agent.default, agent.route, agent.triage, agent.plan, agent.hydrator, agent.verify, agent.rules]);
 
   const filteredModels = useMemo(() => {
     const q = modelsFilter.trim().toLowerCase();
@@ -63,6 +67,8 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
     try {
       const res = await client.postSetup("agent-model", {
         default: defaultModel,
+        route: routeModel,
+        triage: triageModel,
         plan: planModel,
         hydrator: hydratorModel,
         verify: verifyModel,
@@ -84,8 +90,8 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
         <div>
           <h2 className="text-base font-bold">Agent models</h2>
           <p className="text-xs text-[var(--muted)] mt-0.5">
-            Default implementation, planning, hydrator, and UI verifier models plus per-task routing
-            rules.
+            Default implementation, routing, triage, planning, hydrator, and UI verifier models plus
+            per-task routing rules.
           </p>
         </div>
         <button type="button" className="btn btn-sm" disabled={busy} onClick={openModelsBrowser}>
@@ -94,7 +100,7 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
       </div>
 
       <form onSubmit={handleSave} className="space-y-4 text-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <label className="space-y-1">
             <span className="font-semibold text-[var(--muted)]">
               Default (built-in: {agent.builtin || "auto"})
@@ -107,6 +113,36 @@ export function ModelsSection({ client, agent, onToast, onRefresh }: ModelsSecti
               onChange={(e) => {
                 dirtyRef.current = true;
                 setDefaultModel(e.target.value);
+              }}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">
+              Route (built-in: {agent.builtinRoute || "auto"})
+            </span>
+            <input
+              type="text"
+              disabled={busy}
+              className="field-input w-full font-mono text-xs"
+              value={routeModel}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setRouteModel(e.target.value);
+              }}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="font-semibold text-[var(--muted)]">
+              Triage (built-in: {agent.builtinTriage || "auto"})
+            </span>
+            <input
+              type="text"
+              disabled={busy}
+              className="field-input w-full font-mono text-xs"
+              value={triageModel}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setTriageModel(e.target.value);
               }}
             />
           </label>

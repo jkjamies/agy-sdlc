@@ -30,7 +30,8 @@ breadcrumb formatting, target relativization, progress emission, scrubbing),
 `denials.go` (`Denials`, `deniedStepTracker`, `finishTracker`,
 `parseDeniedActions`), `model.go` (`Resolve`, `Models`), `schema.go`
 (`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
-`HydratorSettings*`, `VerifySettings*`, `TreeCommandRules`, `SlotSettings*`).
+`NoToolsSettings`, `HydratorSettings*`, `VerifySettings*`, `TreeCommandRules`,
+`SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and
 the conversation are passed only when they are
@@ -224,6 +225,12 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
   commands, while `ReadOnlySettingsWithDirs` shares `readOnlyDirRules` with
   `SlotSettingsForMode` to open staged read-only context directories (such as
   `/tmp/agy-ctx-*`) safely.
+- **`NoToolsSettings()`** returns inline `--settings` JSON with
+  `"toolPermission": "request-review"`, an explicit empty `"allow": []` array
+  (clearing any global `permissions.allow`), and `"deny"` covering `*`,
+  `bash(*)`, `command(*)`, `read_file(*)`, `write_file(*)`, `mcp(*)`,
+  `execute_url(*)`, `read_url(*)`, and `download_url(*)`, used by tool-free
+  headless turns such as bare-mirror `RouteStage` and `flow.DefaultPRAuthor`.
 - **`HydratorSettings(allowedMCPTools)`** and
   **`HydratorSettingsWithScope(allowedMCPTools, HydratorReadScope)`** return
   inline `--settings` JSON for orchestrator-side headless MCP context hydration

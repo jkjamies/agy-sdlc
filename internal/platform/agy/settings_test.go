@@ -23,6 +23,32 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 		t.Fatalf("ReadOnlySettings deny = %q, want %q", ro.Permissions.Deny, wantRO)
 	}
 
+	rawNoTools := NoToolsSettings()
+	if !strings.Contains(rawNoTools, `"allow":[]`) {
+		t.Fatalf("NoToolsSettings() missing explicit empty allow array: %s", rawNoTools)
+	}
+	var noTools inlineSettings
+	if err := json.Unmarshal([]byte(rawNoTools), &noTools); err != nil {
+		t.Fatal(err)
+	}
+	if noTools.ToolPermission != "request-review" || len(noTools.Permissions.Allow) != 0 {
+		t.Fatalf("NoToolsSettings = %+v, want request-review and empty allow", noTools)
+	}
+	wantNoTools := []string{
+		"*",
+		"bash(*)",
+		"command(*)",
+		"read_file(*)",
+		"write_file(*)",
+		"mcp(*)",
+		"execute_url(*)",
+		"read_url(*)",
+		"download_url(*)",
+	}
+	if !slices.Equal(noTools.Permissions.Deny, wantNoTools) {
+		t.Fatalf("NoToolsSettings deny = %q, want %q", noTools.Permissions.Deny, wantNoTools)
+	}
+
 	raw, err := SlotSettings("/var/agy/work/", "/var/agy/state/", "PROJ-123", 2, 3)
 	if err != nil {
 		t.Fatal(err)

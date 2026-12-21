@@ -668,3 +668,184 @@ func TestCopiesBlob(t *testing.T) {
 		t.Fatal("Blob while copy lock held = true, want false without blocking")
 	}
 }
+
+func TestCopiesRepoMetadata(t *testing.T) {
+	t.Parallel()
+	src, _ := newRepo(t)
+	commit(t, src, "README.md", "# Service Alpha — café résumé\nHandles billing.\n")
+	commit(t, src, "go.mod", "module example.com/alpha\n\ngo 1.24\n")
+	commit(t, src, "cmd/app/main.go", "package main\n")
+	// Add a binary root file and a symlink to verify both are handled safely.
+	writeFile(t, filepath.Join(src.WorkTree, "package.json"), "binary\x00data")
+	if err := os.Symlink("README.md", filepath.Join(src.WorkTree, "Gemfile")); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, src.WorkTree, "add", "package.json", "Gemfile")
+	mustGit(t, src.WorkTree, "commit", "-q", "-m", "binary and symlink")
+
+	cloneURL := "file://" + src.WorkTree
+	c := newCopies(t)
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 100); ok {
+		t.Fatal("RepoMetadata before Clone = true, want false")
+	}
+	if err := c.Clone(t.Context(), cloneURL, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"readme.md", "go.mod", "package.json", "Gemfile", "nested/file.txt"}, 28)
+	if !ok {
+		t.Fatal("RepoMetadata(main) = false, want true")
+	}
+	// Symlink Gemfile (mode 120000) must be excluded from both Files and Snippets.
+	for _, f := range meta.Files {
+		if f == "Gemfile" {
+			t.Fatalf("RepoMetadata included symlink Gemfile in Files: %v", meta.Files)
+		}
+	}
+	if !slices.Contains(meta.Files, "cmd/app/main.go") || !slices.Contains(meta.Files, "README.md") {
+		t.Fatalf("RepoMetadata Files = %v, missing tracked regular files", meta.Files)
+	}
+	// Binary package.json and symlink Gemfile must be skipped; README.md must be clipped rune-safely.
+	if len(meta.Snippets) != 2 || meta.Snippets[0].Path != "README.md" || meta.Snippets[1].Path != "go.mod" {
+		t.Fatalf("RepoMetadata Snippets = %+v, want [README.md, go.mod]", meta.Snippets)
+	}
+	if len(meta.Snippets[0].Content) > 28 || !strings.HasPrefix(meta.Snippets[0].Content, "# Service Alpha") {
+		t.Fatalf("README snippet = %q, want <= 28 bytes UTF-8 prefix", meta.Snippets[0].Content)
+	}
+
+	// Zero maxSnippetBytes still returns tracked Files without reading snippets.
+	metaNoSnip, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 0)
+	if !ok || len(metaNoSnip.Files) == 0 || len(metaNoSnip.Snippets) != 0 {
+		t.Fatalf("RepoMetadata(maxSnippetBytes=0) = (%+v, %v), want files and no snippets", metaNoSnip, ok)
+	}
+
+	// Invalid inputs and missing branches return false.
+	for _, bad := range []struct {
+		dir, url, branch string
+	}{
+		{"", cloneURL, "main"},
+		{c.Dir, "", "main"},
+		{c.Dir, cloneURL, ""},
+		{c.Dir, cloneURL, "-main"},
+		{c.Dir, cloneURL, "a..b"},
+		{c.Dir, cloneURL, "bad branch"},
+		{c.Dir, cloneURL, "main.lock"},
+		{c.Dir, cloneURL, "nonexistent-branch"},
+	} {
+		cc := Copies{Dir: bad.dir, Locks: c.Locks}
+		if _, ok := cc.RepoMetadata(t.Context(), bad.url, bad.branch, []string{"README.md"}, 100); ok {
+			t.Errorf("RepoMetadata(%+v) = true, want false", bad)
+		}
+	}
+
+	// Symlinked copies root is refused.
+	linkDir := filepath.Join(t.TempDir(), "copies-link")
+	if err := os.Symlink(c.Dir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (Copies{Dir: linkDir, Locks: c.Locks}).RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 100); ok {
+		t.Fatal("RepoMetadata through symlinked Dir = true, want false")
+	}
+
+	// Mid-rune UTF-8 clip backs up cleanly to a rune boundary.
+	if got := clipUTF8Bytes("ab—cd", 4); got != "ab" {
+		t.Fatalf("clipUTF8Bytes(mid-rune) = %q, want %q", got, "ab")
+	}
+
+	// Oversized snippet (> maxSnippetBlobBytes) is skipped without failing RepoMetadata.
+	commit(t, src, "Cargo.toml", strings.Repeat("x", maxSnippetBlobBytes+10))
+	if err := c.Clone(t.Context(), cloneURL, "main", runRepo(t)); err != nil {
+		t.Fatal(err)
+	}
+	metaBig, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"Cargo.toml"}, 64)
+	if !ok || len(metaBig.Snippets) != 0 {
+		t.Fatalf("RepoMetadata(oversized Cargo.toml) = (%+v, %v), want ok=true and 0 snippets", metaBig, ok)
+	}
+
+	// Cancelled context while lock is held returns false.
+	held, err := lock.Acquire(c.Locks, "copy-"+copyName(cloneURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok := c.RepoMetadata(canceled, cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata with canceled ctx while lock held = true, want false")
+	}
+	held()
+
+	// Non-copy directory at copy path is refused.
+	badCopy := filepath.Join(c.Dir, copyName("file:///not-a-copy")+".git")
+	if err := os.MkdirAll(badCopy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), "file:///not-a-copy", "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata on non-copy directory = true, want false")
+	}
+
+	// Tampered bare mirror (commondir, alternates, grafts, symlinked or modified config)
+	// is refused without running git against it.
+	copyDir := filepath.Join(c.Dir, copyName(cloneURL)+".git")
+	for _, rel := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+		p := filepath.Join(copyDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("/tmp/evil\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+			t.Fatalf("RepoMetadata allowed tampered %s", rel)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(copyDir, "config")
+	if err := os.WriteFile(cfgPath, []byte(copyConfig+"[extensions]\n\tpartialclone = origin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed tampered config")
+	}
+	altCfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(altCfg, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(altCfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed symlinked config")
+	}
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); !ok {
+		t.Fatal("RepoMetadata failed after restoring unmodified copyConfig")
+	}
+	// Same-length tampered config and missing dir are refused by verifyReadOnlyCopy.
+	sameLenBad := strings.Repeat(" ", len(copyConfig))
+	if err := os.WriteFile(cfgPath, []byte(sameLenBad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed same-length tampered config")
+	}
+	if err := os.WriteFile(cfgPath, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if verifyReadOnlyCopy(filepath.Join(t.TempDir(), "missing")) {
+		t.Fatal("verifyReadOnlyCopy(missing) = true, want false")
+	}
+	// Blob refuses symlinked c.Dir.
+	if _, ok := (Copies{Dir: linkDir, Locks: c.Locks}).Blob(t.Context(), cloneURL, "deadbeef", "README.md"); ok {
+		t.Fatal("Blob allowed symlinked Copies.Dir")
+	}
+}

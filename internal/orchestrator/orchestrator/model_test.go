@@ -43,6 +43,37 @@ func TestTheMostSpecificModelChoiceWins(t *testing.T) {
 	for name, c := range map[string]struct {
 		m          AgentModel
 		rec        store.Record
+		model, why string
+	}{
+		"the owner's pick":   {AgentModel{Default: "flash-medium", Route: "helium-med", Plan: "argon"}, store.Record{Model: "pick"}, "pick", "picked for this ticket"},
+		"the route model":    {AgentModel{Default: "flash-medium", Route: "helium-med", Plan: "argon"}, store.Record{}, "helium-med", "the route model"},
+		"the default":        {AgentModel{Default: "flash-medium", Plan: "argon"}, store.Record{}, "flash-medium", "the default"},
+		"nothing set at all": {AgentModel{Plan: "argon"}, store.Record{}, task.DefaultRouteModel, "the built-in default"},
+	} {
+		if model, why := c.m.ChooseRoute(c.rec); model != c.model || why != c.why {
+			t.Errorf("%s: ChooseRoute() = %q, %q; want %q, %q", name, model, why, c.model, c.why)
+		}
+	}
+	for name, c := range map[string]struct {
+		m          AgentModel
+		rec        store.Record
+		repo       repoconfig.Config
+		model, why string
+	}{
+		"the owner's pick":   {AgentModel{Default: "flash-medium", Triage: "neon-med", Plan: "argon"}, store.Record{Model: "pick"}, other, "pick", "picked for this ticket"},
+		"the triage model":   {AgentModel{Default: "flash-medium", Triage: "neon-med", Plan: "argon"}, store.Record{}, other, "neon-med", "the triage model"},
+		"falls back to plan": {AgentModel{Default: "flash-medium", Plan: "argon"}, store.Record{}, other, "argon", "the plan model"},
+		"the repo's model":   {AgentModel{Default: "flash-medium"}, store.Record{}, other, "flash-high", "other's model"},
+		"the default":        {AgentModel{Default: "flash-medium"}, store.Record{}, kw, "flash-medium", "the default"},
+		"nothing set at all": {AgentModel{}, store.Record{}, kw, task.DefaultTriageModel, "the built-in default"},
+	} {
+		if model, why := c.m.ChooseTriage(c.rec, c.repo); model != c.model || why != c.why {
+			t.Errorf("%s: ChooseTriage() = %q, %q; want %q, %q", name, model, why, c.model, c.why)
+		}
+	}
+	for name, c := range map[string]struct {
+		m          AgentModel
+		rec        store.Record
 		repo       repoconfig.Config
 		model, why string
 	}{
@@ -106,11 +137,21 @@ func TestModelRulesReadAsLinesAndBack(t *testing.T) {
 
 func TestAnAgentModelNamesOnlyModelsAndKnownKinds(t *testing.T) {
 	t.Parallel()
-	if err := (AgentModel{Default: "gemini-4-hydrogen-high", Plan: "gemini-4-neon-high", Hydrator: "gemini-4-hydrogen-high", Rules: []ModelRule{{Kind: "docs", Model: "flash-low"}}}).Validate(); err != nil {
+	valid := AgentModel{
+		Default:  "gemini-4-hydrogen-high",
+		Route:    "gemini-helium-high",
+		Triage:   "gemini-4-neon-medium",
+		Plan:     "gemini-4-neon-high",
+		Hydrator: "gemini-4-hydrogen-high",
+		Rules:    []ModelRule{{Kind: "docs", Model: "flash-low"}},
+	}
+	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	for name, m := range map[string]AgentModel{
 		"a default that isn't a model":  {Default: "--sandbox=false"},
+		"a route that isn't a model":    {Route: "--sandbox=false"},
+		"a triage that isn't a model":   {Triage: "--sandbox=false"},
 		"a plan that isn't a model":     {Plan: "--sandbox=false"},
 		"a hydrator that isn't a model": {Hydrator: "--sandbox=false"},
 		"a rule of no kind or risk":     {Rules: []ModelRule{{Repo: "kw", Model: "x"}}},

@@ -1,18 +1,23 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -134,17 +139,22 @@ func (c Copies) Blob(ctx context.Context, cloneURL, rev, filePath string) ([]byt
 		}
 		defer release()
 	}
-	dir := filepath.Join(c.Dir, name+".git")
-	ok, err := isCopy(dir)
-	if err != nil || !ok {
+	dirInfo, err := os.Lstat(c.Dir)
+	if err != nil || !dirInfo.IsDir() {
 		return nil, false
 	}
-	commitOut, err := run(ctx, copyEnv(), "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	dir := filepath.Join(c.Dir, name+".git")
+	ok, err := isCopy(dir)
+	if err != nil || !ok || !verifyReadOnlyCopy(dir) {
+		return nil, false
+	}
+	env := readOnlyCopyEnv(dir)
+	commitOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 	if err != nil {
 		return nil, false
 	}
 	commitSHA := strings.TrimSpace(string(commitOut))
-	out, err := run(ctx, copyEnv(), "--git-dir="+dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commitSHA, "--", filePath)
+	out, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", commitSHA, "--", filePath)
 	if err != nil {
 		return nil, false
 	}
@@ -153,11 +163,159 @@ func (c Copies) Blob(ctx context.Context, cloneURL, rev, filePath string) ([]byt
 	if !found || len(fields) != 3 || fields[1] != "blob" {
 		return nil, false
 	}
-	data, err := run(ctx, copyEnv(), "--git-dir="+dir, "cat-file", "blob", fields[2])
+	data, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "blob", fields[2])
 	if err != nil {
 		return nil, false
 	}
 	return data, true
+}
+
+// RepoMetadata holds read-only tracked regular file paths and bounded root
+// identity file snippets read directly from a cached bare repository mirror.
+type RepoMetadata struct {
+	Files    []string
+	Snippets []RepoSnippet
+}
+
+// RepoSnippet is one root identity file snippet read from a cached bare mirror.
+type RepoSnippet struct {
+	Path    string
+	Content string
+}
+
+const maxSnippetBlobBytes = 512 * 1024
+
+// RepoMetadata reads tracked regular file paths (modes 100644/100755 only;
+// symlinks and submodules are skipped) and bounded UTF-8 root identity file
+// snippets from cloneURL's cached bare copy at refs/heads/<branch>, without
+// fetching, modifying the copy, or creating a working tree. It returns
+// (RepoMetadata{}, false) when the copy does not exist, fails read-only
+// config/commondir/alternates/grafts verification, or lacks branch.
+func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snippetPaths []string, maxSnippetBytes int) (RepoMetadata, bool) {
+	if strings.TrimSpace(c.Dir) == "" || strings.TrimSpace(cloneURL) == "" || !validBranchRef(branch) {
+		return RepoMetadata{}, false
+	}
+	dirInfo, err := os.Lstat(c.Dir)
+	if err != nil || !dirInfo.IsDir() {
+		return RepoMetadata{}, false
+	}
+	name := copyName(cloneURL)
+	dir := filepath.Join(c.Dir, name+".git")
+	if _, err := os.Lstat(dir); err != nil {
+		return RepoMetadata{}, false
+	}
+	if strings.TrimSpace(c.Locks) != "" {
+		release, err := lock.AcquireWait(ctx, c.Locks, "copy-"+name)
+		if err != nil {
+			return RepoMetadata{}, false
+		}
+		defer release()
+	}
+	if lockedInfo, err := os.Lstat(c.Dir); err != nil || !lockedInfo.IsDir() {
+		return RepoMetadata{}, false
+	}
+	ok, err := isCopy(dir)
+	if err != nil || !ok || !verifyReadOnlyCopy(dir) {
+		return RepoMetadata{}, false
+	}
+	env := readOnlyCopyEnv(dir)
+	ref := "refs/heads/" + branch
+	commitOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return RepoMetadata{}, false
+	}
+	commitSHA := strings.TrimSpace(string(commitOut))
+	out, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "ls-tree", "-r", "-z", commitSHA)
+	if err != nil {
+		return RepoMetadata{}, false
+	}
+	type blobMatch struct {
+		path string
+		sha  string
+	}
+	wantLower := make(map[string]int, len(snippetPaths))
+	for i, sp := range snippetPaths {
+		lower := strings.ToLower(strings.TrimSpace(sp))
+		if lower == "" || strings.Contains(lower, "/") {
+			continue
+		}
+		if _, exists := wantLower[lower]; !exists {
+			wantLower[lower] = i
+		}
+	}
+	matched := make([]blobMatch, len(snippetPaths))
+	var files []string
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, rawPath, found := strings.Cut(string(entry), "\t")
+		if !found || !cleanRepoRelPath(rawPath) {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		files = append(files, rawPath)
+		if maxSnippetBytes > 0 && !strings.Contains(rawPath, "/") {
+			if idx, want := wantLower[strings.ToLower(rawPath)]; want && matched[idx].sha == "" {
+				matched[idx] = blobMatch{path: rawPath, sha: fields[2]}
+			}
+		}
+	}
+	var snippets []RepoSnippet
+	if maxSnippetBytes > 0 {
+		for _, m := range matched {
+			if m.sha == "" {
+				continue
+			}
+			sizeOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "-s", m.sha)
+			if err != nil {
+				continue
+			}
+			sz, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+			if err != nil || sz <= 0 || sz > maxSnippetBlobBytes {
+				continue
+			}
+			data, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "blob", m.sha)
+			if err != nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+				continue
+			}
+			snippets = append(snippets, RepoSnippet{
+				Path:    m.path,
+				Content: clipUTF8Bytes(string(data), maxSnippetBytes),
+			})
+		}
+	}
+	return RepoMetadata{Files: files, Snippets: snippets}, true
+}
+
+func validBranchRef(branch string) bool {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return false
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "//") || strings.Contains(branch, "@{") {
+		return false
+	}
+	for i := 0; i < len(branch); i++ {
+		c := branch[i]
+		if c <= 0x20 || c == 0x7f || strings.ContainsRune("~^:?*[\\", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func cleanRepoRelPath(p string) bool {
@@ -294,7 +452,7 @@ func hardenCopy(dir string) error {
 	if werr != nil {
 		return werr
 	}
-	for _, p := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+	for _, p := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
 		if err := os.RemoveAll(filepath.Join(dir, p)); err != nil {
 			return err
 		}
@@ -366,6 +524,52 @@ func isSchemeChar(first bool, c byte) bool {
 // copyEnv is the environment of git working on a copy: no replace refs,
 // which would have it read one object in place of another.
 func copyEnv() []string { return proc.CleanEnv(append(safeEnv, "GIT_NO_REPLACE_OBJECTS=1")...) }
+
+// readOnlyCopyEnv pins GIT_COMMON_DIR to dir and disables replace objects,
+// lazy promisor fetches, and all transport protocols for read-only mirror reads.
+func readOnlyCopyEnv(dir string) []string {
+	return proc.CleanEnv(append(safeEnv,
+		"GIT_COMMON_DIR="+dir,
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_ALLOW_PROTOCOL=",
+	)...)
+}
+
+// verifyReadOnlyCopy checks that dir has an unmodified copyConfig regular file
+// (opened without following symlinks and bounded to copyConfig's length) and no
+// commondir, alternates, or grafts files, refusing tampered mirrors without
+// writing to disk.
+func verifyReadOnlyCopy(dir string) bool {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat("config")
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(copyConfig)) {
+		return false
+	}
+	f, err := root.OpenFile("config", os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(info, st) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(copyConfig)+1)))
+	if err != nil || string(data) != copyConfig {
+		return false
+	}
+	for _, p := range []string{"commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+		if _, err := os.Lstat(filepath.Join(dir, p)); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
 
 // isCopy reports whether dir is a copy: a real directory, not a link,
 // holding a repository whose own directories, those git writes into, are

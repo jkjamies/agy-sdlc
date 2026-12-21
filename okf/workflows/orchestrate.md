@@ -654,27 +654,44 @@ task, and the task carries it to the worker. The most specific choice wins:
 4. **`agent_model.default`.**
 5. **The built-in `gemini-helium-high`.**
 
-For headless `agy` triage and planning (`ChoosePlan`), before or apart from
-implementation rules, the most specific choice wins in this order:
+For headless `agy` multi-repo routing (`ChooseRoute`), routing runs before any
+single repository is chosen, so it never consults `repos[0].Model`:
+1. **The owner's pick for the ticket** (`rec.Model`).
+2. **`agent_model.route`** in the orchestrator config.
+3. **`agent_model.default`**.
+4. **The built-in `gemini-helium-high`** (`task.DefaultRouteModel`).
+
+For headless `agy` triage (`ChooseTriage`), the most specific choice wins in
+this order:
+1. **The owner's pick for the ticket** (`rec.Model`).
+2. **`agent_model.triage`** in the orchestrator config.
+3. **`agent_model.plan`** in the orchestrator config.
+4. **The repo config's `model`**.
+5. **`agent_model.default`**.
+6. **The built-in `gemini-4-neon-high`** (`task.DefaultTriageModel`).
+
+For headless `agy` planning (`ChoosePlan`), before or apart from implementation
+rules, the most specific choice wins in this order:
 1. **The owner's pick for the ticket** (`rec.Model`).
 2. **`agent_model.plan`** in the orchestrator config.
 3. **The repo config's `model`**.
 4. **`agent_model.default`**.
-5. **The built-in `gemini-4-neon-high`.**
+5. **The built-in `gemini-4-neon-high`** (`task.DefaultPlanModel`).
 
 For headless context hydration (`ChooseHydrator`), `agent_model.hydrator` is
 used when set, falling back to built-in `gemini-helium-high`.
 
-`model set` (`--default`, `--plan`, `--hydrator`, `--rule`, `--no-rules`) and the page's
-Agent models form change the default (implement) model, the plan model, the
-hydrator model and the rules, and `model list`, like the page's models list, shows what agy can
+`model set` (`--default`, `--route`, `--triage`, `--plan`, `--hydrator`,
+`--verify`, `--rule`, `--no-rules`) and the page's Agent models form change the
+default (implement), route, triage, plan, hydrator, and verify models and the
+rules, and `model list`, like the page's models list, shows what agy can
 run, by asking it ([agy](/modules/agy.md)). The config is read as each step or
 task runs, so a change holds from the next one, with no restart, and a
 config that can't be read holds the task back for a pass, as a repo
 config does. Each run on a record's page says why it got its model.
-*Why:* the owner runs a fast model and a strong one, and may want a dedicated
-reasoning model for planning while keeping implementation on the default or
-rule-matched model.
+*Why:* the owner runs a fast model and a strong one, and may want dedicated
+models for routing, triage, and planning while keeping implementation on the
+default or rule-matched model.
 
 A ticket can talk triage into any kind and risk ([planner](/modules/planner.md)),
 and so into a rule's model. So a rule chooses cost and quality, never
@@ -691,7 +708,7 @@ sequenceDiagram
     participant H as Owner
 
     T->>O: Ticket assigned to owner + AGY
-    O->>M: Route (hydration-free, REPO-FILES)
+    O->>M: Route (zero-checkout bare-mirror REPO-SUMMARIES + REPO-FILES, NoTools)
     M->>M: Unified HydrateAll (L1 Native + L2 MCP) in read-only checkout
     M->>O: Triage (workable, kind, risk) -> Triaged
     M->>O: TargetPlanStage / GrillPlan (plan + open questions + PlanTargets)
@@ -715,20 +732,26 @@ With `serve --shared-user` (or `models` in the config), [planner](/modules/plann
 judges each ticket: whether it is workable, its kind and risk, and a reason.
 Planning then writes a short plan for the change.
 - **With `serve --shared-user`:** `serve` unconditionally wires `planner.Agy`
-  (and shared-checkout `Hydrator.HydrateAll`) as both `Triager` and `Planner`,
-  superseding any `models` block in `orchestrator.json`. `planner.Agy`
-  updates the cached repo copy from the remote (serializing on `copy-<name>`),
-  checks out the target repo's `base_branch` into a private, read-only
-  temporary checkout under `<outputs>/plans/<tmp>/work` (outside `--work`), and
-  runs headless `agy` with `ReadOnlySettings()` (or `ReadOnlySettingsWithDirs`
-  when staged hydrated attachments exist) on the model `ChoosePlan`
-  picks, so routing, hydration, triage and planning inspect the actual codebase and
-  instruction files concurrently without waiting on or touching active worker
-  slots. `Triage` and `Plan` always run as separate modular stages (`found` runs
-  `TriageStage` -> `triaged` or `declined`, and `triaged` runs `TargetPlanStage`
-  / `GrillPlan` -> `planned`, reusing the cached hydration bundle via
-  `MCPFingerprint` so unchanged tickets fast-skip MCP hydration and allowing
-  optional pre-plan stages between triage and planning). Q&A replies and
+  (with `StageModelWhy` dispatching `ChooseRoute` / `ChooseTriage` /
+  `ChoosePlan`, `RouteMeta` backed by cached bare mirrors, and shared-checkout
+  `Hydrator.HydrateAll`) as both `Triager` and `Planner`, superseding any
+  `models` block in `orchestrator.json`. For multi-repo `RouteStage`, when
+  every candidate repo has a cached bare mirror, `planner.Agy` routes with zero
+  checkouts and `agy.NoToolsSettings()` from `REPO-SUMMARIES` and `REPO-FILES`
+  (falling back to read-only checkouts if any candidate lacks a mirror). For
+  triage and planning, `planner.Agy` updates the cached repo copy from the
+  remote (serializing on `copy-<name>`), checks out the target repo's
+  `base_branch` into a private, read-only temporary checkout under
+  `<outputs>/plans/<tmp>/work` (outside `--work`), and runs headless `agy` with
+  `ReadOnlySettings()` (or `ReadOnlySettingsWithDirs` when staged hydrated
+  attachments exist) on the stage's model, so routing, hydration, triage and
+  planning inspect the actual codebase and instruction files concurrently
+  without waiting on or touching active worker slots. `Triage` and `Plan`
+  always run as separate modular stages (`found` runs `TriageStage` -> `triaged`
+  or `declined`, and `triaged` runs `TargetPlanStage` / `GrillPlan` ->
+  `planned`, reusing the cached hydration bundle via `MCPFingerprint` so
+  unchanged tickets fast-skip MCP hydration and allowing optional pre-plan
+  stages between triage and planning). Q&A replies and
   `/replan` comments also run `TargetPlanStage` / `GrillPlan` directly in
   `triaged`. Incremental delta replans run in a fresh checkout and fresh `agy`
   session seeded with randomly fenced `PRIOR-PLAN` (plus compact line-level

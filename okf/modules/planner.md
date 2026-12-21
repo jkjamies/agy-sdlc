@@ -41,14 +41,23 @@ and lets `chooseModel` apply `Kind`/`Risk` model rules before planning runs.
 
 | Step | Model | Answers with |
 |---|---|---|
-| `Route` | `ChoosePlan` (`planner.Agy`) or fast (`planner.Agents`) | `repos`: the subset of configured repository names the ticket applies to (or `[]` when ambiguous) |
-| `Triage` | `ChoosePlan` (`planner.Agy`) or fast (`planner.Agents`) | `workable`, `kind` (one of bugfix, feature, docs, test, deps, refactor, other), `risk` (low, medium or high), and a `reason` for the ticket's owner—plus (`planner.Agy`) optional `needs_ui_repro` and `repro_hypothesis` (`suspected_path`, `steps`, `expected`, `observed`, `notes`) when the repository enables `ui_verify.reproduce_bugs`. `triage.md` (and `agy_triage.md`) keeps CI workflows, local IDE/CLI agent settings (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`), and security/access controls unworkable (`workable: false`), while allowing in-repo review/instruction/ownership configuration changes (repo instruction files such as `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, `.agents/`, `CODEOWNERS` outside `.github/`, and `.coderabbit.yaml`/`.yml`) as `workable: true` at `high` risk since the worker and publisher hold them by default as draft PRs for owner review ([Security](/standards/security.md)) |
-| `Plan` / `GrillPlan` / `TargetPlanStage` | `ChoosePlan` (`planner.Agy`) or strong (`planner.Agents`) | `plan`: the approach, the files likely involved and how to verify (at most 300 words; hard limit 8,000 bytes; tightly scoped to the ticket without unrelated cleanup, reformatting, import reordering, or refactoring of untouched surrounding code, enforced in `plan.md` and `grill_plan.md`), plus `questions` (`planner.Agy`): up to 10 open questions (1,000 bytes each) with recommended default assumptions when genuine requirement gaps remain after reading the codebase, plus (`TargetPlanStage`) inspected `PlanBaseSHA`, up to `task.MaxPlanTargets` (`25`) verified symbol-anchored `Targets` (`path`, `blob_sha`, `symbols`, `why`), and `VerificationPlan` when the repo enables `ui_verify` (or `null` with a non-empty, secret-scrubbed `VerificationSkipReason` for tickets with no user-visible UI impact; fencing `PriorVerificationPlan` as `PRIOR-VERIFICATION` on replans, and fencing reproduced bug findings + `0400`-staged repro screenshots as `BUG-REPRO` when pre-planning reproduction succeeded). All reach the ticket or coding agent as fenced, untrusted text |
+| `Route` | `ChooseRoute` via `StageModelWhy` (`planner.Agy`, default `task.DefaultRouteModel` `gemini-helium-high`, never consulting `repos[0].Model`) or fast (`planner.Agents`) | `repos`: the subset of configured repository names the ticket applies to (or `[]` when ambiguous) |
+| `Triage` | `ChooseTriage` via `StageModelWhy` (`planner.Agy`, falling back through `Triage` → `Plan` → repo model → `Default` → `task.DefaultTriageModel` `gemini-4-neon-high`) or fast (`planner.Agents`) | `workable`, `kind` (one of bugfix, feature, docs, test, deps, refactor, other), `risk` (low, medium or high), and a `reason` for the ticket's owner—plus (`planner.Agy`) optional `needs_ui_repro` and `repro_hypothesis` (`suspected_path`, `steps`, `expected`, `observed`, `notes`) when the repository enables `ui_verify.reproduce_bugs`. `triage.md` (and `agy_triage.md`) keeps CI workflows, local IDE/CLI agent settings (`.github/`, `.claude/`, `.gemini/`, `.cursor/`, `.vscode/`), and security/access controls unworkable (`workable: false`), while allowing in-repo review/instruction/ownership configuration changes (repo instruction files such as `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`, `.agents/`, `CODEOWNERS` outside `.github/`, and `.coderabbit.yaml`/`.yml`) as `workable: true` at `high` risk since the worker and publisher hold them by default as draft PRs for owner review ([Security](/standards/security.md)) |
+| `Plan` / `GrillPlan` / `TargetPlanStage` | `ChoosePlan` via `StageModelWhy` (`planner.Agy`, default `task.DefaultPlanModel` `gemini-4-neon-high`) or strong (`planner.Agents`) | `plan`: the approach, the files likely involved and how to verify (at most 300 words; hard limit 8,000 bytes; tightly scoped to the ticket without unrelated cleanup, reformatting, import reordering, or refactoring of untouched surrounding code, enforced in `plan.md` and `grill_plan.md`), plus `questions` (`planner.Agy`): up to 10 open questions (1,000 bytes each) with recommended default assumptions when genuine requirement gaps remain after reading the codebase, plus (`TargetPlanStage`) inspected `PlanBaseSHA`, up to `task.MaxPlanTargets` (`25`) verified symbol-anchored `Targets` (`path`, `blob_sha`, `symbols`, `why`), and `VerificationPlan` when the repo enables `ui_verify` (or `null` with a non-empty, secret-scrubbed `VerificationSkipReason` for tickets with no user-visible UI impact; fencing `PriorVerificationPlan` as `PRIOR-VERIFICATION` on replans, and fencing reproduced bug findings + `0400`-staged repro screenshots as `BUG-REPRO` when pre-planning reproduction succeeded). All reach the ticket or coding agent as fenced, untrusted text |
 
 **With `planner.Agy` (`serve --shared-user`):** each `Route`, `Triage`,
 `Plan` or `GrillPlan` call runs without taking a worker
 `agent` slot, so incoming tickets are routed, triaged and planned concurrently
-while worker slots are busy. It updates the cached bare repo copy from the
+while worker slots are busy. For `RouteStage` (`agy_route.go`), when every
+candidate repository has a local bare mirror (`RouteMeta` /
+`RouteMetadataFromCopies` reading `gitx.Copies.RepoMetadata`), it routes with
+**zero working-tree checkouts** and **`agy.NoToolsSettings()`** (all tools
+disabled) from the fenced ticket, `secretscan`-redacted root identity snippets
+(`REPO-SUMMARIES`, capped at 1,500 B per snippet and 12 KiB total), and
+tracked regular file lists (`REPO-FILES`); if any candidate repository lacks a
+cached mirror, it falls back cleanly to checking out candidate repos read-only
+with `agy.ReadOnlySettings()` and `checkReadOnly`. For `Triage`, `Plan`, and
+`GrillPlan`, it updates the cached bare repo copy from the
 remote (serializing on `copy-<name>` via `Copies.Clone`) and clones the repo's
 `base_branch` at depth 1 into a private temporary directory
 `<state>/plans/<tmp>/work` (outside `--work`) with its git directory separated
@@ -56,7 +65,7 @@ at `<state>/plans/<tmp>/git` ([gitx](/modules/gitx.md)). `RouteStage` (on both
 `planner.Agy` and `planner.Agents`) is completely hydration-free: it clears
 `in.Context` and `in.ContextDir`, skips context staging, and omits `CONTEXT`
 blocks in `fencedMessage` so unroutable tickets run on ticket metadata plus
-`REPO-FILES` alone. On post-route `Triage`, `Plan`,
+`REPO-FILES` (and bare-mirror `REPO-SUMMARIES`) alone. On post-route `Triage`, `Plan`,
 and `GrillPlan` steps, when the optional injected `Agy.Hydrate` callback
 (`HydrateRequest{Scope, Input, Checkout, BaseSHA, CloneURL, RepoFiles}`,
 preserving `archcheck` layer isolation with zero `internal/planner` <->
@@ -82,14 +91,16 @@ not guess unverified filenames, never run shell commands under
 re-reading unchanged ranges in the same turn, and expand reads whenever
 correctness requires wider context), and runs a fresh headless `agy` session
 (`conversationID = ""`, `Settings: agy.ReadOnlySettings()` denying
-`write_file(*)`, `command(*)` and `mcp(*)`, 10-minute sliding inactivity
+`write_file(*)`, `command(*)` and `mcp(*)` on checkout turns or
+`agy.NoToolsSettings()` on bare-mirror `RouteStage`, 10-minute sliding inactivity
 `Timeout` bounded by `MaxDuration = 3 * Timeout`, and per-stage `TurnOpts.MaxTokens`
 ceilings via `stageMaxTokens`—`DefaultRouteMaxTokens` `250,000` for
 `RouteStage`, and `DefaultTriageMaxTokens` `500,000` / `DefaultPlanMaxTokens`
 `1,500,000` clamped down when the target repo's `cfg.Budget.MaxTokens` is
-smaller) on the model
-`AgentModel.ChoosePlan` picks (falling back to `task.DefaultPlanModel`,
-`gemini-4-neon-high` in `chooseModel`, [orchestrate](/workflows/orchestrate.md)),
+smaller) on the stage's model
+(`ChooseRoute`, `ChooseTriage`, or `ChoosePlan` via `StageModelWhy`, falling
+back to `task.DefaultRouteModel` / `task.DefaultTriageModel` /
+`task.DefaultPlanModel` in `chooseModel`, [orchestrate](/workflows/orchestrate.md)),
 streaming live scrubbed step breadcrumbs to
 `<state>/plans/<record-id>-<stage>.steps.log` (`0600`, overwritten per pass,
 forwarding `Agy.Sleep` to `agy.Runner.Sleep` for pre-turn startup retries and

@@ -366,8 +366,14 @@ func TestAgyDefaultRunnerCallsBinaryOnPath(t *testing.T) {
 	if err != nil || len(planEntries) != 1 || planEntries[0].Name() != "kw-12-plan.steps.log" {
 		t.Fatalf("plans dir entries = %v, %v; want temporary stateDir removed while keeping kw-12-plan.steps.log", planEntries, err)
 	}
-	if got, why, err := planner.chooseModel(rec, repoconfig.Config{}); err != nil || got != task.DefaultPlanModel || why != "default model" {
-		t.Fatalf("chooseModel() = %q, %q, %v; want %q, %q", got, why, err, task.DefaultPlanModel, "default model")
+	if got, why, err := planner.chooseModel("plan", rec, repoconfig.Config{}); err != nil || got != task.DefaultPlanModel || why != "default model" {
+		t.Fatalf("chooseModel(plan) = %q, %q, %v; want %q, %q", got, why, err, task.DefaultPlanModel, "default model")
+	}
+	if got, why, err := planner.chooseModel("route", rec, repoconfig.Config{}); err != nil || got != task.DefaultRouteModel || why != "default model" {
+		t.Fatalf("chooseModel(route) = %q, %q, %v; want %q, %q", got, why, err, task.DefaultRouteModel, "default model")
+	}
+	if got, why, err := planner.chooseModel("triage", rec, repoconfig.Config{}); err != nil || got != task.DefaultTriageModel || why != "default model" {
+		t.Fatalf("chooseModel(triage) = %q, %q, %v; want %q, %q", got, why, err, task.DefaultTriageModel, "default model")
 	}
 	if got := planStepLogPath(filepath.Join(ly.State, "plans"), "../bad", "route"); !strings.HasSuffix(got, "unknown-route.steps.log") {
 		t.Fatalf("planStepLogPath(invalid) = %q; want unknown-route.steps.log suffix", got)
@@ -430,7 +436,10 @@ func TestAgyRouteChecksOutCandidatesAndVerifiesReadOnly(t *testing.T) {
 	if err != nil || len(got) != 2 || got[0] != "other" || got[1] != "demo" {
 		t.Fatalf("Route() = %v, %v", got, err)
 	}
-	// Modifying a candidate checkout during Route fails the read-only check.
+	// Modifying a candidate checkout during the fallback checkout Route path fails the read-only check.
+	router.RouteMeta = func(context.Context, repoconfig.Config) (gitx.RepoMetadata, bool) {
+		return gitx.RepoMetadata{}, false
+	}
 	router.Run = func(_ context.Context, dir, _, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
 		_ = os.WriteFile(filepath.Join(dir, "other", "main.go"), []byte("dirty\n"), 0o600)
 		return agy.Parse(agy.Run{Stdout: []byte(`{"conversation_id":"c","status":"SUCCESS","structured_output":{"repos":["other"]}}`)}), nil
@@ -1620,5 +1629,252 @@ func TestAgyRouteStageIgnoresFirstRepoBudget(t *testing.T) {
 	}
 	if len(routed) != 1 || routed[0] != "beta" || sr == nil || sr.Usage.Input != 15_000 {
 		t.Fatalf("RouteStage() = (%v, %+v), want ([beta], input=15000)", routed, sr)
+	}
+}
+
+func TestAgyRouteStageBareMirrorZeroCheckoutAndNoTools(t *testing.T) {
+	remote1, _ := makeRemoteRepo(t)
+	remote2, _ := makeRemoteRepo(t)
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Populate cached bare mirrors for both repos so RouteStage takes the fast path.
+	copies := gitx.Copies{
+		Dir:   filepath.Join(ly.State, "copies"),
+		Locks: filepath.Join(ly.State, layout.LocksDir),
+	}
+	for i, remote := range []string{remote1, remote2} {
+		tmp := t.TempDir()
+		r := gitx.Repo{WorkTree: filepath.Join(tmp, fmt.Sprintf("wt-%d", i)), GitDir: filepath.Join(tmp, fmt.Sprintf("gd-%d", i))}
+		if err := copies.Clone(context.Background(), "file://"+remote, "main", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	argsLog := filepath.Join(t.TempDir(), "args.txt")
+	bin := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+printf '{"event":"result","result":{"conversation_id":"c-meta","status":"SUCCESS","finished_reason":"STOP","usage":{"input_tokens":500,"output_tokens":50},"structured_output":{"repos":["beta"]}}}\n'
+`, argsLog)
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cloneCalls := 0
+	var seenStage string
+	var seenCfg repoconfig.Config
+	cfgAlpha := repoconfig.Config{Name: "alpha", CloneURL: "file://" + remote1, BaseBranch: "main", Model: "repo-alpha-only"}
+	cfgBeta := repoconfig.Config{Name: "beta", CloneURL: "file://" + remote2, BaseBranch: "main"}
+	a := &Agy{
+		Layout:  ly,
+		Sandbox: true,
+		StageModelWhy: func(stage string, _ Input, cfg repoconfig.Config) (string, string, error) {
+			seenStage = stage
+			seenCfg = cfg
+			return "gemini-helium-high", "the route model", nil
+		},
+		RouteMeta: RouteMetadataFromCopies(copies),
+		CloneConfig: func(_ context.Context, _ repoconfig.Config, _ gitx.Repo) error {
+			cloneCalls++
+			return errors.New("clone must not be called when mirrors exist")
+		},
+	}
+	routed, sr, err := a.RouteStage(context.Background(), Input{ID: "KW-22", Key: "KW-22", Title: "Update beta"}, []repoconfig.Config{cfgAlpha, cfgBeta})
+	if err != nil {
+		t.Fatalf("RouteStage(zero-checkout) error = %v", err)
+	}
+	if cloneCalls != 0 {
+		t.Fatalf("cloneCalls = %d, want 0 on bare-mirror fast path", cloneCalls)
+	}
+	if seenStage != "route" || seenCfg.Name != "" || seenCfg.Model != "" {
+		t.Fatalf("StageModelWhy saw stage=%q cfg=%+v, want stage=route and empty cfg", seenStage, seenCfg)
+	}
+	if len(routed) != 1 || routed[0] != "beta" || sr == nil || sr.Model.ID != "gemini-helium-high" || sr.Why != "the route model" {
+		t.Fatalf("RouteStage() = (%v, %+v)", routed, sr)
+	}
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsText := string(rawArgs)
+	if !strings.Contains(argsText, agy.NoToolsSettings()) {
+		t.Fatalf("RouteStage fast path did not pass agy.NoToolsSettings():\n%s", argsText)
+	}
+	if !strings.Contains(argsText, "<<<REPO-FILES-") {
+		t.Fatalf("RouteStage fast path prompt missing REPO-FILES:\n%s", argsText)
+	}
+	if strings.Contains(argsText, "Use these exact paths with `read_file`") {
+		t.Fatalf("RouteStage zero-tool prompt must not instruct read_file:\n%s", argsText)
+	}
+}
+
+func TestAgyRouteStageScrubsSecretsInSummariesAndFallsBackOnMissingMirror(t *testing.T) {
+	synTok := "gh" + "p_" + strings.Repeat("z", 36)
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotPrompt, gotModel string
+	a := &Agy{
+		Layout: ly,
+		RouteMeta: func(_ context.Context, cfg repoconfig.Config) (gitx.RepoMetadata, bool) {
+			return gitx.RepoMetadata{
+				Files: []string{"README.md", "main.go"},
+				Snippets: []gitx.RepoSnippet{
+					{Path: "README.md", Content: "Repo " + cfg.Name + "\ntoken=" + synTok + "\n"},
+				},
+			}, true
+		},
+		Run: func(_ context.Context, _, prompt, model, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+			gotPrompt = prompt
+			gotModel = model
+			return agy.Run{
+				Envelope: agy.Envelope{
+					Status:           "SUCCESS",
+					StructuredOutput: json.RawMessage(`{"repos":["alpha"]}`),
+				},
+			}, nil
+		},
+	}
+	repos := []repoconfig.Config{
+		{Name: "alpha", CloneURL: "file:///a", BaseBranch: "main", Model: "repo-alpha-override"},
+		{Name: "beta", CloneURL: "file:///b", BaseBranch: "main"},
+	}
+	routed, _, err := a.RouteStage(context.Background(), Input{ID: "KW-23", Key: "KW-23", Title: "Alpha task"}, repos)
+	if err != nil || len(routed) != 1 || routed[0] != "alpha" {
+		t.Fatalf("RouteStage = (%v, %v)", routed, err)
+	}
+	if gotModel != task.DefaultRouteModel {
+		t.Fatalf("default route model = %q, want %q (must ignore repos[0].Model)", gotModel, task.DefaultRouteModel)
+	}
+	if !strings.Contains(gotPrompt, "<<<REPO-SUMMARIES-") || strings.Contains(gotPrompt, synTok) {
+		t.Fatalf("RouteStage prompt must fence and redact REPO-SUMMARIES:\n%s", gotPrompt)
+	}
+
+	// If any repo lacks a mirror, RouteStage falls back to cloneRepo.
+	remote1, _ := makeRemoteRepo(t)
+	remote2, _ := makeRemoteRepo(t)
+	fallbackClones := 0
+	aFallback := &Agy{
+		Layout: ly,
+		RouteMeta: func(_ context.Context, cfg repoconfig.Config) (gitx.RepoMetadata, bool) {
+			if cfg.Name == "beta" {
+				return gitx.RepoMetadata{}, false
+			}
+			return gitx.RepoMetadata{Files: []string{"main.go"}}, true
+		},
+		Clone: func(ctx context.Context, url, branch string, repo gitx.Repo) error {
+			fallbackClones++
+			return gitx.Clone(ctx, url, branch, repo)
+		},
+		Run: func(_ context.Context, _, prompt, _, _ string, _ time.Duration, _ bool) (agy.Run, error) {
+			gotPrompt = prompt
+			return agy.Run{
+				Envelope: agy.Envelope{
+					Status:           "SUCCESS",
+					StructuredOutput: json.RawMessage(`{"repos":["beta"]}`),
+				},
+			}, nil
+		},
+	}
+	routed2, _, err := aFallback.RouteStage(context.Background(), Input{ID: "KW-24", Key: "KW-24", Title: "Beta task"}, []repoconfig.Config{
+		{Name: "alpha", CloneURL: "file://" + remote1, BaseBranch: "main"},
+		{Name: "beta", CloneURL: "file://" + remote2, BaseBranch: "main"},
+	})
+	if err != nil || len(routed2) != 1 || routed2[0] != "beta" || fallbackClones != 2 {
+		t.Fatalf("RouteStage fallback = (%v, %v, clones=%d), want ([beta], nil, clones=2)", routed2, err, fallbackClones)
+	}
+	if !strings.Contains(gotPrompt, "Each configured repository is checked out in its own subdirectory") {
+		t.Fatalf("fallback prompt missing checkout phrasing:\n%s", gotPrompt)
+	}
+
+	// Cover StageModelWhy error, fast-path run error, and summary formatting edge cases.
+	aErr := &Agy{
+		Layout: ly,
+		StageModelWhy: func(string, Input, repoconfig.Config) (string, string, error) {
+			return "", "", errors.New("model boom")
+		},
+	}
+	if _, _, err := aErr.RouteStage(context.Background(), Input{ID: "KW-25"}, repos); err == nil || !strings.Contains(err.Error(), "choose route model") {
+		t.Fatalf("StageModelWhy error = %v, want choose route model error", err)
+	}
+	aRunErr := &Agy{
+		Layout: ly,
+		RouteMeta: func(context.Context, repoconfig.Config) (gitx.RepoMetadata, bool) {
+			return gitx.RepoMetadata{Files: []string{"main.go"}}, true
+		},
+		Run: func(context.Context, string, string, string, string, time.Duration, bool) (agy.Run, error) {
+			return agy.Run{}, errors.New("agy boom")
+		},
+	}
+	if _, _, err := aRunErr.RouteStage(context.Background(), Input{ID: "KW-26"}, repos); err == nil || !strings.Contains(err.Error(), "agy boom") {
+		t.Fatalf("fast-path Run error = %v, want agy boom", err)
+	}
+	if got := formatRouteRepoSummaries(nil, nil); got != "" {
+		t.Fatalf("formatRouteRepoSummaries(nil) = %q, want empty", got)
+	}
+	bigSnips := make([]gitx.RepoSnippet, 0, 12)
+	bigSnips = append(bigSnips, gitx.RepoSnippet{Path: "README-" + synTok + ".md", Content: "should skip"})
+	bigSnips = append(bigSnips, gitx.RepoSnippet{Path: "empty.md", Content: "   "})
+	for i := range 10 {
+		bigSnips = append(bigSnips, gitx.RepoSnippet{
+			Path:    fmt.Sprintf("doc-%d.md", i),
+			Content: strings.Repeat("a", maxRouteSnippetBytes+200),
+		})
+	}
+	summary := formatRouteRepoSummaries([]string{"alpha"}, map[string][]gitx.RepoSnippet{"alpha": bigSnips})
+	if len(summary) == 0 || len(summary) > maxRouteSummariesBytes || strings.Contains(summary, synTok) {
+		t.Fatalf("formatRouteRepoSummaries cap/scrub failed: len=%d", len(summary))
+	}
+	// Round-robin fairness: later repo's README appears even when earlier repos have many large manifests.
+	rrByRepo := map[string][]gitx.RepoSnippet{
+		"alpha": make([]gitx.RepoSnippet, 0, 8),
+		"beta":  make([]gitx.RepoSnippet, 0, 8),
+		"gamma": {{Path: "README.md", Content: "GAMMA_UNIQUE_README"}},
+	}
+	for i := range 8 {
+		rrByRepo["alpha"] = append(rrByRepo["alpha"], gitx.RepoSnippet{Path: fmt.Sprintf("a-%d.md", i), Content: strings.Repeat("a", maxRouteSnippetBytes)})
+		rrByRepo["beta"] = append(rrByRepo["beta"], gitx.RepoSnippet{Path: fmt.Sprintf("b-%d.md", i), Content: strings.Repeat("b", maxRouteSnippetBytes)})
+	}
+	rrSummary := formatRouteRepoSummaries([]string{"alpha", "beta", "gamma"}, rrByRepo)
+	if !strings.Contains(rrSummary, "GAMMA_UNIQUE_README") {
+		t.Fatalf("round-robin summary starved gamma:\n%s", rrSummary)
+	}
+	// Boundary-straddling secret at byte 1485..1525 is redacted BEFORE clipping to maxRouteSnippetBytes.
+	straddle := strings.Repeat("x", maxRouteSnippetBytes-15) + synTok + " trailing"
+	straddleOut := formatRouteRepoSummaries([]string{"alpha"}, map[string][]gitx.RepoSnippet{
+		"alpha": {{Path: "README.md", Content: straddle}},
+	})
+	if strings.Contains(straddleOut, synTok[:12]) {
+		t.Fatalf("boundary-straddling secret leaked into route summary: %q", straddleOut)
+	}
+	// Embedded URL credentials in root files are redacted line-by-line while keeping clean lines.
+	userInfoOut := formatRouteRepoSummaries([]string{"alpha"}, map[string][]gitx.RepoSnippet{
+		"alpha": {{Path: "README.md", Content: "Service Alpha\nRegistry: https://ci-user:secretpass@artifactory.corp/simple\nClean footer"}},
+	})
+	if strings.Contains(userInfoOut, "secretpass") || !strings.Contains(userInfoOut, "Service Alpha") || !strings.Contains(userInfoOut, "Clean footer") {
+		t.Fatalf("URLUserinfo line redaction failed: %q", userInfoOut)
+	}
+	// Canceled ctx during collectRouteMeta must exit immediately without calling cloneRepo.
+	cancelClones := 0
+	canceledCtx, cancelFn := context.WithCancel(context.Background())
+	aCancel := &Agy{
+		Layout: ly,
+		RouteMeta: func(context.Context, repoconfig.Config) (gitx.RepoMetadata, bool) {
+			cancelFn()
+			return gitx.RepoMetadata{}, false
+		},
+		CloneConfig: func(context.Context, repoconfig.Config, gitx.Repo) error {
+			cancelClones++
+			return nil
+		},
+	}
+	if _, _, err := aCancel.RouteStage(canceledCtx, Input{ID: "KW-27"}, repos); !errors.Is(err, context.Canceled) || cancelClones != 0 {
+		t.Fatalf("RouteStage(canceled) = (%v, clones=%d), want (context.Canceled, 0)", err, cancelClones)
 	}
 }

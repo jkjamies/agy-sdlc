@@ -190,6 +190,8 @@ type Budget struct {
 // Defaults for a run's budget.
 const (
 	DefaultModel              = "gemini-helium-high"
+	DefaultRouteModel         = DefaultModel
+	DefaultTriageModel        = DefaultPlanModel
 	DefaultPlanModel          = "gemini-4-neon-high"
 	DefaultHydratorModel      = "gemini-helium-high"
 	DefaultPRAuthorModel      = "gemini-helium-high"

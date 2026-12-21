@@ -158,6 +158,8 @@ func (s *setup) loadConfigState() (config, bool, error) {
 func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 	st := page.AgentModelState{
 		Builtin:         task.DefaultModel,
+		BuiltinRoute:    task.DefaultRouteModel,
+		BuiltinTriage:   task.DefaultTriageModel,
 		BuiltinPlan:     task.DefaultPlanModel,
 		BuiltinHydrator: task.DefaultHydratorModel,
 		BuiltinVerify:   task.DefaultVerifyModel,
@@ -169,7 +171,7 @@ func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 	for _, r := range m.Rules {
 		lines = append(lines, r.String())
 	}
-	st.Default, st.Plan, st.Hydrator, st.Verify, st.Rules = m.Default, m.Plan, m.Hydrator, m.Verify, strings.Join(lines, "\n")
+	st.Default, st.Route, st.Triage, st.Plan, st.Hydrator, st.Verify, st.Rules = m.Default, m.Route, m.Triage, m.Plan, m.Hydrator, m.Verify, strings.Join(lines, "\n")
 	return st
 }
 

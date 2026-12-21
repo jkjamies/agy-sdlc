@@ -873,10 +873,14 @@ export interface ApiRepoUIVerify {
 
 export interface ApiAgentModelState {
   default: string;
+  route?: string;
+  triage?: string;
   plan: string;
   hydrator: string;
   verify?: string;
   builtin: string;
+  builtinRoute?: string;
+  builtinTriage?: string;
   builtinPlan: string;
   builtinHydrator: string;
   builtinVerify?: string;

@@ -137,5 +137,7 @@ When `setup` and `checks` are not overridden in `orchestrator.json`,
   `.coderabbit.yaml`, `.coderabbit.yml` and `instruction_files` form `AllHeld`,
   with `patternCoveredByProtected` subsuming held dirs under protected prefixes);
   `critical` and `major` as `blocking_severities`; and built-in model defaults
-  `DefaultModel` (`gemini-helium-high`), `DefaultPlanModel`
-  (`gemini-4-neon-high`), and `DefaultHydratorModel` (`gemini-helium-high`).
+  `DefaultModel` (`gemini-helium-high`), `DefaultRouteModel`
+  (`gemini-helium-high`), `DefaultTriageModel` (`gemini-4-neon-high`),
+  `DefaultPlanModel` (`gemini-4-neon-high`), and `DefaultHydratorModel`
+  (`gemini-helium-high`).

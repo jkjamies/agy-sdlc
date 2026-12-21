@@ -15,12 +15,18 @@ import (
 // specific choice wins: the owner's pick for the ticket, then the first
 // rule that matches its triage, then its repo config's model, then
 // Default, then task.DefaultModel. A ticket's fix rounds are chosen the
-// same way, so they keep its model. For planning and triage, ChoosePlan
-// uses the owner's pick, then Plan, then the repo's model, Default and
+// same way, so they keep its model. For routing, ChooseRoute uses the
+// owner's pick, then Route, then Default, then task.DefaultRouteModel
+// without consulting any single repository's model. For triage, ChooseTriage
+// uses the owner's pick, then Triage, then Plan, then the repo's model,
+// Default, and task.DefaultTriageModel. For planning, ChoosePlan uses the
+// owner's pick, then Plan, then the repo's model, Default, and
 // task.DefaultPlanModel. ChooseHydrator uses Hydrator then
 // task.DefaultHydratorModel.
 type AgentModel struct {
 	Default  string      `json:"default,omitempty"`
+	Route    string      `json:"route,omitempty"`
+	Triage   string      `json:"triage,omitempty"`
 	Plan     string      `json:"plan,omitempty"`
 	Hydrator string      `json:"hydrator,omitempty"`
 	Verify   string      `json:"verify,omitempty"`
@@ -37,13 +43,19 @@ type ModelRule struct {
 	Model string `json:"model"`
 }
 
-// Validate refuses a default, plan model, hydrator model, verify model, or
-// rule that names no model agy could run, a kind or risk triage never answers
-// with, or a rule that matches by repo alone.
+// Validate refuses a default, route model, triage model, plan model, hydrator
+// model, verify model, or rule that names no model agy could run, a kind or
+// risk triage never answers with, or a rule that matches by repo alone.
 func (m AgentModel) Validate() error {
 	var errs []error
 	if m.Default != "" && !task.ValidModel(m.Default) {
 		errs = append(errs, fmt.Errorf("default %q isn't a model's name, such as %s", m.Default, task.DefaultModel))
+	}
+	if m.Route != "" && !task.ValidModel(m.Route) {
+		errs = append(errs, fmt.Errorf("route %q isn't a model's name, such as %s", m.Route, task.DefaultRouteModel))
+	}
+	if m.Triage != "" && !task.ValidModel(m.Triage) {
+		errs = append(errs, fmt.Errorf("triage %q isn't a model's name, such as %s", m.Triage, task.DefaultTriageModel))
 	}
 	if m.Plan != "" && !task.ValidModel(m.Plan) {
 		errs = append(errs, fmt.Errorf("plan %q isn't a model's name, such as %s", m.Plan, task.DefaultPlanModel))
@@ -142,8 +154,39 @@ func (m AgentModel) choose(rec store.Record, repo repoconfig.Config) (model, why
 	return task.DefaultModel, "the built-in default"
 }
 
-// ChoosePlan picks the model for rec's planning and triage in its repo, and
-// says why.
+// ChooseRoute picks the model for multi-repo ticket routing, and says why.
+// Routing runs before a target repository is chosen, so it never consults a
+// single repository's model override.
+func (m AgentModel) ChooseRoute(rec store.Record) (model, why string) {
+	switch {
+	case rec.Model != "":
+		return rec.Model, "picked for this ticket"
+	case m.Route != "":
+		return m.Route, "the route model"
+	case m.Default != "":
+		return m.Default, "the default"
+	}
+	return task.DefaultRouteModel, "the built-in default"
+}
+
+// ChooseTriage picks the model for rec's triage in its repo, and says why.
+func (m AgentModel) ChooseTriage(rec store.Record, repo repoconfig.Config) (model, why string) {
+	switch {
+	case rec.Model != "":
+		return rec.Model, "picked for this ticket"
+	case m.Triage != "":
+		return m.Triage, "the triage model"
+	case m.Plan != "":
+		return m.Plan, "the plan model"
+	case repo.Model != "":
+		return repo.Model, repo.Name + "'s model"
+	case m.Default != "":
+		return m.Default, "the default"
+	}
+	return task.DefaultTriageModel, "the built-in default"
+}
+
+// ChoosePlan picks the model for rec's planning in its repo, and says why.
 func (m AgentModel) ChoosePlan(rec store.Record, repo repoconfig.Config) (model, why string) {
 	switch {
 	case rec.Model != "":

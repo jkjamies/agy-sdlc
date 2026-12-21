@@ -112,7 +112,7 @@ func TestHydrateMCPFastSkipsWithoutLaunchingRunner(t *testing.T) {
 		RecordID:        "KW-60",
 		UnresolvedLinks: links,
 	}
-	already.MCPFingerprint = mcpHydrationFingerprint(tk, nil, nil, "", already, []string{"docs/search_docs"}, nil)
+	already.MCPFingerprint = mcpHydrationFingerprint(tk, nil, nil, "", already, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
 	if _, _, err := hEnabled.HydrateMCP(context.Background(), tk, already); err != nil {
 		t.Fatalf("matching fingerprint HydrateMCP = %v", err)
 	}
@@ -1103,18 +1103,27 @@ func TestAgyMCPRunnerLiveTokenCapFailsSoft(t *testing.T) {
 	if !slices.ContainsFunc(got.Warnings, func(w string) bool { return strings.Contains(w, "50000-token limit") }) {
 		t.Fatalf("Warnings = %+v, want token-cap warning", got.Warnings)
 	}
-	if got.MCPFingerprint != "" {
-		t.Fatalf("got.MCPFingerprint = %q, want empty after capped pass", got.MCPFingerprint)
+	if got.MCPFingerprint == "" {
+		t.Fatal("got.MCPFingerprint is empty after capped pass; want persisted fingerprint to prevent repeat capped loops")
 	}
 	loaded, ok, err := st.Load("KW-80")
 	if err != nil || !ok {
 		t.Fatalf("st.Load(KW-80) = (%+v, %v, %v)", loaded, ok, err)
 	}
-	if loaded.MCPFingerprint != "" {
-		t.Fatalf("persisted MCPFingerprint = %q, want empty after capped pass", loaded.MCPFingerprint)
+	if loaded.MCPFingerprint != got.MCPFingerprint {
+		t.Fatalf("persisted MCPFingerprint = %q, want %q", loaded.MCPFingerprint, got.MCPFingerprint)
 	}
 
-	// Raising max_tokens must retry instead of fast-skipping, then persist MCPFingerprint on completion.
+	// Repeating at the same max_tokens fast-skips instead of re-burning the cap.
+	_, telRepeat, err := h.HydrateMCP(context.Background(), tk, got)
+	if err != nil {
+		t.Fatalf("HydrateMCP(same max_tokens repeat) = %v", err)
+	}
+	if telRepeat != nil {
+		t.Fatalf("telRepeat = %+v, want nil (fingerprint skip at same max_tokens)", telRepeat)
+	}
+
+	// Raising max_tokens changes the fingerprint so hydration retries, then persists the new MCPFingerprint.
 	maxTokens = 100_000
 	got2, tel2, err := h.HydrateMCP(context.Background(), tk, got)
 	if err != nil {
@@ -1123,8 +1132,8 @@ func TestAgyMCPRunnerLiveTokenCapFailsSoft(t *testing.T) {
 	if tel2 == nil || tel2.Outcome != "unchanged" {
 		t.Fatalf("tel2 = %+v, want non-nil unchanged outcome after raised max_tokens", tel2)
 	}
-	if got2.MCPFingerprint == "" {
-		t.Fatal("got2.MCPFingerprint is empty after uncapped completion")
+	if got2.MCPFingerprint == "" || got2.MCPFingerprint == got.MCPFingerprint {
+		t.Fatalf("got2.MCPFingerprint = %q (prev %q), want updated fingerprint after raised max_tokens", got2.MCPFingerprint, got.MCPFingerprint)
 	}
 
 	// Subsequent identical call now fast-skips.
@@ -1428,8 +1437,8 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	if _, tel7Skip, err := h.HydrateMCP(context.Background(), tkRepoB, b7); err != nil || stub.calls != 6 || tel7Skip != nil {
 		t.Fatalf("pass #7 repeat calls=%d tel=%+v err=%v, want fast-skip", stub.calls, tel7Skip, err)
 	}
-	fpAB := mcpHydrationFingerprint(tk, []string{"repo-a", "repo-b"}, nil, "", stored, []string{"docs/search_docs"}, nil)
-	fpBA := mcpHydrationFingerprint(tk, []string{"repo-b", "repo-a"}, nil, "", stored, []string{"docs/search_docs"}, nil)
+	fpAB := mcpHydrationFingerprint(tk, []string{"repo-a", "repo-b"}, nil, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
+	fpBA := mcpHydrationFingerprint(tk, []string{"repo-b", "repo-a"}, nil, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
 	if fpAB != fpBA {
 		t.Fatalf("mcpHydrationFingerprint depends on targetRepos order: %q != %q", fpAB, fpBA)
 	}
@@ -1460,13 +1469,13 @@ func TestHydrateMCPFingerprintInvalidationAndStability(t *testing.T) {
 	if _, tel8NewSkip, err := h.HydrateMCP(context.Background(), tkCandNew, b8New); err != nil || stub.calls != 8 || tel8NewSkip != nil {
 		t.Fatalf("pass #8b repeat calls=%d tel=%+v err=%v, want fast-skip", stub.calls, tel8NewSkip, err)
 	}
-	fpCandAB := mcpHydrationFingerprint(tk, nil, []string{"team/a", "team/b"}, "", stored, []string{"docs/search_docs"}, nil)
-	fpCandBA := mcpHydrationFingerprint(tk, nil, []string{"team/b", "team/a"}, "", stored, []string{"docs/search_docs"}, nil)
+	fpCandAB := mcpHydrationFingerprint(tk, nil, []string{"team/a", "team/b"}, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
+	fpCandBA := mcpHydrationFingerprint(tk, nil, []string{"team/b", "team/a"}, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
 	if fpCandAB != fpCandBA {
 		t.Fatalf("mcpHydrationFingerprint depends on candidateRepos order: %q != %q", fpCandAB, fpCandBA)
 	}
-	fpTargetOnly := mcpHydrationFingerprint(tk, []string{"team/a"}, nil, "", stored, []string{"docs/search_docs"}, nil)
-	fpCandOnly := mcpHydrationFingerprint(tk, nil, []string{"team/a"}, "", stored, []string{"docs/search_docs"}, nil)
+	fpTargetOnly := mcpHydrationFingerprint(tk, []string{"team/a"}, nil, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
+	fpCandOnly := mcpHydrationFingerprint(tk, nil, []string{"team/a"}, "", stored, []string{"docs/search_docs"}, ctxbundle.DefaultMaxTokens, nil)
 	if fpTargetOnly == fpCandOnly {
 		t.Fatal("mcpHydrationFingerprint did not distinguish targetRepos from candidateRepos")
 	}

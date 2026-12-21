@@ -295,7 +295,7 @@ func TestServeRunsTheTasksItQueues(t *testing.T) {
 
 func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
 	e, root := sharedEnv(t)
-	if err := os.WriteFile(e.orchPath, []byte(`{"agent_model":{"default":"gemini-3.8-flash-medium","plan":"gemini-4-argon"}}`), 0o600); err != nil {
+	if err := os.WriteFile(e.orchPath, []byte(`{"agent_model":{"default":"gemini-3.8-flash-medium","route":"gemini-helium-high","triage":"gemini-4-neon-medium","plan":"gemini-4-argon"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w, release, err := e.worker(filepath.Join(root, "work"), true, false)
@@ -306,11 +306,24 @@ func TestSharedUserTriageAgyUsesPlanModelAndLayout(t *testing.T) {
 	p := e.triageAgy(w, func(name string) (repoconfig.Config, error) {
 		return repoconfig.Config{Name: name}, nil
 	})
-	if p.Layout != w.Layout || !p.Sandbox {
+	if p.Layout != w.Layout || !p.Sandbox || p.StageModelWhy == nil || p.RouteMeta == nil {
 		t.Fatalf("triageAgy = %+v", p)
 	}
 	model, err := p.Model(planner.Input{}, repoconfig.Config{Name: "demo"})
 	if err != nil || model != "gemini-4-argon" {
 		t.Fatalf("Model() = %q, %v; want gemini-4-argon", model, err)
+	}
+	for _, tc := range []struct {
+		stage string
+		want  string
+	}{
+		{"route", "gemini-helium-high"},
+		{"triage", "gemini-4-neon-medium"},
+		{"plan", "gemini-4-argon"},
+	} {
+		got, _, err := p.StageModelWhy(tc.stage, planner.Input{}, repoconfig.Config{Name: "demo", Model: "repo-override"})
+		if err != nil || got != tc.want {
+			t.Fatalf("StageModelWhy(%q) = %q, %v; want %q", tc.stage, got, err, tc.want)
+		}
 	}
 }

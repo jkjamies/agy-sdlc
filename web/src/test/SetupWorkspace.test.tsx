@@ -170,9 +170,13 @@ function makeSetupResponse(): ApiSetupResponse {
     repoCounts: { total: 2, setUp: 2, starred: 1, needsAccount: 1 },
     agent: {
       default: "gemini-2.5-pro",
+      route: "gemini-helium-high",
+      triage: "gemini-4-neon-medium",
       plan: "gemini-2.5-pro",
       hydrator: "gemini-2.5-flash",
       builtin: "gemini-2.5-pro",
+      builtinRoute: "gemini-helium-high",
+      builtinTriage: "gemini-4-neon-high",
       builtinPlan: "gemini-2.5-pro",
       builtinHydrator: "gemini-2.5-flash",
       rules: "risk=high -> gemini-2.5-pro",

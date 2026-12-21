@@ -335,7 +335,8 @@ ticket when no `Router` is configured or routing is ambiguous)
 - **`"teams"`** configures optional Microsoft Teams Workflows channel threads
   (`webhook_file`, `off`), managed via `teams set|test|on|off` and the Setup
   page ([notify](/modules/notify.md)).
-- **`"agent_model"`** sets `default`, `plan`, `hydrator`, and `rules`
+- **`"agent_model"`** sets `default`, `route`, `triage`, `plan`, `hydrator`,
+  `verify`, and `rules`
   (managed via `model set` and Setup; [orchestrate](/workflows/orchestrate.md)).
 - **`"hydrator"`** sets native attachment/MCP token `limits` (`max_file_mb`,
   `max_total_mb`, `max_files`, `max_tokens`) and opt-in `mcp` exact

@@ -36,6 +36,39 @@ func ReadOnlySettings() string {
 	return string(b)
 }
 
+// NoToolsSettings returns inline --settings JSON for a headless agy turn that
+// must not invoke any filesystem, shell, URL, or MCP tools (such as
+// zero-checkout routing or PR authoring). It explicitly emits "allow": [] to
+// override any global permissions.allow entries.
+func NoToolsSettings() string {
+	type noToolsPermissions struct {
+		Allow []string `json:"allow"`
+		Deny  []string `json:"deny"`
+	}
+	type noToolsSettings struct {
+		ToolPermission string             `json:"toolPermission"`
+		Permissions    noToolsPermissions `json:"permissions"`
+	}
+	b, _ := json.Marshal(noToolsSettings{
+		ToolPermission: "request-review",
+		Permissions: noToolsPermissions{
+			Allow: []string{},
+			Deny: []string{
+				"*",
+				"bash(*)",
+				"command(*)",
+				"read_file(*)",
+				"write_file(*)",
+				"mcp(*)",
+				"execute_url(*)",
+				"read_url(*)",
+				"download_url(*)",
+			},
+		},
+	})
+	return string(b)
+}
+
 // ReadOnlySettingsWithDirs returns inline --settings JSON for a read-only agy
 // turn that also grants surgical read_file access to clean staged readOnlyDirs
 // outside stateRoot and workRoot while denying writes to those directories.

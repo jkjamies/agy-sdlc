@@ -236,8 +236,16 @@ type Ticket struct {
 // one.
 const DefaultModel = repoconfig.DefaultModel
 
-// DefaultPlanModel is the model agy runs planning and triage on when nothing
-// else names one.
+// DefaultRouteModel is the model agy runs multi-repo ticket routing on when
+// nothing else names one.
+const DefaultRouteModel = repoconfig.DefaultRouteModel
+
+// DefaultTriageModel is the model agy runs ticket triage on when nothing else
+// names one.
+const DefaultTriageModel = repoconfig.DefaultTriageModel
+
+// DefaultPlanModel is the model agy runs planning on when nothing else names
+// one.
 const DefaultPlanModel = repoconfig.DefaultPlanModel
 
 // DefaultHydratorModel is the model agy runs context hydration on when nothing
