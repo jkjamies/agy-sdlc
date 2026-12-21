@@ -782,4 +782,36 @@ func TestCopiesRepoMetadata(t *testing.T) {
 	if _, ok := c.RepoMetadata(t.Context(), "file:///not-a-copy", "main", []string{"README.md"}, 64); ok {
 		t.Fatal("RepoMetadata on non-copy directory = true, want false")
 	}
+
+	// Tampered bare mirror (alternates, grafts, or modified config) is refused
+	// without running git against it.
+	copyDir := filepath.Join(c.Dir, copyName(cloneURL)+".git")
+	for _, rel := range []string{"objects/info/alternates", "objects/info/http-alternates", "info/grafts"} {
+		p := filepath.Join(copyDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("/tmp/evil\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+			t.Fatalf("RepoMetadata allowed tampered %s", rel)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgPath := filepath.Join(copyDir, "config")
+	if err := os.WriteFile(cfgPath, []byte(copyConfig+"[extensions]\n\tpartialclone = origin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata allowed tampered config")
+	}
+	if err := os.WriteFile(cfgPath, []byte(copyConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := c.RepoMetadata(t.Context(), cloneURL, "main", []string{"README.md"}, 64); !ok {
+		t.Fatal("RepoMetadata failed after restoring unmodified copyConfig")
+	}
 }

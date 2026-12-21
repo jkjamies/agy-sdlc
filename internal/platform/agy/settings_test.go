@@ -23,8 +23,12 @@ func TestReadOnlyAndSlotSettingsIsolatePermissions(t *testing.T) {
 		t.Fatalf("ReadOnlySettings deny = %q, want %q", ro.Permissions.Deny, wantRO)
 	}
 
+	rawNoTools := NoToolsSettings()
+	if !strings.Contains(rawNoTools, `"allow":[]`) {
+		t.Fatalf("NoToolsSettings() missing explicit empty allow array: %s", rawNoTools)
+	}
 	var noTools inlineSettings
-	if err := json.Unmarshal([]byte(NoToolsSettings()), &noTools); err != nil {
+	if err := json.Unmarshal([]byte(rawNoTools), &noTools); err != nil {
 		t.Fatal(err)
 	}
 	if noTools.ToolPermission != "request-review" || len(noTools.Permissions.Allow) != 0 {

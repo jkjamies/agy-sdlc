@@ -664,7 +664,9 @@ MCP hydration after `Route` confirms a target repository):
   re-runs on a SHA-256 `Bundle.MCPFingerprint` over ticket metadata, target and
   candidate repos, formatted discussion, non-MCP native items and non-overflow
   attachments,
-  `UnresolvedLinks`, and enabled tools (persisted only on uncapped passes).
+  `UnresolvedLinks`, configured `limits.MaxTokens`, and enabled tools
+  (persisted on both uncapped and `"capped"` passes when attachment staging
+  succeeded, so raising `max_tokens` invalidates and retries cleanly).
 
 ## What remains
 
