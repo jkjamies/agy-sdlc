@@ -1831,6 +1831,45 @@ func TestAgyRouteStageScrubsSecretsInSummariesAndFallsBackOnMissingMirror(t *tes
 	if len(summary) == 0 || len(summary) > maxRouteSummariesBytes || strings.Contains(summary, synTok) {
 		t.Fatalf("formatRouteRepoSummaries cap/scrub failed: len=%d", len(summary))
 	}
+	// Round-robin fairness: later repo's README appears even when earlier repos have many large manifests.
+	rrByRepo := map[string][]gitx.RepoSnippet{
+		"alpha": make([]gitx.RepoSnippet, 0, 8),
+		"beta":  make([]gitx.RepoSnippet, 0, 8),
+		"gamma": {{Path: "README.md", Content: "GAMMA_UNIQUE_README"}},
+	}
+	for i := range 8 {
+		rrByRepo["alpha"] = append(rrByRepo["alpha"], gitx.RepoSnippet{Path: fmt.Sprintf("a-%d.md", i), Content: strings.Repeat("a", maxRouteSnippetBytes)})
+		rrByRepo["beta"] = append(rrByRepo["beta"], gitx.RepoSnippet{Path: fmt.Sprintf("b-%d.md", i), Content: strings.Repeat("b", maxRouteSnippetBytes)})
+	}
+	rrSummary := formatRouteRepoSummaries([]string{"alpha", "beta", "gamma"}, rrByRepo)
+	if !strings.Contains(rrSummary, "GAMMA_UNIQUE_README") {
+		t.Fatalf("round-robin summary starved gamma:\n%s", rrSummary)
+	}
+	// Boundary-straddling secret at byte 1485..1525 is redacted BEFORE clipping to maxRouteSnippetBytes.
+	straddle := strings.Repeat("x", maxRouteSnippetBytes-15) + synTok + " trailing"
+	straddleOut := formatRouteRepoSummaries([]string{"alpha"}, map[string][]gitx.RepoSnippet{
+		"alpha": {{Path: "README.md", Content: straddle}},
+	})
+	if strings.Contains(straddleOut, synTok[:12]) {
+		t.Fatalf("boundary-straddling secret leaked into route summary: %q", straddleOut)
+	}
+	// Canceled ctx during collectRouteMeta must exit immediately without calling cloneRepo.
+	cancelClones := 0
+	canceledCtx, cancelFn := context.WithCancel(context.Background())
+	aCancel := &Agy{
+		Layout: ly,
+		RouteMeta: func(context.Context, repoconfig.Config) (gitx.RepoMetadata, bool) {
+			cancelFn()
+			return gitx.RepoMetadata{}, false
+		},
+		CloneConfig: func(context.Context, repoconfig.Config, gitx.Repo) error {
+			cancelClones++
+			return nil
+		},
+	}
+	if _, _, err := aCancel.RouteStage(canceledCtx, Input{ID: "KW-27"}, repos); !errors.Is(err, context.Canceled) || cancelClones != 0 {
+		t.Fatalf("RouteStage(canceled) = (%v, clones=%d), want (context.Canceled, 0)", err, cancelClones)
+	}
 }
 
 func TestAgyTriageNotesAndVerifiedRelevantFiles(t *testing.T) {

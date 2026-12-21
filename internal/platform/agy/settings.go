@@ -38,11 +38,21 @@ func ReadOnlySettings() string {
 
 // NoToolsSettings returns inline --settings JSON for a headless agy turn that
 // must not invoke any filesystem, shell, URL, or MCP tools (such as
-// zero-checkout routing or PR authoring).
+// zero-checkout routing or PR authoring). It explicitly emits "allow": [] to
+// override any global permissions.allow entries.
 func NoToolsSettings() string {
-	b, _ := json.Marshal(inlineSettings{
+	type noToolsPermissions struct {
+		Allow []string `json:"allow"`
+		Deny  []string `json:"deny"`
+	}
+	type noToolsSettings struct {
+		ToolPermission string             `json:"toolPermission"`
+		Permissions    noToolsPermissions `json:"permissions"`
+	}
+	b, _ := json.Marshal(noToolsSettings{
 		ToolPermission: "request-review",
-		Permissions: inlinePermissions{
+		Permissions: noToolsPermissions{
+			Allow: []string{},
 			Deny: []string{
 				"*",
 				"bash(*)",

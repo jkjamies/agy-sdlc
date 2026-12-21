@@ -43,12 +43,15 @@ var routeSnippetPaths = []string{
 	"Gemfile",
 }
 
+const maxRouteSnippetScanBytes = 64 * 1024
+
 // RouteMetadataFromCopies returns a RouteMeta callback backed by copies'
-// cached bare mirrors, reading tracked regular file lists and bounded root
-// identity snippets without network access or working-tree checkouts.
+// cached bare mirrors, reading tracked regular file lists and root identity
+// snippets (bounded to 64 KiB so secretscan runs before clipping to
+// maxRouteSnippetBytes) without network access or working-tree checkouts.
 func RouteMetadataFromCopies(copies gitx.Copies) func(ctx context.Context, cfg repoconfig.Config) (gitx.RepoMetadata, bool) {
 	return func(ctx context.Context, cfg repoconfig.Config) (gitx.RepoMetadata, bool) {
-		return copies.RepoMetadata(ctx, cfg.CloneURL, cfg.BaseBranch, routeSnippetPaths, maxRouteSnippetBytes)
+		return copies.RepoMetadata(ctx, cfg.CloneURL, cfg.BaseBranch, routeSnippetPaths, maxRouteSnippetScanBytes)
 	}
 }
 
@@ -128,6 +131,9 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 			return nil, buildStageRun(res, model, why, elapsed), err
 		}
 	} else {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		// Fallback path: at least one candidate repo lacks a local bare mirror, so
 		// check out the candidate repos read-only as before (which also populates
 		// the bare mirror cache for subsequent routing passes).
@@ -247,10 +253,20 @@ func formatRouteRepoSummaries(names []string, byRepo map[string][]gitx.RepoSnipp
 	if len(names) == 0 || len(byRepo) == 0 {
 		return ""
 	}
-	var b strings.Builder
+	maxSnips := 0
 	for _, name := range names {
-		snippets := byRepo[name]
-		for _, sn := range snippets {
+		if n := len(byRepo[name]); n > maxSnips {
+			maxSnips = n
+		}
+	}
+	var b strings.Builder
+	for idx := 0; idx < maxSnips; idx++ {
+		for _, name := range names {
+			snippets := byRepo[name]
+			if idx >= len(snippets) {
+				continue
+			}
+			sn := snippets[idx]
 			if len(secretscan.Found(sn.Path)) > 0 {
 				continue
 			}
@@ -272,9 +288,13 @@ func formatRouteRepoSummaries(names []string, byRepo map[string][]gitx.RepoSnipp
 			if remaining <= 0 {
 				return strings.TrimSpace(b.String())
 			}
+			body := strings.TrimSpace(clip(content, remaining))
+			if body == "" {
+				return strings.TrimSpace(b.String())
+			}
 			b.WriteString(sep)
 			b.WriteString(header)
-			b.WriteString(strings.TrimSpace(clip(content, remaining)))
+			b.WriteString(body)
 		}
 	}
 	return strings.TrimSpace(b.String())
