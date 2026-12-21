@@ -59,11 +59,17 @@ entrypoint: it materializes `DiscussionRounds` (or legacy `LegacyDiscussion`)
 directly as unified `Kind: "discussion"` items (reading full immutable fenced
 text from `Store.ReadDiscussionRound` when staged, extracting links from that
 full text, and recording captured `CommentIDs` so `addRemarkItems` skips those
-live remarks before extracting URLs to block post-hoc edit URL smuggling), runs
+live remarks before extracting URLs to block post-hoc edit URL smuggling) and
+any verified `TriageContext` as a `Kind: "triage"` item (`Store.StageTriageNotes`
+/ `Store.ReadTriageNotes` up to `64 KiB` raw inside a randomized `TRIAGE-NOTES`
+fence without touching `bundle.json`, scrubbed and never extracting URLs into
+`UnresolvedLinks`), runs
 Layer 1 `Hydrator.Hydrate` (checking `ctx.Err()` before `Store.Save`), and then
 runs Layer 2 `Hydrator.HydrateMCPWithOptions` on the resulting bundle inside the
 optional shared read-only checkout (fast-skipping Layer 2 with zero tokens when
-no MCP tools are enabled or `Bundle.MCPFingerprint` is unchanged).
+no MCP tools are enabled or `Bundle.MCPFingerprint` is unchanged; `Kind:
+"triage"` items are excluded from `mcpHydrationFingerprint` and the MCP native
+summary so triage handoff notes never invalidate the triage-stage MCP cache).
 
 `Hydrator.Hydrate` unconditionally hydrates `jira` (`JiraData` /
 `DownloadAttachment`), `github` (`GitHubData` / `DownloadImage` /

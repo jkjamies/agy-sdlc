@@ -23,6 +23,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"google.golang.org/adk/v2/agent"
@@ -83,6 +84,8 @@ type Triage struct {
 	Kind            string // bugfix, feature, docs, test, deps, refactor, other
 	Risk            string // low, medium, high
 	Reason          string
+	Notes           string   // optional concise codebase discovery notes for planning
+	RelevantFiles   []string // optional verified repo-relative tracked paths for planning
 	NeedsUIRepro    bool
 	ReproHypothesis *uiverify.ReproHypothesis
 }
@@ -317,12 +320,19 @@ func parseTriage(answer string) (Triage, error) {
 	return parseTriageForConfig(answer, false)
 }
 
+const (
+	maxTriageNotes         = 8192
+	maxTriageRelevantFiles = task.MaxPlanTargets
+)
+
 func parseTriageForConfig(answer string, reproEnabled bool) (Triage, error) {
 	var out struct {
 		Workable        *bool                     `json:"workable"`
 		Kind            string                    `json:"kind"`
 		Risk            string                    `json:"risk"`
 		Reason          string                    `json:"reason"`
+		Notes           string                    `json:"notes"`
+		RelevantFiles   []string                  `json:"relevant_files"`
 		NeedsUIRepro    bool                      `json:"needs_ui_repro"`
 		ReproHypothesis *uiverify.ReproHypothesis `json:"repro_hypothesis"`
 	}
@@ -344,6 +354,13 @@ func parseTriageForConfig(answer string, reproEnabled bool) (Triage, error) {
 		Kind:     out.Kind,
 		Risk:     out.Risk,
 		Reason:   clip(strings.TrimSpace(out.Reason), maxReason),
+	}
+	if tr.Workable {
+		if rawNotes := strings.TrimSpace(out.Notes); rawNotes != "" {
+			redacted, _ := secretscan.RedactLines(rawNotes)
+			tr.Notes = strings.TrimSpace(clip(redacted, maxTriageNotes))
+		}
+		tr.RelevantFiles = cleanTriageRelevantFiles(out.RelevantFiles)
 	}
 	if reproEnabled && tr.Workable && tr.Kind == "bugfix" && out.NeedsUIRepro {
 		tr.NeedsUIRepro = true

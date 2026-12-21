@@ -1832,3 +1832,89 @@ func TestAgyRouteStageScrubsSecretsInSummariesAndFallsBackOnMissingMirror(t *tes
 		t.Fatalf("formatRouteRepoSummaries cap/scrub failed: len=%d", len(summary))
 	}
 }
+
+func TestAgyTriageNotesAndVerifiedRelevantFiles(t *testing.T) {
+	synTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("a1B2", 9)
+
+	// Unworkable triage clears Notes and RelevantFiles.
+	declinedRaw := `{"workable":false,"kind":"other","risk":"high","reason":"out of scope","notes":"should clear","relevant_files":["main.go"]}`
+	declined, err := parseTriageForConfig(declinedRaw, false)
+	if err != nil {
+		t.Fatalf("parseTriageForConfig(declined) = %v", err)
+	}
+	if declined.Notes != "" || len(declined.RelevantFiles) != 0 {
+		t.Fatalf("declined triage kept notes/files: %+v", declined)
+	}
+
+	// Workable triage scrubs secret lines, bounds notes, and drops invalid/secret paths.
+	longBody := "Keep clean finding.\nLeak: " + synTok + "\n" + strings.Repeat("x", maxTriageNotes+200)
+	rawMap := map[string]any{
+		"workable":       true,
+		"kind":           "bugfix",
+		"risk":           "low",
+		"reason":         "small fix",
+		"notes":          longBody,
+		"relevant_files": []string{"main.go", "main.go", "../escape.go", "tok-" + synTok + ".go", "sub/helper.go"},
+	}
+	rawBytes, err := json.Marshal(rawMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseTriageForConfig(string(rawBytes), false)
+	if err != nil {
+		t.Fatalf("parseTriageForConfig(workable) = %v", err)
+	}
+	if strings.Contains(parsed.Notes, synTok) || !strings.Contains(parsed.Notes, "Keep clean finding.") {
+		t.Fatalf("notes scrubbing failed: %q", parsed.Notes)
+	}
+	if len(parsed.Notes) > maxTriageNotes {
+		t.Fatalf("notes length = %d, want <= %d", len(parsed.Notes), maxTriageNotes)
+	}
+	if len(parsed.RelevantFiles) != 2 || parsed.RelevantFiles[0] != "main.go" || parsed.RelevantFiles[1] != "sub/helper.go" {
+		t.Fatalf("cleaned RelevantFiles = %v, want [main.go sub/helper.go]", parsed.RelevantFiles)
+	}
+
+	// End-to-end Agy.TriageStage verifies RelevantFiles strictly against TargetBlobs (regular files only).
+	remote, _ := makeRemoteRepo(t)
+	// Add a subdirectory and a symlink to the remote repo.
+	work := t.TempDir()
+	runGit(t, work, "clone", remote, ".")
+	if err := os.MkdirAll(filepath.Join(work, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "pkg", "real.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("main.go", filepath.Join(work, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", ".")
+	runGit(t, work, "commit", "-m", "add pkg and symlink")
+	runGit(t, work, "push", "origin", "HEAD:main")
+
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := repoconfig.Config{Name: "demo", CloneURL: "file://" + remote, BaseBranch: "main"}
+	a := &Agy{
+		Layout: ly,
+		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
+		Run: func(context.Context, string, string, string, string, time.Duration, bool) (agy.Run, error) {
+			return agy.Parse(agy.Run{
+				Stdout: []byte(`{"conversation_id":"c-triage","status":"SUCCESS","structured_output":{"workable":true,"kind":"bugfix","risk":"low","reason":"clear bug","notes":"Found bug in pkg/real.go.","relevant_files":["pkg/real.go","pkg","link.go","nonexistent.go"]}}`),
+			}), nil
+		},
+	}
+	tr, _, err := a.TriageStage(context.Background(), Input{ID: "KW-TRIAGE-1", Key: "KW-TRIAGE-1", Repo: "demo", Title: "Bug"})
+	if err != nil {
+		t.Fatalf("TriageStage() = %v", err)
+	}
+	if tr.Notes != "Found bug in pkg/real.go." {
+		t.Fatalf("TriageStage Notes = %q", tr.Notes)
+	}
+	if len(tr.RelevantFiles) != 1 || tr.RelevantFiles[0] != "pkg/real.go" {
+		t.Fatalf("TriageStage verified RelevantFiles = %v, want [pkg/real.go] (must drop dir/symlink/missing)", tr.RelevantFiles)
+	}
+}

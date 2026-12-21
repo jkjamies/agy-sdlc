@@ -171,6 +171,7 @@ func serveCmd(args []string) (int, error) {
 		ctxStore := hydrator.Store{Root: filepath.Join(dirs.Own, "context")}
 		catPath := hydrator.MCPCatalogPath(dirs.Own)
 		plansDir := filepath.Join(dirs.Outputs.State, layout.PlansDir)
+		table := store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}
 		uh := newUnifiedHydrator(unifiedHydratorOptions{
 			orchPath:       e.orchPath,
 			baseConfig:     c,
@@ -178,7 +179,8 @@ func serveCmd(args []string) (int, error) {
 			sourcesFn:      o.Sources,
 			ghAPIFor:       e.githubAPIForRepo,
 			localBlob:      localBlobLookup(e.repoConfigs, dirs.Outputs.State),
-			loadDiscussion: loadDiscussionFromTable(store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)}),
+			loadDiscussion: loadDiscussionFromTable(table),
+			loadTriage:     loadTriageFromTable(table),
 			catalogPath:    catPath,
 			plansDir:       plansDir,
 			stateRoot:      dirs.Outputs.State,

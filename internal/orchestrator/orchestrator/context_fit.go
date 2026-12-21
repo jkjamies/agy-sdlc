@@ -3,12 +3,15 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
@@ -104,6 +107,120 @@ func ensureDiscussionContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.
 		existingIDs[id] = true
 	}
 	return &out
+}
+
+func ensureTriageContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.Bundle {
+	if rec.TriageContext == nil {
+		return cloneBundle(cb)
+	}
+	var out ctxbundle.Bundle
+	if cb != nil {
+		out = cb.Clone()
+	} else {
+		out = ctxbundle.Bundle{Version: 1, RecordID: rec.ID}
+	}
+	if out.Version == 0 {
+		out.Version = 1
+	}
+	if out.RecordID == "" {
+		out.RecordID = rec.ID
+	}
+	if slices.ContainsFunc(out.Items, ctxbundle.IsTriageItem) {
+		return &out
+	}
+	tc := *rec.TriageContext
+	body := store.FormatTriageContext(tc, "")
+	if body == "" {
+		return &out
+	}
+	truncated := tc.Truncated
+	if len(body) > ctxbundle.TriageInlineBytes {
+		body = clipUTF8Bytes(body, ctxbundle.TriageInlineBytes) + "…"
+		truncated = true
+	}
+	staged := ""
+	if tc.StagedFile != "" && ctxbundle.ValidAttachmentName(tc.StagedFile) && tc.SHA256 != "" {
+		staged = tc.StagedFile
+		if !slices.ContainsFunc(out.Attachments, func(a ctxbundle.Attachment) bool { return a.Name == tc.StagedFile }) {
+			out.Attachments = append(out.Attachments, ctxbundle.Attachment{
+				Name:     tc.StagedFile,
+				OrigName: "triage-notes.md",
+				SourceID: "overflow:triage-notes",
+				Source:   "triage",
+				MIME:     "text/markdown",
+				Kind:     "text",
+				Size:     tc.Size,
+				SHA256:   tc.SHA256,
+				Fenced:   true,
+				Summary:  "Triage codebase notes",
+			})
+		}
+	}
+	out.Items = append(out.Items, ctxbundle.Item{
+		ID:         "triage-notes",
+		Kind:       "triage",
+		Source:     "triage",
+		Title:      "Triage codebase notes",
+		Author:     "triage",
+		Created:    tc.At,
+		Body:       body,
+		Truncated:  truncated,
+		StagedFile: staged,
+	})
+	return &out
+}
+
+func ensureRecordContext(rec store.Record, cb *ctxbundle.Bundle) *ctxbundle.Bundle {
+	return ensureTriageContext(rec, ensureDiscussionContext(rec, cb))
+}
+
+const maxTriageNotesRawBytes = 64 * 1024
+
+func buildTriageContext(recordID string, tr Triage, stageFn func(recordID, fullText string) (string, string, int64, error), now time.Time) *store.TriageContext {
+	var files []string
+	for _, f := range tr.RelevantFiles {
+		clean, ok := task.CleanTargetPath(f)
+		if !ok || clean == "" || slices.Contains(files, clean) || len(secretscan.Found(clean)) > 0 {
+			continue
+		}
+		files = append(files, clean)
+		if len(files) >= 25 {
+			break
+		}
+	}
+	redactedNotes, _ := secretscan.RedactLines(tr.Notes)
+	notes := strings.TrimSpace(redactedNotes)
+	if notes != "" && ctxbundle.URLUserinfo(notes) {
+		notes = "[credential withheld: url-userinfo]"
+	}
+	if len(files) == 0 && notes == "" {
+		return nil
+	}
+	rawTruncated := len(notes) > maxTriageNotesRawBytes
+	if rawTruncated {
+		notes = store.ClipBytes(notes, maxTriageNotesRawBytes)
+	}
+	preview := store.ClipBytes(notes, ctxbundle.TriageInlineBytes)
+	tc := &store.TriageContext{
+		At:            now,
+		Notes:         preview,
+		RelevantFiles: files,
+	}
+	fullText := store.FormatTriageContext(*tc, notes)
+	if len(fullText) > maxTriageNotesRawBytes {
+		rawTruncated = true
+	}
+	tc.Truncated = rawTruncated || len(notes) > len(preview) || len(fullText) > ctxbundle.TriageInlineBytes
+	if stageFn != nil && fullText != "" {
+		if stagedFile, sha, size, err := stageFn(recordID, fullText); err != nil {
+			log.Printf("orchestrator: stage triage context %s: %v", recordID, err)
+		} else if stagedFile != "" {
+			tc.StagedFile = stagedFile
+			tc.SHA256 = sha
+			tc.Size = size
+		}
+	}
+	return tc
 }
 
 func fitTaskContextPreserveDiscussion(t *task.Task) {

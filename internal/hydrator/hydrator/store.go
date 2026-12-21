@@ -18,6 +18,7 @@ import (
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
+	"github.com/jkjamies/agy-sdlc/internal/platform/secretscan"
 )
 
 const (
@@ -167,6 +168,10 @@ const (
 	// MaxDiscussionRawBytes caps one raw owner discussion reply staged on disk.
 	MaxDiscussionRawBytes = 1 << 20
 	discussionFencePrefix = "DISCUSSION-ROUND"
+
+	// MaxTriageNotesRawBytes caps one raw triage handoff note staged on disk.
+	MaxTriageNotesRawBytes = 64 * 1024
+	triageFencePrefix      = "TRIAGE-NOTES"
 )
 
 // StageDiscussionRound writes fullText as a scrubbed, fenced read-only markdown
@@ -200,6 +205,49 @@ func (s Store) ReadDiscussionRound(recordID, stagedFile string) (string, bool) {
 		return "", false
 	}
 	if body, ok := stripOuterFence(raw, discussionFencePrefix); ok {
+		return body, true
+	}
+	if body, ok := stripOuterFence(raw, "CONTEXT-ITEM"); ok {
+		return body, true
+	}
+	return strings.TrimSpace(raw), true
+}
+
+// StageTriageNotes writes fullText as a scrubbed, fenced read-only markdown
+// file inside <root>/<record-id>/attachments/ without touching bundle.json.
+func (s Store) StageTriageNotes(recordID, fullText string) (stagedFile, sha256Hex string, size int64, err error) {
+	attDir, err := s.AttachmentsDir(recordID)
+	if err != nil {
+		return "", "", 0, err
+	}
+	redacted, _ := secretscan.RedactLines(fullText)
+	if ctxbundle.URLUserinfo(redacted) {
+		redacted = "[credential withheld: url-userinfo]"
+	}
+	body := clipUTF8(strings.TrimSpace(redacted), MaxTriageNotesRawBytes)
+	mark := triageFencePrefix + "-" + strings.ToLower(rand.Text())
+	clean := strings.ReplaceAll(body, mark, "")
+	fenced := []byte("<<<" + mark + "\n" + clean + "\n" + mark + ">>>\n")
+	sum := sha256.Sum256(fenced)
+	shaHex := hex.EncodeToString(sum[:])
+	safeName := ctxbundle.SafeAttachmentName(shaHex, "triage-notes.md")
+	if err := writeAtomicFile(filepath.Join(attDir, safeName), fenced, layout.FileMode); err != nil {
+		return "", "", 0, err
+	}
+	return safeName, shaHex, int64(len(fenced)), nil
+}
+
+// ReadTriageNotes reads a staged triage notes file for recordID, stripping its
+// outer TRIAGE-NOTES fence when present.
+func (s Store) ReadTriageNotes(recordID, stagedFile string) (string, bool) {
+	if strings.TrimSpace(s.Root) == "" || strings.TrimSpace(stagedFile) == "" {
+		return "", false
+	}
+	raw := s.readTextAttachmentPreview(recordID, stagedFile, MaxTriageNotesRawBytes+4096)
+	if raw == "" {
+		return "", false
+	}
+	if body, ok := stripOuterFence(raw, triageFencePrefix); ok {
 		return body, true
 	}
 	if body, ok := stripOuterFence(raw, "CONTEXT-ITEM"); ok {

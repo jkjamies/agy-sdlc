@@ -911,3 +911,74 @@ func TestInlineBoundedEvictsNonDiscussionOverflowFirst(t *testing.T) {
 		}
 	}
 }
+
+func TestTriageItemPromptInlineAndEvictionOrder(t *testing.T) {
+	t.Parallel()
+	if !IsTriageItem(Item{Kind: "triage"}) || !IsTriageItem(Item{Kind: "TRIAGE"}) || IsTriageItem(Item{Kind: "comment", Source: "triage"}) {
+		t.Fatal("IsTriageItem classification mismatch")
+	}
+
+	b := Bundle{
+		Version:  1,
+		RecordID: "KW-TRIAGE",
+		Items: []Item{
+			{ID: "c1", Kind: "comment", Source: "jira", Body: "NOISY_COMMENT", StagedFile: "01-c1.md"},
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Author: "owner", Body: "OWNER_QA_BODY"},
+			{ID: "triage-notes", Kind: "triage", Source: "triage", Title: "Triage codebase notes", Author: "triage", Body: "Relevant files:\n- internal/api/handler.go\n\nNotes:\nTRIAGE_INLINE_NOTE", Truncated: true, StagedFile: "02-triage-notes.md"},
+			{ID: "m1", Kind: "mcp", Source: "mcp:docs/get", Body: "MCP_BODY", StagedFile: "03-m1.md"},
+		},
+	}
+	out := FormatPromptOpts(b, "/tmp/ctx", PromptOptions{ManifestOnly: true})
+	discIdx := strings.Index(out, "Owner Q&A and replan decisions:")
+	triageIdx := strings.Index(out, "Triage codebase notes:")
+	ctxIdx := strings.Index(out, "Hydrated ticket context:")
+	if discIdx < 0 || triageIdx < 0 || ctxIdx < 0 || !(discIdx < triageIdx && triageIdx < ctxIdx) {
+		t.Fatalf("unexpected section ordering:\n%s", out)
+	}
+	if !strings.Contains(out, "TRIAGE_INLINE_NOTE") || !strings.Contains(out, "/tmp/ctx/02-triage-notes.md") {
+		t.Fatalf("triage item missing inline body or staged pointer:\n%s", out)
+	}
+	if strings.Contains(out, "NOISY_COMMENT") || strings.Contains(out, "MCP_BODY") {
+		t.Fatalf("non-discussion/non-triage items should remain manifest-only:\n%s", out)
+	}
+
+	// Eviction order: native comment -> other native -> triage -> MCP -> discussion.
+	evict := Bundle{
+		Version:  1,
+		RecordID: "KW-EVICT",
+		Items: []Item{
+			{ID: "c1", Kind: "comment", Source: "jira", Body: strings.Repeat("c", 600)},
+			{ID: "l1", Kind: "linked_issue", Source: "jira", Body: strings.Repeat("l", 600)},
+			{ID: "triage-notes", Kind: "triage", Source: "triage", Body: "TRIAGE_KEEP " + strings.Repeat("t", 1500), StagedFile: "01-triage.md"},
+			{ID: "m1", Kind: "mcp", Source: "mcp:docs/get", Body: strings.Repeat("m", 600)},
+			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Body: "DISC_KEEP " + strings.Repeat("d", 600)},
+		},
+	}
+	// Medium budget keeps triage tightened (<= 1024 B + ellipsis) while shedding comments/linked.
+	mid := evict.InlineBounded(2200)
+	var hasTriage, hasDisc bool
+	for _, it := range mid.Items {
+		if IsTriageItem(it) {
+			hasTriage = true
+			if !strings.HasPrefix(it.Body, "TRIAGE_KEEP") || !it.Truncated {
+				t.Fatalf("triage item should tighten cleanly: %+v", it)
+			}
+		}
+		if IsDiscussionItem(it) {
+			hasDisc = true
+		}
+	}
+	if !hasTriage || !hasDisc {
+		t.Fatalf("expected triage and discussion to survive medium eviction: %+v", mid.Items)
+	}
+	// Tight budget drops triage before MCP and discussion.
+	tight := evict.InlineBounded(1000)
+	for _, it := range tight.Items {
+		if IsTriageItem(it) {
+			t.Fatalf("triage should evict before MCP and discussion under tight budget: %+v", tight.Items)
+		}
+	}
+	if len(tight.Items) == 0 || !IsDiscussionItem(tight.Items[len(tight.Items)-1]) {
+		t.Fatalf("discussion should survive tight eviction: %+v", tight.Items)
+	}
+}

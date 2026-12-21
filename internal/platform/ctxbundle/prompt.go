@@ -58,32 +58,41 @@ func writeItemStagedPointer(sb *strings.Builder, it Item, stagedDir string) {
 }
 
 // FormatPromptOpts formats b as plain untrusted text suitable for wrapping in a random fence,
-// rendering owner Q&A discussion items inline first, omitting overflow item markdown files
-// from the Attachments block to avoid double-listing, and omitting already-hydrated links
-// from External links referenced.
+// rendering owner Q&A discussion items and triage codebase notes inline first, omitting overflow
+// item markdown files from the Attachments block to avoid double-listing, and omitting
+// already-hydrated links from External links referenced.
 func FormatPromptOpts(b Bundle, stagedDir string, opts PromptOptions) string {
 	if b.Empty() {
 		return ""
 	}
-	var discItems, otherItems []Item
+	var discItems, triageItems, otherItems []Item
 	for _, it := range b.Items {
-		if IsDiscussionItem(it) {
+		switch {
+		case IsDiscussionItem(it):
 			discItems = append(discItems, it)
-		} else {
+		case IsTriageItem(it):
+			triageItems = append(triageItems, it)
+		default:
 			otherItems = append(otherItems, it)
 		}
 	}
 	var sb strings.Builder
-	if len(discItems) > 0 {
-		sb.WriteString("Owner Q&A and replan decisions:\n")
-		for _, it := range discItems {
+	writeInlineSection := func(heading string, items []Item, maxInline int) {
+		if len(items) == 0 {
+			return
+		}
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+		sb.WriteString(heading + "\n")
+		for _, it := range items {
 			formatItemHeader(&sb, it)
 			sb.WriteByte('\n')
 			if it.Body != "" {
 				body := scrubUserinfo(it.Body)
 				truncated := it.Truncated
-				if len(body) > DiscussionInlineBytes {
-					body = clipUTF8(body, DiscussionInlineBytes) + "…"
+				if len(body) > maxInline {
+					body = clipUTF8(body, maxInline) + "…"
 					truncated = true
 				}
 				for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
@@ -96,6 +105,8 @@ func FormatPromptOpts(b Bundle, stagedDir string, opts PromptOptions) string {
 			writeItemStagedPointer(&sb, it, stagedDir)
 		}
 	}
+	writeInlineSection("Owner Q&A and replan decisions:", discItems, DiscussionInlineBytes)
+	writeInlineSection("Triage codebase notes:", triageItems, TriageInlineBytes)
 	if len(otherItems) > 0 {
 		if sb.Len() > 0 {
 			sb.WriteByte('\n')

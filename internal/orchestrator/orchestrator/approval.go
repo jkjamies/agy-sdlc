@@ -38,8 +38,9 @@ func invalidateEditedTicket(rec *store.Record, tk tickets.Ticket, pol ticketEdit
 	if pol.updateTicketAlways {
 		rec.Ticket = tk
 	}
+	rec.TriageContext = nil
 	if pol.clearTriage {
-		rec.Kind, rec.Risk = "", ""
+		rec.ClearTriage()
 	}
 	rec.Plan, rec.Questions = "", nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""

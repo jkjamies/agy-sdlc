@@ -36,6 +36,11 @@ const triageReproJSONSchema = `{
     "kind": { "type": "string", "enum": ["bugfix", "feature", "docs", "test", "deps", "refactor", "other"] },
     "risk": { "type": "string", "enum": ["low", "medium", "high"] },
     "reason": { "type": "string" },
+    "notes": { "type": "string" },
+    "relevant_files": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "needs_ui_repro": { "type": "boolean" },
     "repro_hypothesis": {
       "type": "object",

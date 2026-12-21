@@ -19,6 +19,50 @@ import (
 
 const maxRawTargetCandidates = task.MaxPlanTargets * 4
 
+func cleanTriageRelevantFiles(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, min(len(raw), maxRawTargetCandidates))
+	out := make([]string, 0, min(len(raw), maxRawTargetCandidates))
+	for _, p := range raw {
+		clean, ok := task.CleanTargetPath(p)
+		if !ok || seen[clean] {
+			continue
+		}
+		if len(secretscan.Found(p)) > 0 || len(secretscan.Found(clean)) > 0 {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+		if len(out) == maxRawTargetCandidates {
+			break
+		}
+	}
+	return out
+}
+
+func resolveTriageRelevantFiles(ctx context.Context, repo gitx.Repo, baseSHA string, candidates []string) []string {
+	if len(candidates) == 0 {
+		return nil
+	}
+	entries, err := repo.TargetBlobs(ctx, baseSHA, candidates)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, p := range candidates {
+		if entries[p].Kind != gitx.TargetBlob {
+			continue
+		}
+		out = append(out, p)
+		if len(out) == maxTriageRelevantFiles {
+			break
+		}
+	}
+	return out
+}
+
 func resolvePlanTargets(ctx context.Context, repo gitx.Repo, baseSHA string, raw []rawPlanTarget) []task.PlanTarget {
 	if len(raw) == 0 {
 		return nil

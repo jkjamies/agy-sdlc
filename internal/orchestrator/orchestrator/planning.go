@@ -178,6 +178,7 @@ func sameRepos(a, b tickets.Ticket) bool {
 func clearRepoScopedPlan(rec *store.Record) {
 	rec.Account = ""
 	rec.Repro = nil
+	rec.TriageContext = nil
 	rec.ClearDiscussion()
 	rec.PriorPlan, rec.PriorTicket, rec.PriorTargets, rec.PriorVerificationPlan = "", "", nil, nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
@@ -308,7 +309,7 @@ func plannerInputWithContext(rec store.Record, cb *ctxbundle.Bundle) planner.Inp
 		PriorTicket:           rec.PriorTicket,
 		PriorTargets:          task.ClonePlanTargets(rec.PriorTargets),
 		PriorVerificationPlan: rec.PriorVerificationPlan.Clone(),
-		Context:               ensureDiscussionContext(rec, cb),
+		Context:               ensureRecordContext(rec, cb),
 	}
 	if rec.Repro != nil && rec.Repro.Status == "reproduced" {
 		in.ReproSummary = rec.Repro.Summary
@@ -763,12 +764,14 @@ func (o *Orchestrator) applyTriageOutcome(rec *store.Record, tr Triage, now time
 	rec.Failures = 0
 	if !tr.Workable {
 		rec.Repro = nil
+		rec.TriageContext = nil
 		rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 		queueNote(rec, "The agent won't take this ticket.", tr.Reason)
 		rec.Move(store.Declined, "triage: "+tr.Reason, now)
 		return
 	}
 	rec.Kind, rec.Risk = tr.Kind, tr.Risk
+	rec.TriageContext = buildTriageContext(rec.ID, tr, o.StageTriage, now)
 	if tr.NeedsUIRepro && tr.Kind == "bugfix" {
 		if rec.Repro == nil {
 			rec.Repro = &store.ReproState{}

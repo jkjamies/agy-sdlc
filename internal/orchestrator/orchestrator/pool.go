@@ -477,6 +477,7 @@ func cloneRecord(rec store.Record) store.Record {
 	cp.Questions = slices.Clone(rec.Questions)
 	cp.Discussion = slices.Clone(rec.Discussion)
 	cp.DiscussionRounds = store.CloneDiscussionRounds(rec.DiscussionRounds)
+	cp.TriageContext = rec.TriageContext.Clone()
 	cp.Notes = slices.Clone(rec.Notes)
 	cp.Runs = slices.Clone(rec.Runs)
 	cp.TotalByModel = maps.Clone(rec.TotalByModel)

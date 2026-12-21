@@ -287,7 +287,7 @@ func writeNativeItemsSection(sb *strings.Builder, items []ctxbundle.Item) []ctxb
 	itemCount := 0
 	var priorMCP []ctxbundle.Item
 	for _, it := range items {
-		if ctxbundle.IsDiscussionItem(it) {
+		if ctxbundle.IsDiscussionItem(it) || ctxbundle.IsTriageItem(it) {
 			continue
 		}
 		if isMCPItem(it) {

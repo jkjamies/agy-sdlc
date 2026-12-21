@@ -63,7 +63,7 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	if rec.Account == "" && cfg.Account != "" {
 		rec.Account = cfg.Account
 	}
-	cb := o.loadContext(rec.ID)
+	cb := ensureTriageContext(*rec, o.loadContext(rec.ID))
 	var hyp *uiverify.ReproHypothesis
 	if rec.Repro != nil {
 		hyp = rec.Repro.Hypothesis.Clone()

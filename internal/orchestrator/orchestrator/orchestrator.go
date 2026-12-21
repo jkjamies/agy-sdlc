@@ -164,6 +164,9 @@ type Orchestrator struct {
 	// StageDiscussion writes a scrubbed, fenced lossless discussion round file
 	// into the record's immutable attachment store without touching bundle.json.
 	StageDiscussion func(recordID, roundID, fullText string) (stagedFile, sha256Hex string, size int64, err error)
+	// StageTriage writes scrubbed, fenced lossless triage codebase notes into
+	// the record's immutable attachment store without touching bundle.json.
+	StageTriage func(recordID, fullText string) (stagedFile, sha256Hex string, size int64, err error)
 	// LoadContext loads cached ticket context for recordID without fetching.
 	LoadContext func(recordID string) (*ctxbundle.Bundle, error)
 	// ReproDir returns the local directory holding pre-planning bug reproduction
@@ -314,7 +317,7 @@ func changed(a, b store.Record) bool {
 		a.NoteAttempts != b.NoteAttempts || a.PostAttempts != b.PostAttempts || a.LinkAttempts != b.LinkAttempts || a.TeamsSent != b.TeamsSent ||
 		a.TeamsAttempts != b.TeamsAttempts || a.TeamsThreadPosted != b.TeamsThreadPosted || a.TeamsThreadFailed != b.TeamsThreadFailed || a.Failures != b.Failures ||
 		a.Attempts != b.Attempts || a.PR != b.PR || a.Kind != b.Kind || a.Risk != b.Risk || a.Plan != b.Plan || a.PlanBaseSHA != b.PlanBaseSHA || !task.EqualPlanTargets(a.PlanTargets, b.PlanTargets) || !a.VerificationPlan.Equal(b.VerificationPlan) || a.VerificationSkipReason != b.VerificationSkipReason || a.PriorPlan != b.PriorPlan || a.PriorTicket != b.PriorTicket || !task.EqualPlanTargets(a.PriorTargets, b.PriorTargets) || !a.PriorVerificationPlan.Equal(b.PriorVerificationPlan) || !slices.Equal(a.Questions, b.Questions) ||
-		!slices.Equal(a.Discussion, b.Discussion) || a.DiscussionRev != b.DiscussionRev || !store.EqualDiscussionRounds(a.DiscussionRounds, b.DiscussionRounds) || !a.AskedAt.Equal(b.AskedAt) || !a.AskedLocalAt.Equal(b.AskedLocalAt) ||
+		!slices.Equal(a.Discussion, b.Discussion) || a.DiscussionRev != b.DiscussionRev || !store.EqualDiscussionRounds(a.DiscussionRounds, b.DiscussionRounds) || !store.EqualTriageContext(a.TriageContext, b.TriageContext) || !a.AskedAt.Equal(b.AskedAt) || !a.AskedLocalAt.Equal(b.AskedLocalAt) ||
 		a.ApprovedLocally != b.ApprovedLocally || a.Resume != b.Resume || a.KeepPlan != b.KeepPlan || a.UnverifiedCheckpoint != b.UnverifiedCheckpoint || a.Replans != b.Replans || a.Tokens != b.Tokens || a.Reviews != b.Reviews || !a.CountedAt.Equal(b.CountedAt) ||
 		!slices.Equal(a.Runs, b.Runs) || a.Total != b.Total ||
 		!slices.EqualFunc(a.PRReviews, b.PRReviews, func(x, y store.PRReviewEvent) bool {

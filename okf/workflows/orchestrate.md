@@ -158,11 +158,17 @@ gated by slot availability off the tick loop) or standalone `tick`
 `Orchestrator.Hydrate` callback. Each headless MCP pass records a bounded
 `Stage: "hydrate"` entry in `rec.Runs` and `rec.Total` (without incrementing
 worker `Attempts` or active worker spend), fast-skips unchanged `Triaged` or
-replan passes via `MCPFingerprint`, and retries any remaining unhydrated links
-when the ticket or discussion changes. Subsequent `Continue`, `Retry`, worker
-execution, and PR `resolve` rounds recycle the cached `bundle.json` and
-attachments (trimmed via `fitTaskContext` when needed to stay within
-`queue.MaxItem`) without re-polling Jira or GitHub or re-calling MCP tools.
+replan passes via `MCPFingerprint` (excluding `Kind: "triage"` handoff notes
+from the fingerprint so verified triage codebase notes staged via
+`Orchestrator.StageTriage` and persisted on `Record.TriageContext` bridge
+seamlessly into `Plan` and `KindRepro` through the unified context workspace
+without re-running MCP hydration, and are cleared on ticket edits, unworkable
+triage, repo changes, cancel, reset, or retry), and retries any remaining
+unhydrated links when the ticket or discussion changes. Subsequent `Continue`,
+`Retry`, worker execution, and PR `resolve` rounds recycle the cached
+`bundle.json` and attachments (trimmed via `fitTaskContext` when needed to stay
+within `queue.MaxItem`) without re-polling Jira or GitHub or re-calling MCP
+tools.
 
 **When passes run:** `serve` runs one every interval, two minutes by
 default. With `webhooks` in the config it also listens, and a signed event

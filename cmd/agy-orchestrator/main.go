@@ -263,6 +263,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		ghAPIFor:       e.githubAPIForRepo,
 		localBlob:      localBlobLookup(e.repoConfigs, dirs.Outputs.State),
 		loadDiscussion: loadDiscussionFromTable(table),
+		loadTriage:     loadTriageFromTable(table),
 		catalogPath:    hydrator.MCPCatalogPath(dirs.Own),
 		plansDir:       plansDir,
 		stateRoot:      dirs.Outputs.State,
@@ -308,6 +309,7 @@ func (e *env) build() (*orchestrator.Orchestrator, func(), error) {
 		PrepareMirror:   e.prepareMirror(dirs.Outputs.State),
 		Hydrate:         fallbackHyd.fallbackFunc(),
 		StageDiscussion: ctxStore.StageDiscussionRound,
+		StageTriage:     ctxStore.StageTriageNotes,
 		LoadContext:     loadCachedContext(ctxStore),
 		ReproDir:        dirs.ReproDir,
 	}
