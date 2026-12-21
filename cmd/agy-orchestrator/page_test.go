@@ -974,8 +974,25 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		SHA256:     discSHA,
 		Size:       discSize,
 	}}
+	stagedTriage, triageSHA, triageSize, err := ctxStore.StageTriageNotes("KW-1", "Relevant files:\n- main.go\n\nNotes:\nFound handler.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kw1Rec.TriageContext = &store.TriageContext{
+		Notes:         "Found handler.",
+		RelevantFiles: []string{"main.go"},
+		StagedFile:    stagedTriage,
+		SHA256:        triageSHA,
+		Size:          triageSize,
+	}
 	if err := table.Put(kw1Rec); err != nil {
 		t.Fatal(err)
+	}
+	if loadedTC := loadTriageFromTable(table)("KW-1"); loadedTC == nil || loadedTC.StagedFile != stagedTriage || len(loadedTC.RelevantFiles) != 1 {
+		t.Fatalf("loadTriageFromTable(KW-1) = %+v", loadedTC)
+	}
+	if loadedMiss := loadTriageFromTable(table)("NO-SUCH-REC"); loadedMiss != nil {
+		t.Fatalf("loadTriageFromTable(missing) = %+v, want nil", loadedMiss)
 	}
 	err = ctxStore.Save("KW-1", ctxbundle.Bundle{
 		Version:  1,
@@ -983,11 +1000,13 @@ func TestStartPageWiresHydrationInfo(t *testing.T) {
 		Items: []ctxbundle.Item{
 			{ID: "jira-1", Kind: "jira", Source: "jira", Title: "Desc", Body: "details"},
 			{ID: "discussion-1", Kind: "discussion", Source: "discussion", Title: "Open questions & reply #1", Body: "preview", Truncated: true, StagedFile: stagedDisc},
+			{ID: "triage-notes", Kind: "triage", Source: "triage", Title: "Triage codebase notes", Body: "Relevant files:\n- main.go", StagedFile: stagedTriage},
 			{ID: "mcp-1", Kind: "mcp", Source: "mcp:docs/search_docs", Title: "Spec", Body: "spec"},
 		},
 		Attachments: []ctxbundle.Attachment{
 			{Name: "trace.log", Kind: "text", SHA256: strings.Repeat("a", 64)},
 			{Name: stagedDisc, SourceID: "overflow:discussion-1", Kind: "text", SHA256: discSHA, Size: discSize, Fenced: true},
+			{Name: stagedTriage, SourceID: "overflow:triage-notes", Kind: "text", SHA256: triageSHA, Size: triageSize, Fenced: true},
 		},
 		UnresolvedLinks: []ctxbundle.Link{
 			{URL: "https://docs.example.com/ok", Host: "docs.example.com", Hydrated: true},

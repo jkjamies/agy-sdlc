@@ -56,7 +56,12 @@ const triageJSONSchema = `{
     "workable": { "type": "boolean" },
     "kind": { "type": "string", "enum": ["bugfix", "feature", "docs", "test", "deps", "refactor", "other"] },
     "risk": { "type": "string", "enum": ["low", "medium", "high"] },
-    "reason": { "type": "string" }
+    "reason": { "type": "string" },
+    "notes": { "type": "string" },
+    "relevant_files": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
   }
 }
 `
@@ -174,10 +179,16 @@ func (a *Agy) Triage(ctx context.Context, in Input) (Triage, error) {
 // TriageStage runs Triage and returns stage telemetry for the turn.
 func (a *Agy) TriageStage(ctx context.Context, in Input) (Triage, *StageRun, error) {
 	var tr Triage
-	_, sr, err := a.exec(ctx, in, "triage", triageSchemaForConfig, agyTriagePrompt, func(_ context.Context, cfg repoconfig.Config, _ gitx.Repo, _, raw string) error {
+	_, sr, err := a.exec(ctx, in, "triage", triageSchemaForConfig, agyTriagePrompt, func(ctx context.Context, cfg repoconfig.Config, repo gitx.Repo, baseSHA, raw string) error {
 		var perr error
 		tr, perr = parseTriageForConfig(raw, cfg.UIVerify.ReproEnabled())
-		return perr
+		if perr != nil {
+			return perr
+		}
+		if len(tr.RelevantFiles) > 0 {
+			tr.RelevantFiles = resolveTriageRelevantFiles(ctx, repo, baseSHA, tr.RelevantFiles)
+		}
+		return nil
 	})
 	if err != nil {
 		return Triage{}, sr, err

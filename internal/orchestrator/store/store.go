@@ -71,6 +71,7 @@ type Record struct {
 	// and Discussion come from triage, planning and the ticket discussion loop.
 	Kind                   string            `json:"kind,omitempty"`
 	Risk                   string            `json:"risk,omitempty"`
+	TriageContext          *TriageContext    `json:"triage_context,omitempty"`
 	Repro                  *ReproState       `json:"repro,omitempty"`
 	Plan                   string            `json:"plan,omitempty"`
 	PlanBaseSHA            string            `json:"plan_base_sha,omitempty"`

@@ -84,8 +84,9 @@ and GitHub tickets without boolean feature toggles.
   (clamped to `MaxInlineJSONBytes` = `64 KiB`, default `48 KiB`): clipping item
   bodies to `512 B` → clearing staged item bodies and clipping the rest to
   `120 B` → clearing overflow summaries → priority-aware item eviction (oldest
-  native comments first, then other native items oldest-first, then MCP items
-  oldest-first last; pruning orphaned overflow attachments) → dropping
+  native comments first, then other native items oldest-first, then `Kind:
+  "triage"` items, then MCP items oldest-first, and `Kind: "discussion"` last;
+  pruning orphaned overflow attachments) → dropping
   `UnresolvedLinks` → dropping `Warnings` → dropping remaining overflow
   attachments → dropping `skipped` attachments → stripping optional fields on
   accepted attachments—never dropping accepted user attachment manifests. The
@@ -99,12 +100,16 @@ and GitHub tickets without boolean feature toggles.
   truncated or oversized), while `PromptOptions{ManifestOnly: true}` (used on
   planner `fencedMessage`, worker Round 1 `Brief`, PR `ResolveBrief`, and
   `FixResetBrief`) emits a 1-line index + staged `/tmp/agy-ctx-*/*.md` path per
-  non-discussion item (falling back to a `512 B` inline preview only when unstaged) so full
+  non-discussion/non-triage item (falling back to a `512 B` inline preview only when unstaged) so full
   text stays accessible via `read_file` at a fraction of prompt token cost.
   `Kind: "discussion"` items (`IsDiscussionItem`) always render first under
   `Owner Q&A and replan decisions:` with up to `DiscussionInlineBytes` (`4 KiB`)
   inline plus their staged `read_file` path when truncated, stay protected from
-  body-zeroing in `InlineBounded`, and are evicted last. `External links referenced:`
+  body-zeroing in `InlineBounded`, and are evicted last. `Kind: "triage"` items
+  (`IsTriageItem`) render next under `Triage codebase notes:` with up to
+  `TriageInlineBytes` (`4 KiB`, tightening to `1 KiB` under pressure) inline
+  plus their staged `read_file` path when truncated, even under `ManifestOnly:
+  true`. `External links referenced:`
   omits links with `Hydrated: true`.
 - **`URLUserinfo`, `StripMarkdownCode`, `IsPlaceholderURL`, and `ExtractURLs`:**
   `URLUserinfo` detects both whole-string and inline `scheme://user@host`

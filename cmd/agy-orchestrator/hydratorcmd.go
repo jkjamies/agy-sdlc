@@ -319,6 +319,7 @@ type unifiedHydratorOptions struct {
 	ghAPIFor       func(ctx context.Context, owner, repo string) (tickets.API, error)
 	localBlob      func(context.Context, string, string, string, string) ([]byte, bool)
 	loadDiscussion func(recordID string) ([]hydrator.DiscussionRound, []string)
+	loadTriage     func(recordID string) *hydrator.TriageContext
 	catalogPath    string
 	plansDir       string
 	stateRoot      string
@@ -335,6 +336,7 @@ type unifiedHydrator struct {
 	ghAPIFor       func(ctx context.Context, owner, repo string) (tickets.API, error)
 	localBlob      func(context.Context, string, string, string, string) ([]byte, bool)
 	loadDiscussion func(recordID string) ([]hydrator.DiscussionRound, []string)
+	loadTriage     func(recordID string) *hydrator.TriageContext
 }
 
 func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
@@ -388,6 +390,7 @@ func newUnifiedHydrator(opts unifiedHydratorOptions) *unifiedHydrator {
 		ghAPIFor:       opts.ghAPIFor,
 		localBlob:      opts.localBlob,
 		loadDiscussion: opts.loadDiscussion,
+		loadTriage:     opts.loadTriage,
 	}
 }
 
@@ -483,6 +486,31 @@ func loadDiscussionFromTable(table store.Dir) func(recordID string) ([]hydrator.
 	}
 }
 
+func toHydratorTriageContext(tc *store.TriageContext) *hydrator.TriageContext {
+	if tc == nil {
+		return nil
+	}
+	return &hydrator.TriageContext{
+		At:            tc.At,
+		Notes:         tc.Notes,
+		RelevantFiles: slices.Clone(tc.RelevantFiles),
+		Truncated:     tc.Truncated,
+		StagedFile:    tc.StagedFile,
+		SHA256:        tc.SHA256,
+		Size:          tc.Size,
+	}
+}
+
+func loadTriageFromTable(table store.Dir) func(recordID string) *hydrator.TriageContext {
+	return func(recordID string) *hydrator.TriageContext {
+		rec, ok, err := table.Get(recordID)
+		if err != nil || !ok {
+			return nil
+		}
+		return toHydratorTriageContext(rec.TriageContext)
+	}
+}
+
 func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 	return func(ctx context.Context, rec store.Record, scope planner.HydrateScope) (*ctxbundle.Bundle, *orchestrator.StageRun, string, error) {
 		return u.hydrate(ctx, rec.Source, hydrator.AllInput{
@@ -499,6 +527,7 @@ func (u *unifiedHydrator) fallbackFunc() func(context.Context, store.Record, pla
 			Scope:            hydrator.MCPScope(scope),
 			DiscussionRounds: toHydratorDiscussionRounds(rec.DiscussionRounds),
 			LegacyDiscussion: slices.Clone(rec.Discussion),
+			TriageContext:    toHydratorTriageContext(rec.TriageContext),
 		}, "", "", "")
 	}
 }
@@ -508,9 +537,13 @@ func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRe
 		var (
 			rounds []hydrator.DiscussionRound
 			legacy []string
+			triage *hydrator.TriageContext
 		)
 		if u.loadDiscussion != nil && req.Input.ID != "" {
 			rounds, legacy = u.loadDiscussion(req.Input.ID)
+		}
+		if u.loadTriage != nil && req.Input.ID != "" {
+			triage = u.loadTriage(req.Input.ID)
 		}
 		return u.hydrate(ctx, req.Input.SourceName, hydrator.AllInput{
 			Ticket: hydrator.Ticket{
@@ -527,6 +560,7 @@ func (u *unifiedHydrator) checkoutFunc() func(context.Context, planner.HydrateRe
 			RepoFiles:        req.RepoFiles,
 			DiscussionRounds: rounds,
 			LegacyDiscussion: legacy,
+			TriageContext:    triage,
 		}, req.BaseSHA, req.FullName, req.CloneURL)
 	}
 }

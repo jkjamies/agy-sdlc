@@ -171,7 +171,19 @@ type GitHubRefSource interface {
 	ResolveURLs(ctx context.Context, urls []string) (GitHubRefData, error)
 }
 
-// Input bundles the ticket descriptor, optional source readers, and discussion rounds for Hydrate.
+// TriageContext carries verified codebase discovery notes from the triage
+// stage into the unified context workspace for planning.
+type TriageContext struct {
+	At            time.Time
+	Notes         string
+	RelevantFiles []string
+	Truncated     bool
+	StagedFile    string
+	SHA256        string
+	Size          int64
+}
+
+// Input bundles the ticket descriptor, optional source readers, discussion rounds, and triage notes for Hydrate.
 type Input struct {
 	Ticket           Ticket
 	Jira             JiraSource
@@ -180,6 +192,7 @@ type Input struct {
 	ExtraTexts       []string
 	DiscussionRounds []DiscussionRound
 	LegacyDiscussion []string
+	TriageContext    *TriageContext
 }
 
 // AllInput bundles native source readers and optional Layer 2 MCP options for
@@ -196,6 +209,7 @@ type AllInput struct {
 	RepoFiles        []string
 	DiscussionRounds []DiscussionRound
 	LegacyDiscussion []string
+	TriageContext    *TriageContext
 }
 
 // Hydrator fetches, scrubs, caches, and bounds native ticket context.
@@ -283,6 +297,7 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 	// reading live ticket remarks so post-hoc edits on captured comments cannot
 	// smuggle URLs or duplicate Q&A rounds.
 	h.addDiscussionItems(rec.RecordID, in.DiscussionRounds, in.LegacyDiscussion, pass)
+	h.addTriageItem(rec.RecordID, in.TriageContext, pass)
 
 	switch {
 	case rec.Source == task.SourceJira && in.Jira != nil:
@@ -311,8 +326,8 @@ func (h Hydrator) Hydrate(ctx context.Context, in Input) (ctxbundle.Bundle, erro
 
 // HydrateAll runs Layer 1 deterministic native hydration followed by Layer 2
 // opt-in read-only MCP hydration in a single black-box pass. Discussion rounds
-// are materialized directly as unified Kind "discussion" items (reading full
-// immutable text from disk when staged), and Layer 2 fast-skips with zero
+// and triage notes are materialized directly as unified workspace items (reading
+// full immutable text from disk when staged), and Layer 2 fast-skips with zero
 // tokens when no MCP tools are enabled or Bundle.MCPFingerprint is unchanged.
 func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle, *MCPTelemetry, error) {
 	b, err := h.Hydrate(ctx, Input{
@@ -323,6 +338,7 @@ func (h Hydrator) HydrateAll(ctx context.Context, in AllInput) (ctxbundle.Bundle
 		ExtraTexts:       in.ExtraTexts,
 		DiscussionRounds: in.DiscussionRounds,
 		LegacyDiscussion: in.LegacyDiscussion,
+		TriageContext:    in.TriageContext,
 	})
 	if err != nil {
 		return ctxbundle.Bundle{}, nil, err
@@ -459,6 +475,83 @@ func (h Hydrator) addDiscussionItems(recordID string, rounds []DiscussionRound, 
 	}
 }
 
+func formatHydratorTriageContext(tc TriageContext) string {
+	var sb strings.Builder
+	if len(tc.RelevantFiles) > 0 {
+		sb.WriteString("Relevant files:")
+		for _, f := range tc.RelevantFiles {
+			if clean := strings.TrimSpace(f); clean != "" {
+				sb.WriteString("\n- " + clean)
+			}
+		}
+	}
+	if notes := strings.TrimSpace(tc.Notes); notes != "" {
+		if sb.Len() > 0 {
+			sb.WriteString("\n\n")
+		}
+		sb.WriteString("Notes:\n")
+		sb.WriteString(notes)
+	}
+	return sb.String()
+}
+
+func (h Hydrator) addTriageItem(recordID string, tc *TriageContext, p *nativePass) {
+	if tc == nil {
+		return
+	}
+	fullText := ""
+	if tc.StagedFile != "" && h.Store.Root != "" {
+		if staged, ok := h.Store.ReadTriageNotes(recordID, tc.StagedFile); ok && staged != "" {
+			fullText = staged
+		}
+	}
+	if fullText == "" {
+		fullText = formatHydratorTriageContext(*tc)
+	}
+	if fullText == "" {
+		return
+	}
+	// Triage notes are LLM-authored; scrub credentials and never extract URLs
+	// from them into UnresolvedLinks.
+	fullText = redactText(fullText)
+	stagedFile := ""
+	if tc.StagedFile != "" && ctxbundle.ValidAttachmentName(tc.StagedFile) && tc.SHA256 != "" && h.Store.AttachmentExists(recordID, tc.StagedFile) {
+		stagedFile = tc.StagedFile
+		p.bundle.Attachments = append(p.bundle.Attachments, ctxbundle.Attachment{
+			Name:     tc.StagedFile,
+			OrigName: "triage-notes.md",
+			SourceID: "overflow:triage-notes",
+			Source:   "triage",
+			MIME:     "text/markdown",
+			Kind:     "text",
+			Size:     tc.Size,
+			SHA256:   tc.SHA256,
+			Fenced:   true,
+			Summary:  "Triage codebase notes",
+		})
+	}
+	body := fullText
+	truncated := tc.Truncated
+	// When already staged (or when no store root is configured for spillOverflow),
+	// clip the inline preview here; otherwise let spillOverflow stage the full
+	// lossless text first and clip the inline preview afterward.
+	if (stagedFile != "" || h.Store.Root == "") && len(body) > ctxbundle.TriageInlineBytes {
+		body = clipUTF8(body, ctxbundle.TriageInlineBytes) + "…"
+		truncated = true
+	}
+	p.bundle.Items = append(p.bundle.Items, ctxbundle.Item{
+		ID:         "triage-notes",
+		Kind:       "triage",
+		Source:     "triage",
+		Title:      "Triage codebase notes",
+		Author:     "triage",
+		Created:    tc.At,
+		Body:       body,
+		Truncated:  truncated,
+		StagedFile: stagedFile,
+	})
+}
+
 type linkCandidate struct {
 	url    string
 	title  string
@@ -497,8 +590,34 @@ func (p *nativePass) restoreExisting() {
 	if !p.haveExisting {
 		return
 	}
-	p.bundle.Items = append(p.bundle.Items, p.existing.Items...)
-	p.bundle.Attachments = append(p.bundle.Attachments, p.existing.Attachments...)
+	// Restore only native ticket items (never discussion, triage, or MCP items,
+	// which are materialized from current record state or preserved separately)
+	// and only non-overflow attachments plus overflow files referenced by those
+	// restored native items.
+	keepOverflow := map[string]bool{}
+	for _, it := range p.existing.Items {
+		if ctxbundle.IsDiscussionItem(it) || ctxbundle.IsTriageItem(it) || isMCPItem(it) {
+			continue
+		}
+		p.bundle.Items = append(p.bundle.Items, it)
+		if it.StagedFile != "" {
+			keepOverflow[it.StagedFile] = true
+		}
+	}
+	seenAtt := make(map[string]bool, len(p.bundle.Attachments))
+	for _, att := range p.bundle.Attachments {
+		seenAtt[att.Name] = true
+	}
+	for _, att := range p.existing.Attachments {
+		if seenAtt[att.Name] {
+			continue
+		}
+		if strings.HasPrefix(att.SourceID, "overflow:") && !keepOverflow[att.Name] {
+			continue
+		}
+		p.bundle.Attachments = append(p.bundle.Attachments, att)
+		seenAtt[att.Name] = true
+	}
 }
 
 func addRemarkItems(source, agentMarker string, remarks []Remark, p *nativePass) {

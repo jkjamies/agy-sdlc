@@ -1878,3 +1878,133 @@ func TestAgyRouteStageScrubsSecretsInSummariesAndFallsBackOnMissingMirror(t *tes
 		t.Fatalf("RouteStage(canceled) = (%v, clones=%d), want (context.Canceled, 0)", err, cancelClones)
 	}
 }
+
+func TestAgyTriageNotesAndVerifiedRelevantFiles(t *testing.T) {
+	synTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("a1B2", 9)
+
+	// Unworkable triage clears Notes and RelevantFiles.
+	declinedRaw := `{"workable":false,"kind":"other","risk":"high","reason":"out of scope","notes":"should clear","relevant_files":["main.go"]}`
+	declined, err := parseTriageForConfig(declinedRaw, false)
+	if err != nil {
+		t.Fatalf("parseTriageForConfig(declined) = %v", err)
+	}
+	if declined.Notes != "" || len(declined.RelevantFiles) != 0 {
+		t.Fatalf("declined triage kept notes/files: %+v", declined)
+	}
+
+	// Workable triage scrubs secret lines, bounds notes, and drops invalid/secret paths.
+	longBody := "Keep clean finding.\nLeak: " + synTok + "\n" + strings.Repeat("x", maxTriageNotes+200)
+	rawMap := map[string]any{
+		"workable":       true,
+		"kind":           "bugfix",
+		"risk":           "low",
+		"reason":         "small fix",
+		"notes":          longBody,
+		"relevant_files": []string{"main.go", "main.go", "../escape.go", "tok-" + synTok + ".go", "sub/helper.go"},
+	}
+	rawBytes, err := json.Marshal(rawMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseTriageForConfig(string(rawBytes), false)
+	if err != nil {
+		t.Fatalf("parseTriageForConfig(workable) = %v", err)
+	}
+	if strings.Contains(parsed.Notes, synTok) || !strings.Contains(parsed.Notes, "Keep clean finding.") {
+		t.Fatalf("notes scrubbing failed: %q", parsed.Notes)
+	}
+	if len(parsed.Notes) > maxTriageNotes {
+		t.Fatalf("notes length = %d, want <= %d", len(parsed.Notes), maxTriageNotes)
+	}
+	if len(parsed.RelevantFiles) != 2 || parsed.RelevantFiles[0] != "main.go" || parsed.RelevantFiles[1] != "sub/helper.go" {
+		t.Fatalf("cleaned RelevantFiles = %v, want [main.go sub/helper.go]", parsed.RelevantFiles)
+	}
+	userInfoRaw := `{"workable":true,"kind":"bugfix","risk":"low","reason":"ok","notes":"See https://alice:secret@example.com/api"}`
+	userInfoParsed, err := parseTriageForConfig(userInfoRaw, false)
+	if err != nil {
+		t.Fatalf("parseTriageForConfig(userinfo) = %v", err)
+	}
+	if strings.Contains(userInfoParsed.Notes, "alice:secret") || !strings.Contains(userInfoParsed.Notes, "url-userinfo") {
+		t.Fatalf("parseTriageForConfig did not redact URLUserinfo: %q", userInfoParsed.Notes)
+	}
+	manyFiles := make([]string, 0, maxRawTargetCandidates+5)
+	for i := range maxRawTargetCandidates + 5 {
+		manyFiles = append(manyFiles, fmt.Sprintf("pkg/f%02d.go", i))
+	}
+	if got := cleanTriageRelevantFiles(manyFiles); len(got) != maxRawTargetCandidates {
+		t.Fatalf("cleanTriageRelevantFiles cap = %d, want %d", len(got), maxRawTargetCandidates)
+	}
+	if got := resolveTriageRelevantFiles(context.Background(), gitx.Repo{}, "", nil); got != nil {
+		t.Fatalf("resolveTriageRelevantFiles(nil) = %v, want nil", got)
+	}
+	// Multi-byte UTF-8 body at exact remaining-budget boundary does not emit a dangling header.
+	var alphaFill []gitx.RepoSnippet
+	used := 0
+	for i := 0; ; i++ {
+		p := fmt.Sprintf("a%d.md", i)
+		hdr := fmt.Sprintf("### alpha — %s\n", p)
+		sep := 0
+		if used > 0 {
+			sep = 2
+		}
+		target := maxRouteSummariesBytes - len("\n\n### beta — b.md\n") - 2
+		need := target - used - sep - len(hdr)
+		if need <= maxRouteSnippetBytes {
+			alphaFill = append(alphaFill, gitx.RepoSnippet{Path: p, Content: strings.Repeat("a", need)})
+			break
+		}
+		alphaFill = append(alphaFill, gitx.RepoSnippet{Path: p, Content: strings.Repeat("a", maxRouteSnippetBytes)})
+		used += sep + len(hdr) + maxRouteSnippetBytes
+	}
+	mbOut := formatRouteRepoSummaries([]string{"alpha", "beta"}, map[string][]gitx.RepoSnippet{
+		"alpha": alphaFill,
+		"beta":  append(make([]gitx.RepoSnippet, len(alphaFill)-1), gitx.RepoSnippet{Path: "b.md", Content: "€€€"}),
+	})
+	if strings.Contains(mbOut, "### beta — b.md") {
+		t.Fatalf("dangling header emitted when multi-byte body clipped to empty:\n%s", mbOut)
+	}
+
+	// End-to-end Agy.TriageStage verifies RelevantFiles strictly against TargetBlobs (regular files only).
+	remote, _ := makeRemoteRepo(t)
+	// Add a subdirectory and a symlink to the remote repo.
+	work := t.TempDir()
+	runGit(t, work, "clone", remote, ".")
+	if err := os.MkdirAll(filepath.Join(work, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "pkg", "real.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("main.go", filepath.Join(work, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", ".")
+	runGit(t, work, "commit", "-m", "add pkg and symlink")
+	runGit(t, work, "push", "origin", "HEAD:main")
+
+	root := t.TempDir()
+	ly, err := layout.New(filepath.Join(root, "work"), filepath.Join(root, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := repoconfig.Config{Name: "demo", CloneURL: "file://" + remote, BaseBranch: "main"}
+	a := &Agy{
+		Layout: ly,
+		Repos:  func(string) (repoconfig.Config, error) { return cfg, nil },
+		Run: func(context.Context, string, string, string, string, time.Duration, bool) (agy.Run, error) {
+			return agy.Parse(agy.Run{
+				Stdout: []byte(`{"conversation_id":"c-triage","status":"SUCCESS","structured_output":{"workable":true,"kind":"bugfix","risk":"low","reason":"clear bug","notes":"Found bug in pkg/real.go.","relevant_files":["pkg/real.go","pkg","link.go","nonexistent.go"]}}`),
+			}), nil
+		},
+	}
+	tr, _, err := a.TriageStage(context.Background(), Input{ID: "KW-TRIAGE-1", Key: "KW-TRIAGE-1", Repo: "demo", Title: "Bug"})
+	if err != nil {
+		t.Fatalf("TriageStage() = %v", err)
+	}
+	if tr.Notes != "Found bug in pkg/real.go." {
+		t.Fatalf("TriageStage Notes = %q", tr.Notes)
+	}
+	if len(tr.RelevantFiles) != 1 || tr.RelevantFiles[0] != "pkg/real.go" {
+		t.Fatalf("TriageStage verified RelevantFiles = %v, want [pkg/real.go] (must drop dir/symlink/missing)", tr.RelevantFiles)
+	}
+}

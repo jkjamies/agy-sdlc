@@ -283,7 +283,7 @@ func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos []string
 	writeField("disc", discussionText)
 	writeField("max_tokens", strconv.FormatInt(maxTokens, 10))
 	for _, it := range b.Items {
-		if isMCPItem(it) || ctxbundle.IsDiscussionItem(it) {
+		if isMCPItem(it) || ctxbundle.IsDiscussionItem(it) || ctxbundle.IsTriageItem(it) {
 			continue
 		}
 		body := it.Body

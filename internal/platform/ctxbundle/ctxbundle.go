@@ -38,10 +38,15 @@ const (
 // item in prompts and bundles; the lossless text lives in StagedFile.
 const DiscussionInlineBytes = 4096
 
+// TriageInlineBytes bounds the inline preview kept for a Kind "triage" item
+// in prompts and bundles; the lossless text lives in StagedFile.
+const TriageInlineBytes = 4096
+
 const (
 	inlineBodyClipBytes    = 512
 	inlineBodyTightBytes   = 120
 	discussionTightBytes   = 1024
+	triageTightBytes       = 1024
 	attachmentSHAPrefixLen = 12
 	maxAttachmentNameLen   = 128
 	maxAttachmentExtLen    = 12
@@ -311,6 +316,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 			}
 			continue
 		}
+		if IsTriageItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > TriageInlineBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, TriageInlineBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
 		if len(cp.Items[i].Body) > inlineBodyClipBytes {
 			cp.Items[i].Body = clipUTF8(cp.Items[i].Body, inlineBodyClipBytes) + "…"
 			cp.Items[i].Truncated = true
@@ -323,6 +335,13 @@ func (b Bundle) InlineBounded(maxBytes int) Bundle {
 		if IsDiscussionItem(cp.Items[i]) {
 			if len(cp.Items[i].Body) > discussionTightBytes {
 				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, discussionTightBytes) + "…"
+				cp.Items[i].Truncated = true
+			}
+			continue
+		}
+		if IsTriageItem(cp.Items[i]) {
+			if len(cp.Items[i].Body) > triageTightBytes {
+				cp.Items[i].Body = clipUTF8(cp.Items[i].Body, triageTightBytes) + "…"
 				cp.Items[i].Truncated = true
 			}
 			continue
@@ -456,6 +475,12 @@ func IsDiscussionItem(it Item) bool {
 	return strings.EqualFold(strings.TrimSpace(it.Kind), "discussion")
 }
 
+// IsTriageItem reports whether it holds pre-planning codebase discovery notes
+// staged by the triage stage.
+func IsTriageItem(it Item) bool {
+	return strings.EqualFold(strings.TrimSpace(it.Kind), "triage")
+}
+
 func isMCPItem(it Item) bool {
 	src := strings.ToLower(strings.TrimSpace(it.Source))
 	kind := strings.ToLower(strings.TrimSpace(it.Kind))
@@ -463,17 +488,23 @@ func isMCPItem(it Item) bool {
 }
 
 // nextEvictIndex picks the next item to drop when shrinking a bundle:
-// oldest native comment first, then oldest other non-discussion native item,
-// then oldest MCP item, and oldest discussion round last so owner Q&A
-// decisions survive noisy comment threads and large MCP payloads.
+// oldest native comment first, then oldest other non-discussion/non-triage
+// native item, then oldest triage item, then oldest MCP item, and oldest
+// discussion round last so owner Q&A decisions survive noisy comment threads
+// and large payloads.
 func nextEvictIndex(items []Item) int {
 	for i, it := range items {
-		if !IsDiscussionItem(it) && !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
+		if !IsDiscussionItem(it) && !IsTriageItem(it) && !isMCPItem(it) && strings.EqualFold(it.Kind, "comment") {
 			return i
 		}
 	}
 	for i, it := range items {
-		if !IsDiscussionItem(it) && !isMCPItem(it) {
+		if !IsDiscussionItem(it) && !IsTriageItem(it) && !isMCPItem(it) {
+			return i
+		}
+	}
+	for i, it := range items {
+		if IsTriageItem(it) {
 			return i
 		}
 	}

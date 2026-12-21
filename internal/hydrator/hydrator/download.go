@@ -262,6 +262,11 @@ func (h Hydrator) spillOverflow(recordID, attDir string, limits ctxbundle.Limits
 					it.Body = clipUTF8(it.Body, ctxbundle.DiscussionInlineBytes) + "…"
 					it.Truncated = true
 				}
+			} else if ctxbundle.IsTriageItem(*it) {
+				if bodyLen > ctxbundle.TriageInlineBytes {
+					it.Body = clipUTF8(it.Body, ctxbundle.TriageInlineBytes) + "…"
+					it.Truncated = true
+				}
 			} else {
 				needClip := bodyLen > perItemInlineBytes || (bodyLen > inlinePreviewBytes && inlineUsed+bodyLen > limits.MaxInlineBytes/2)
 				if needClip {

@@ -375,7 +375,7 @@ func (e *env) startPage(addr string, o *orchestrator.Orchestrator, q queue.Dir, 
 			}
 			info.HasBundle = true
 			for _, it := range b.Items {
-				if ctxbundle.IsDiscussionItem(it) {
+				if ctxbundle.IsDiscussionItem(it) || ctxbundle.IsTriageItem(it) {
 					continue
 				}
 				if it.Kind == "mcp" || strings.HasPrefix(it.Source, "mcp:") {

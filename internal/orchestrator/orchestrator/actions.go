@@ -41,7 +41,8 @@ func (o *Orchestrator) Retry(id string) error {
 		rec.Move(store.Planned, "retried by the owner with existing plan", o.Now())
 		return o.Table.Put(rec)
 	}
-	rec.Kind, rec.Risk, rec.Plan = "", "", ""
+	rec.ClearTriage()
+	rec.Plan = ""
 	rec.Repro = nil
 	rec.PlanBaseSHA, rec.PlanTargets, rec.VerificationPlan, rec.VerificationSkipReason = "", nil, nil, ""
 	rec.Questions = nil
