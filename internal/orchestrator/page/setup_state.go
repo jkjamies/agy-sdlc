@@ -623,21 +623,25 @@ type RepoForm struct {
 // the orchestrator config.
 type AgentModelState struct {
 	Default         string // the default; empty for Builtin
+	Route           string // the route model; empty falls back to Default or BuiltinRoute
+	Triage          string // the triage model; empty falls back to Plan, the repo's model, Default, or BuiltinTriage
 	Plan            string // the plan model; empty falls back to the repo's model, Default, or BuiltinPlan
 	Hydrator        string // the hydrator model; empty falls back to BuiltinHydrator
 	Verify          string // the UI verifier model; empty falls back to Default or BuiltinVerify
 	Builtin         string // the built-in implementation default's name
-	BuiltinPlan     string // the built-in planning/triage default's name
+	BuiltinRoute    string // the built-in routing default's name
+	BuiltinTriage   string // the built-in triage default's name
+	BuiltinPlan     string // the built-in planning default's name
 	BuiltinHydrator string // the built-in hydrator default's name
 	BuiltinVerify   string // the built-in UI verifier default's name
 	Rules           string // one rule a line, as the form takes them
 }
 
-// AgentModelForm is what the owner enters for it: the default, the plan
-// model, the hydrator model, the UI verifier model, and the rules, one a line,
-// in place of those there.
+// AgentModelForm is what the owner enters for it: the default, route, triage,
+// plan, hydrator, and UI verifier models, and the rules, one a line, in place
+// of those there.
 type AgentModelForm struct {
-	Default, Plan, Hydrator, Verify, Rules string
+	Default, Route, Triage, Plan, Hydrator, Verify, Rules string
 }
 
 // HydratorState holds ticket context hydrator limits and MCP summary shown on the setup page.

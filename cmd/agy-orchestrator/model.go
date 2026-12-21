@@ -20,7 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--plan MODEL] [--hydrator MODEL] [--verify MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
+const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--route MODEL] [--triage MODEL] [--plan MODEL] [--hydrator MODEL] [--verify MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
 
 // modelCmd shows and sets how the model agy runs each ticket on is chosen,
 // and picks one for a ticket.
@@ -70,11 +70,13 @@ func modelListCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// modelSetCmd changes the default, the plan model, the hydrator model, the verify model, the rules, or any of them.
+// modelSetCmd changes the default, route, triage, plan, hydrator, verify models, or rules.
 func modelSetCmd(args []string) (int, error) {
 	fs, e := newFlags("model set")
 	def := fs.String("default", "", "the model for a ticket nothing else chooses one for; empty for the built-in "+task.DefaultModel)
-	plan := fs.String("plan", "", "the model planning and triage run with; empty falls back to the repo's model, default, or "+task.DefaultPlanModel)
+	route := fs.String("route", "", "the model multi-repo routing runs with; empty falls back to default or "+task.DefaultRouteModel)
+	triage := fs.String("triage", "", "the model ticket triage runs with; empty falls back to plan, the repo's model, default, or "+task.DefaultTriageModel)
+	plan := fs.String("plan", "", "the model planning runs with; empty falls back to the repo's model, default, or "+task.DefaultPlanModel)
 	hydratorModel := fs.String("hydrator", "", "the model context hydration runs with; empty for the built-in "+task.DefaultHydratorModel)
 	verifyModel := fs.String("verify", "", "the model UI verification runs with; empty falls back to default or "+task.DefaultVerifyModel)
 	var rules wordList
@@ -91,6 +93,10 @@ func modelSetCmd(args []string) (int, error) {
 		switch fl.Name {
 		case "default":
 			ch.Default = def
+		case "route":
+			ch.Route = route
+		case "triage":
+			ch.Triage = triage
 		case "plan":
 			ch.Plan = plan
 		case "hydrator":
@@ -107,7 +113,7 @@ func modelSetCmd(args []string) (int, error) {
 		}
 		ch.Rules = &[]string{}
 	}
-	if ch.Default == nil && ch.Plan == nil && ch.Hydrator == nil && ch.Verify == nil && ch.Rules == nil {
+	if ch.Default == nil && ch.Route == nil && ch.Triage == nil && ch.Plan == nil && ch.Hydrator == nil && ch.Verify == nil && ch.Rules == nil {
 		return 1, errors.New("give a setting to change; " + modelUsage)
 	}
 	said, err := e.setAgentModel(ch)
@@ -201,13 +207,32 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	default:
 		rules = fmt.Sprintf(" else the first of %d rules its triage fits,", n)
 	}
+	routeFallback := "the built-in " + task.DefaultRouteModel
+	if m.Default != "" {
+		routeFallback = m.Default
+	}
+	route := fmt.Sprintf(" Routing uses the model picked for the ticket, else %s.", routeFallback)
+	if m.Route != "" {
+		route = fmt.Sprintf(" Routing uses %s, unless a model is picked for the ticket.", m.Route)
+	}
+	triageFallback := "the built-in " + task.DefaultTriageModel
+	if m.Default != "" {
+		triageFallback = m.Default
+	}
+	triage := fmt.Sprintf(" Triage uses the model picked for the ticket, else its repo config's model, else %s.", triageFallback)
+	switch {
+	case m.Triage != "":
+		triage = fmt.Sprintf(" Triage uses %s, unless a model is picked for the ticket.", m.Triage)
+	case m.Plan != "":
+		triage = fmt.Sprintf(" Triage uses %s (from plan), unless a model is picked for the ticket.", m.Plan)
+	}
 	planFallback := "the built-in " + task.DefaultPlanModel
 	if m.Default != "" {
 		planFallback = m.Default
 	}
-	plan := fmt.Sprintf(" Planning and triage use the model picked for the ticket, else its repo config's model, else %s.", planFallback)
+	plan := fmt.Sprintf(" Planning uses the model picked for the ticket, else its repo config's model, else %s.", planFallback)
 	if m.Plan != "" {
-		plan = fmt.Sprintf(" Planning and triage use %s, unless a model is picked for the ticket.", m.Plan)
+		plan = fmt.Sprintf(" Planning uses %s, unless a model is picked for the ticket.", m.Plan)
 	}
 	hydratorDef := "the built-in " + task.DefaultHydratorModel
 	if m.Hydrator != "" {
@@ -218,16 +243,17 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	if m.Verify != "" {
 		ver = fmt.Sprintf(" UI verification uses %s.", m.Verify)
 	}
-	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s%s", rules, def, plan, hyd, ver)
+	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s%s%s%s", rules, def, route, triage, plan, hyd, ver)
 }
 
 // agentModelChange is a change to the orchestrator config's agent_model:
-// the default, when Default is set, the plan model, when Plan is set, the
-// hydrator model, when Hydrator is set, the verify model, when Verify is set,
-// and the rules, as lines ParseModelRule reads, when Rules is, in place of
-// those there. The CLI's model set and the page's form both make one.
+// each stage override when non-nil, and the rules, as lines ParseModelRule
+// reads, when Rules is set, in place of those there. The CLI's model set and
+// the page's form both make one.
 type agentModelChange struct {
 	Default  *string
+	Route    *string
+	Triage   *string
 	Plan     *string
 	Hydrator *string
 	Verify   *string
@@ -261,6 +287,12 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Default != nil {
 			now.Default = strings.TrimSpace(*ch.Default)
 		}
+		if ch.Route != nil {
+			now.Route = strings.TrimSpace(*ch.Route)
+		}
+		if ch.Triage != nil {
+			now.Triage = strings.TrimSpace(*ch.Triage)
+		}
 		if ch.Plan != nil {
 			now.Plan = strings.TrimSpace(*ch.Plan)
 		}
@@ -273,7 +305,7 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Rules != nil {
 			now.Rules = rules
 		}
-		if now.Default == "" && now.Plan == "" && now.Hydrator == "" && now.Verify == "" && len(now.Rules) == 0 {
+		if now.Default == "" && now.Route == "" && now.Triage == "" && now.Plan == "" && now.Hydrator == "" && now.Verify == "" && len(now.Rules) == 0 {
 			delete(m, "agent_model")
 			return nil
 		}

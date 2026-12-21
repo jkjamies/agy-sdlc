@@ -17,28 +17,6 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-func collectRouteRepoFiles(names []string, byRepo map[string][]string) []string {
-	if len(names) == 0 || len(byRepo) == 0 {
-		return nil
-	}
-	total := 0
-	for _, name := range names {
-		total += len(byRepo[name])
-	}
-	if total == 0 {
-		return nil
-	}
-	out := make([]string, 0, total)
-	for idx := 0; len(out) < total; idx++ {
-		for _, name := range names {
-			if idx < len(byRepo[name]) {
-				out = append(out, name+"/"+byRepo[name][idx])
-			}
-		}
-	}
-	return out
-}
-
 const maxRawTargetCandidates = task.MaxPlanTargets * 4
 
 func resolvePlanTargets(ctx context.Context, repo gitx.Repo, baseSHA string, raw []rawPlanTarget) []task.PlanTarget {

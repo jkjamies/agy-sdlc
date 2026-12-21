@@ -125,6 +125,15 @@ type Agy struct {
 	// was chosen. When non-nil and returning a non-empty model, it takes
 	// precedence over Model.
 	ModelWhy func(in Input, cfg repoconfig.Config) (model, why string, err error)
+	// StageModelWhy chooses the agy model ID for a specific planner stage
+	// ("route", "triage", or "plan") and explains why it was chosen. When
+	// non-nil and returning a non-empty model, it takes precedence over
+	// ModelWhy and Model.
+	StageModelWhy func(stage string, in Input, cfg repoconfig.Config) (model, why string, err error)
+	// RouteMeta reads cached bare-mirror tracked file lists and root identity
+	// snippets for cfg so RouteStage can route with zero checkouts and tools
+	// disabled when all candidate repos have local mirrors.
+	RouteMeta func(ctx context.Context, cfg repoconfig.Config) (gitx.RepoMetadata, bool)
 	// CloneConfig checks out cfg's base branch into repo. When non-nil, it
 	// takes precedence over Clone so the orchestrator can pre-fetch HTTPS
 	// mirrors using the repo's bound account token and clone offline.
@@ -153,117 +162,6 @@ type Agy struct {
 // on its shared read-only checkout.
 func (a *Agy) HandlesHydration() bool {
 	return a != nil && a.Hydrate != nil
-}
-
-const routeJSONSchema = `{
-  "type": "object",
-  "required": ["repos"],
-  "properties": {
-    "repos": {
-      "type": "array",
-      "items": { "type": "string" }
-    }
-  }
-}
-`
-
-// Route inspects the configured repositories and the ticket with headless agy
-// to infer which repository or repositories the ticket requires changes in.
-func (a *Agy) Route(ctx context.Context, in Input, repos []repoconfig.Config) ([]string, error) {
-	routed, _, err := a.RouteStage(ctx, in, repos)
-	return routed, err
-}
-
-// RouteStage runs Route and also returns stage telemetry when headless agy was invoked.
-func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Config) ([]string, *StageRun, error) {
-	if len(repos) == 0 {
-		return nil, nil, nil
-	}
-	if len(repos) == 1 {
-		return []string{repos[0].Name}, nil, nil
-	}
-	model, why, err := a.chooseModel(in, repos[0])
-	if err != nil {
-		return nil, nil, err
-	}
-	plansDir := filepath.Join(a.Layout.State, layout.PlansDir)
-	if err := os.MkdirAll(plansDir, layout.DirMode); err != nil {
-		return nil, nil, err
-	}
-	stateDir, err := os.MkdirTemp(plansDir, "route-")
-	if err != nil {
-		return nil, nil, err
-	}
-	if !a.Layout.KeepCheckout {
-		defer func() {
-			_ = os.RemoveAll(stateDir)
-		}()
-	}
-	workDir := filepath.Join(stateDir, "work")
-	if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
-		return nil, nil, err
-	}
-
-	stepLogPath := planStepLogPath(plansDir, in.ID, "route")
-	tracker := startPlanProgress(plansDir, in.ID, task.StageRouting, filepath.Base(stepLogPath))
-	defer tracker.close()
-
-	type checkedOut struct {
-		repo    gitx.Repo
-		baseSHA string
-	}
-	var checkouts []checkedOut
-	var names []string
-	trackedByRepo := make(map[string][]string, len(repos))
-	for _, cfg := range repos {
-		dir := filepath.Join(workDir, cfg.Name)
-		r := gitx.Repo{WorkTree: dir, GitDir: filepath.Join(stateDir, "git-"+cfg.Name)}
-		if err := a.cloneRepo(ctx, cfg, r); err != nil {
-			return nil, nil, fmt.Errorf("checkout %s (%s): %w", cfg.Name, cfg.BaseBranch, err)
-		}
-		sha, err := r.HeadSHA(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("read base commit of %s: %w", cfg.Name, err)
-		}
-		if files, terr := r.TrackedFiles(ctx); terr == nil && len(files) > 0 {
-			trackedByRepo[cfg.Name] = files
-		}
-		checkouts = append(checkouts, checkedOut{repo: r, baseSHA: sha})
-		names = append(names, cfg.Name)
-	}
-	in.Context = nil
-	in.ContextDir = ""
-	in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
-	schemaPath := filepath.Join(stateDir, "schema.json")
-	if err := os.WriteFile(schemaPath, []byte(routeJSONSchema), layout.FileMode); err != nil {
-		return nil, nil, fmt.Errorf("write schema: %w", err)
-	}
-	prompt := fmt.Sprintf(
-		"%s\n\nEach configured repository is checked out in its own subdirectory of the current workspace (%s). Do not modify any files or run git commands that change state.\n\n%s\n",
-		routeInstruction(repos),
-		strings.Join(names, ", "),
-		strings.TrimSpace(fencedMessage(in, "route", "")),
-	)
-	started := time.Now()
-	res, err := a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), stageMaxTokens("route", repoconfig.Config{}), tracker)
-	elapsed := time.Since(started)
-	if err != nil {
-		return nil, buildStageRun(res, model, why, elapsed), err
-	}
-	for _, c := range checkouts {
-		if err := checkReadOnly(ctx, c.repo, c.baseSHA); err != nil {
-			return nil, buildStageRun(res, model, why, elapsed), err
-		}
-	}
-	raw, sr, err := extractStructured(res, model, why, elapsed)
-	if err != nil {
-		return nil, sr, err
-	}
-	routed, err := parseRoute(raw, names)
-	if err != nil {
-		return nil, sr, err
-	}
-	return routed, sr, nil
 }
 
 // Triage inspects the checked-out target repo and the ticket with headless agy
@@ -361,7 +259,7 @@ func (a *Agy) exec(ctx context.Context, in Input, stage string, schemaFn func(re
 	if err != nil {
 		return "", nil, fmt.Errorf("load repo %s: %w", in.Repo, err)
 	}
-	model, why, err := a.chooseModel(in, cfg)
+	model, why, err := a.chooseModel(stage, in, cfg)
 	if err != nil {
 		return "", nil, err
 	}
@@ -479,11 +377,20 @@ func (a *Agy) exec(ctx context.Context, in Input, stage string, schemaFn func(re
 	return raw, attachHydrate(sr), nil
 }
 
-func (a *Agy) chooseModel(in Input, cfg repoconfig.Config) (string, string, error) {
+func (a *Agy) chooseModel(stage string, in Input, cfg repoconfig.Config) (string, string, error) {
+	if a.StageModelWhy != nil {
+		m, why, err := a.StageModelWhy(stage, in, cfg)
+		if err != nil {
+			return "", "", fmt.Errorf("choose %s model: %w", stage, err)
+		}
+		if m != "" {
+			return m, why, nil
+		}
+	}
 	if a.ModelWhy != nil {
 		m, why, err := a.ModelWhy(in, cfg)
 		if err != nil {
-			return "", "", fmt.Errorf("choose plan model: %w", err)
+			return "", "", fmt.Errorf("choose %s model: %w", stage, err)
 		}
 		if m != "" {
 			return m, why, nil
@@ -494,14 +401,21 @@ func (a *Agy) chooseModel(in Input, cfg repoconfig.Config) (string, string, erro
 	if a.Model != nil {
 		m, err := a.Model(in, cfg)
 		if err != nil {
-			return "", "", fmt.Errorf("choose plan model: %w", err)
+			return "", "", fmt.Errorf("choose %s model: %w", stage, err)
 		}
 		if m != "" {
 			model, why = m, "model rule"
 		}
 	}
 	if model == "" {
-		model, why = task.DefaultPlanModel, "default model"
+		switch stage {
+		case "route":
+			model, why = task.DefaultRouteModel, "default model"
+		case "triage":
+			model, why = task.DefaultTriageModel, "default model"
+		default:
+			model, why = task.DefaultPlanModel, "default model"
+		}
 	}
 	return model, why, nil
 }

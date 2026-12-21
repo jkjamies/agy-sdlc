@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
@@ -158,6 +161,150 @@ func (c Copies) Blob(ctx context.Context, cloneURL, rev, filePath string) ([]byt
 		return nil, false
 	}
 	return data, true
+}
+
+// RepoMetadata holds read-only tracked regular file paths and bounded root
+// identity file snippets read directly from a cached bare repository mirror.
+type RepoMetadata struct {
+	Files    []string
+	Snippets []RepoSnippet
+}
+
+// RepoSnippet is one root identity file snippet read from a cached bare mirror.
+type RepoSnippet struct {
+	Path    string
+	Content string
+}
+
+const maxSnippetBlobBytes = 512 * 1024
+
+// RepoMetadata reads tracked regular file paths (modes 100644/100755 only;
+// symlinks and submodules are skipped) and bounded UTF-8 root identity file
+// snippets from cloneURL's cached bare copy at refs/heads/<branch>, without
+// fetching, modifying the copy, or creating a working tree. It returns
+// (RepoMetadata{}, false) when the copy does not exist, is not a verified real
+// directory copy, or lacks branch.
+func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snippetPaths []string, maxSnippetBytes int) (RepoMetadata, bool) {
+	if strings.TrimSpace(c.Dir) == "" || strings.TrimSpace(cloneURL) == "" || !validBranchRef(branch) {
+		return RepoMetadata{}, false
+	}
+	dirInfo, err := os.Lstat(c.Dir)
+	if err != nil || !dirInfo.IsDir() {
+		return RepoMetadata{}, false
+	}
+	name := copyName(cloneURL)
+	dir := filepath.Join(c.Dir, name+".git")
+	if _, err := os.Lstat(dir); err != nil {
+		return RepoMetadata{}, false
+	}
+	if strings.TrimSpace(c.Locks) != "" {
+		release, err := lock.AcquireWait(ctx, c.Locks, "copy-"+name)
+		if err != nil {
+			return RepoMetadata{}, false
+		}
+		defer release()
+	}
+	ok, err := isCopy(dir)
+	if err != nil || !ok {
+		return RepoMetadata{}, false
+	}
+	ref := "refs/heads/" + branch
+	commitOut, err := run(ctx, copyEnv(), "--git-dir="+dir, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return RepoMetadata{}, false
+	}
+	commitSHA := strings.TrimSpace(string(commitOut))
+	out, err := run(ctx, copyEnv(), "--git-dir="+dir, "ls-tree", "-r", "-z", commitSHA)
+	if err != nil {
+		return RepoMetadata{}, false
+	}
+	type blobMatch struct {
+		path string
+		sha  string
+	}
+	wantLower := make(map[string]int, len(snippetPaths))
+	for i, sp := range snippetPaths {
+		lower := strings.ToLower(strings.TrimSpace(sp))
+		if lower == "" || strings.Contains(lower, "/") {
+			continue
+		}
+		if _, exists := wantLower[lower]; !exists {
+			wantLower[lower] = i
+		}
+	}
+	matched := make([]blobMatch, len(snippetPaths))
+	var files []string
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, rawPath, found := strings.Cut(string(entry), "\t")
+		if !found || !cleanRepoRelPath(rawPath) {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		files = append(files, rawPath)
+		if maxSnippetBytes > 0 && !strings.Contains(rawPath, "/") {
+			if idx, want := wantLower[strings.ToLower(rawPath)]; want && matched[idx].sha == "" {
+				matched[idx] = blobMatch{path: rawPath, sha: fields[2]}
+			}
+		}
+	}
+	var snippets []RepoSnippet
+	if maxSnippetBytes > 0 {
+		for _, m := range matched {
+			if m.sha == "" {
+				continue
+			}
+			sizeOut, err := run(ctx, copyEnv(), "--git-dir="+dir, "cat-file", "-s", m.sha)
+			if err != nil {
+				continue
+			}
+			sz, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+			if err != nil || sz <= 0 || sz > maxSnippetBlobBytes {
+				continue
+			}
+			data, err := run(ctx, copyEnv(), "--git-dir="+dir, "cat-file", "blob", m.sha)
+			if err != nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+				continue
+			}
+			snippets = append(snippets, RepoSnippet{
+				Path:    m.path,
+				Content: clipUTF8Bytes(string(data), maxSnippetBytes),
+			})
+		}
+	}
+	return RepoMetadata{Files: files, Snippets: snippets}, true
+}
+
+func validBranchRef(branch string) bool {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") || strings.HasSuffix(branch, ".") || strings.HasSuffix(branch, ".lock") {
+		return false
+	}
+	if strings.Contains(branch, "..") || strings.Contains(branch, "//") || strings.Contains(branch, "@{") {
+		return false
+	}
+	for i := 0; i < len(branch); i++ {
+		c := branch[i]
+		if c <= 0x20 || c == 0x7f || strings.ContainsRune("~^:?*[\\", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func cleanRepoRelPath(p string) bool {

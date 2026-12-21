@@ -63,22 +63,22 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 			t.Fatalf("model %q = %d, %v", args, code, err)
 		}
 	}
-	run("set", "--default", "gemini-3.8-flash-medium", "--plan", "gemini-4-neon-high", "--hydrator", "gemini-4-hydrogen-high", "--rule", "feature high = gemini-4-hydrogen-high", "--rule", "docs = gemini-3.8-flash-low")
+	run("set", "--default", "gemini-3.8-flash-medium", "--route", "gemini-helium-high", "--triage", "gemini-4-neon-medium", "--plan", "gemini-4-neon-high", "--hydrator", "gemini-4-hydrogen-high", "--rule", "feature high = gemini-4-hydrogen-high", "--rule", "docs = gemini-3.8-flash-low")
 	m, ok := agentModelIn(t, e.orchPath)
-	if !ok || m.Default != "gemini-3.8-flash-medium" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" || len(m.Rules) != 2 || m.Rules[0] != (orchestrator.ModelRule{Kind: "feature", Risk: "high", Model: "gemini-4-hydrogen-high"}) {
+	if !ok || m.Default != "gemini-3.8-flash-medium" || m.Route != "gemini-helium-high" || m.Triage != "gemini-4-neon-medium" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" || len(m.Rules) != 2 || m.Rules[0] != (orchestrator.ModelRule{Kind: "feature", Risk: "high", Model: "gemini-4-hydrogen-high"}) {
 		t.Fatalf("agent_model = %+v", m)
 	}
 	// What isn't given stays as it was.
 	run("set", "--default", "gemini-3.8-flash-high")
-	if m, _ := agentModelIn(t, e.orchPath); m.Default != "gemini-3.8-flash-high" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" || len(m.Rules) != 2 {
-		t.Fatalf("agent_model = %+v; the plan, hydrator, and rules stay", m)
+	if m, _ := agentModelIn(t, e.orchPath); m.Default != "gemini-3.8-flash-high" || m.Route != "gemini-helium-high" || m.Triage != "gemini-4-neon-medium" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" || len(m.Rules) != 2 {
+		t.Fatalf("agent_model = %+v; the route, triage, plan, hydrator, and rules stay", m)
 	}
 	run("set", "--no-rules")
-	if m, _ := agentModelIn(t, e.orchPath); len(m.Rules) != 0 || m.Default != "gemini-3.8-flash-high" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" {
-		t.Fatalf("agent_model = %+v; the default, plan, and hydrator stay", m)
+	if m, _ := agentModelIn(t, e.orchPath); len(m.Rules) != 0 || m.Default != "gemini-3.8-flash-high" || m.Route != "gemini-helium-high" || m.Triage != "gemini-4-neon-medium" || m.Plan != "gemini-4-neon-high" || m.Hydrator != "gemini-4-hydrogen-high" {
+		t.Fatalf("agent_model = %+v; the default, route, triage, plan, and hydrator stay", m)
 	}
 	// With nothing set, the config holds no agent_model at all: its one form.
-	run("set", "--default=", "--plan=", "--hydrator=")
+	run("set", "--default=", "--route=", "--triage=", "--plan=", "--hydrator=")
 	if m, ok := agentModelIn(t, e.orchPath); ok {
 		t.Fatalf("agent_model = %+v; want none", m)
 	}
@@ -87,6 +87,8 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 		{"set"},
 		{"set", "--rule", "urgent = argon"},
 		{"set", "--default", "--sandbox=false"},
+		{"set", "--route", "--sandbox=false"},
+		{"set", "--triage", "--sandbox=false"},
 		{"set", "--plan", "--sandbox=false"},
 		{"set", "--hydrator", "--sandbox=false"},
 		{"set", "--rule", "docs = flash", "--no-rules"},
@@ -106,7 +108,7 @@ func TestModelSetChangesTheDefaultAndTheRules(t *testing.T) {
 func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	e, _ := setupEnv(t, "")
 	flags := cliFlags(e)
-	if code, err := modelCmd(append([]string{"set", "--plan", "gemini-4-neon-high", "--rule", "high = gemini-4-hydrogen-high"}, flags...)); code != 0 || err != nil {
+	if code, err := modelCmd(append([]string{"set", "--route", "gemini-helium-high", "--plan", "gemini-4-neon-high", "--rule", "high = gemini-4-hydrogen-high"}, flags...)); code != 0 || err != nil {
 		t.Fatal(err)
 	}
 	// No agy on the path: the rest is still said.
@@ -115,7 +117,16 @@ func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	if code != 0 || err != nil {
 		t.Fatalf("model list = %d, %v", code, err)
 	}
-	for _, want := range []string{"else the 1 rule's, if its triage fits it", "high = gemini-4-hydrogen-high", "the built-in " + task.DefaultModel, "Planning and triage use gemini-4-neon-high", "Context hydration uses the built-in " + task.DefaultHydratorModel, "agy didn't list its models"} {
+	for _, want := range []string{
+		"else the 1 rule's, if its triage fits it",
+		"high = gemini-4-hydrogen-high",
+		"the built-in " + task.DefaultModel,
+		"Routing uses gemini-helium-high",
+		"Triage uses gemini-4-neon-high (from plan)",
+		"Planning uses gemini-4-neon-high",
+		"Context hydration uses the built-in " + task.DefaultHydratorModel,
+		"agy didn't list its models",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("model list lacks %q, printing:\n%s", want, out)
 		}
@@ -123,8 +134,19 @@ func TestModelListSaysHowModelsAreChosenAndWhatAgyRuns(t *testing.T) {
 	// With no orchestrator config yet, nothing is set, and that is said.
 	none := append([]string{"list"}, flags...)
 	none[2] = filepath.Join(t.TempDir(), "orchestrator.json")
-	if out, code, err := printed(t, modelCmd, none...); code != 0 || err != nil || !strings.Contains(out, "else the built-in "+task.DefaultModel) || !strings.Contains(out, "Planning and triage use the model picked for the ticket, else its repo config's model, else the built-in "+task.DefaultPlanModel+".") {
+	out, code, err = printed(t, modelCmd, none...)
+	if code != 0 || err != nil {
 		t.Fatalf("model list with no config = %d, %v, printing:\n%s", code, err, out)
+	}
+	for _, want := range []string{
+		"else the built-in " + task.DefaultModel,
+		"Routing uses the model picked for the ticket, else the built-in " + task.DefaultRouteModel + ".",
+		"Triage uses the model picked for the ticket, else its repo config's model, else the built-in " + task.DefaultTriageModel + ".",
+		"Planning uses the model picked for the ticket, else its repo config's model, else the built-in " + task.DefaultPlanModel + ".",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("model list with no config lacks %q, printing:\n%s", want, out)
+		}
 	}
 	// An agy that lists them.
 	bin := t.TempDir()
@@ -185,16 +207,24 @@ func TestDescribeAgentModelPlanFallback(t *testing.T) {
 	if code != 0 || err != nil {
 		t.Fatalf("model set = %d, %v", code, err)
 	}
-	want := "Planning and triage use the model picked for the ticket, else its repo config's model, else gemini-3.8-flash-medium."
-	if !strings.Contains(setOut, want) {
-		t.Fatalf("model set confirmation = %q; want %q", setOut, want)
+	wants := []string{
+		"Routing uses the model picked for the ticket, else gemini-3.8-flash-medium.",
+		"Triage uses the model picked for the ticket, else its repo config's model, else gemini-3.8-flash-medium.",
+		"Planning uses the model picked for the ticket, else its repo config's model, else gemini-3.8-flash-medium.",
+	}
+	for _, want := range wants {
+		if !strings.Contains(setOut, want) {
+			t.Fatalf("model set confirmation = %q; want %q", setOut, want)
+		}
 	}
 	t.Setenv("PATH", t.TempDir())
 	listOut, code, err := printed(t, modelCmd, append([]string{"list"}, flags...)...)
 	if code != 0 || err != nil {
 		t.Fatalf("model list = %d, %v", code, err)
 	}
-	if !strings.Contains(listOut, want) {
-		t.Fatalf("model list output = %q; want %q", listOut, want)
+	for _, want := range wants {
+		if !strings.Contains(listOut, want) {
+			t.Fatalf("model list output = %q; want %q", listOut, want)
+		}
 	}
 }

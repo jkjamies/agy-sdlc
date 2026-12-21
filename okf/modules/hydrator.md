@@ -165,9 +165,12 @@ fails, and never staging when MCP is disabled or fingerprint-skipped):
   (reading unfenced bodies for truncated spilled items), non-overflow
   `Attachments` metadata/hashes (excluding MCP-sourced items and `overflow:`
   attachments so saving MCP results never self-invalidates), `UnresolvedLinks`,
-  and enabled `server/tool` specs on unchanged `Approval -> Triaged` replans.
-  `MCPFingerprint` is only persisted when a pass completes without hitting the
-  token cap (`Outcome != "capped"`) and without an attachment staging failure.
+  configured `limits.MaxTokens`, and enabled `server/tool` specs on unchanged
+  `Approval -> Triaged` replans. `MCPFingerprint` is persisted whenever a pass
+  finishes without an attachment staging failure—including `"capped"` passes so
+  retries at the same `max_tokens` fast-skip instead of re-burning the token
+  cap, while raising `hydrator.limits.max_tokens` invalidates the fingerprint
+  and retries cleanly.
   Every globally enabled read-only MCP tool handles both verbatim
   `UNRESOLVED-LINKS` and scoped ticket/codebase queries without per-server mode
   configuration.
@@ -219,7 +222,8 @@ fails, and never staging when MCP is disabled or fingerprint-skipped):
   when a later pass returns updated content for the same identity while
   deduplicating unchanged results—spills every non-empty item body into a
   randomly fenced `.md` file under `<own>/context/<lower(record-id)>/attachments/`,
-  persists `Bundle.MCPFingerprint` (when not token-capped), saves `bundle.json`
+  persists `Bundle.MCPFingerprint` (including on `"capped"` passes when no
+  staging failure occurred), saves `bundle.json`
   atomically, and
   preserves valid URL-keyed and non-URL (`ref`/title) MCP items, attachments,
   and `MCPFingerprint` across subsequent `Hydrate` passes (dropping items,

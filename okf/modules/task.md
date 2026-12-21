@@ -72,9 +72,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
 - **`budget.model`:** the model agy runs the task on, as the orchestrator
   chose it ([orchestrate](/workflows/orchestrate.md)); empty leaves it to the
   repo config, then `DefaultModel`, `gemini-helium-high` (while
-  `DefaultPlanModel`, `gemini-4-neon-high`, `DefaultHydratorModel`,
-  `gemini-helium-high`, and `DefaultVerifyModel`, `gemini-helium-high`,
-  serve as built-in planning, hydrator, and UI verifier defaults).
+  `DefaultRouteModel`, `gemini-helium-high`, `DefaultTriageModel`,
+  `gemini-4-neon-high`, `DefaultPlanModel`, `gemini-4-neon-high`,
+  `DefaultHydratorModel`, `gemini-helium-high`, and `DefaultVerifyModel`,
+  `gemini-helium-high`, serve as built-in routing, triage, planning, hydrator,
+  and UI verifier defaults).
   A model's name is letters, digits, `.`, `_` and `-`, starting with a letter
   or a digit, so agy can't read it as a flag: `ValidModel` says whether one is.
 - **`budget.max_check_fixes`:** consecutive check-repair turns allowed in each

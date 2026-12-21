@@ -490,11 +490,19 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 	return "Saved " + repo + "'s settings.", nil
 }
 
-// AgentModel sets the default, the plan model, the hydrator model, and the
-// rules together, as the form holds them, as model set does.
+// AgentModel sets the default, route, triage, plan, hydrator, verify models,
+// and the rules together, as the form holds them, as model set does.
 func (s *setup) AgentModel(f page.AgentModelForm) (string, error) {
 	rules := strings.Split(f.Rules, "\n")
-	return s.e.setAgentModel(agentModelChange{Default: &f.Default, Plan: &f.Plan, Hydrator: &f.Hydrator, Verify: &f.Verify, Rules: &rules})
+	return s.e.setAgentModel(agentModelChange{
+		Default:  &f.Default,
+		Route:    &f.Route,
+		Triage:   &f.Triage,
+		Plan:     &f.Plan,
+		Hydrator: &f.Hydrator,
+		Verify:   &f.Verify,
+		Rules:    &rules,
+	})
 }
 
 // AgyModels lists the models agy can run, as model list does.

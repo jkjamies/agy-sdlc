@@ -518,13 +518,15 @@ func TestAPISetupVerifierAndRepoVerifyEndpoints(t *testing.T) {
 		t.Fatalf("gotRepoVerify = %+v", gotRepoVerify)
 	}
 
-	// AgentModel POST forwards verify model.
+	// AgentModel POST forwards route, triage, and verify models.
 	wM := f.apiPost(t, "/"+testKey+"/api/setup/agent-model", map[string]any{
 		"default":  "gemini-4",
+		"route":    "gemini-helium-high",
+		"triage":   "gemini-4-neon-medium",
 		"hydrator": "gemini-4-h",
 		"verify":   "gemini-4-v",
 	}, nil)
-	if wM.Code != http.StatusOK || len(sf.agents) != 1 || sf.agents[0].Verify != "gemini-4-v" {
+	if wM.Code != http.StatusOK || len(sf.agents) != 1 || sf.agents[0].Route != "gemini-helium-high" || sf.agents[0].Triage != "gemini-4-neon-medium" || sf.agents[0].Verify != "gemini-4-v" {
 		t.Fatalf("POST agent-model = %d agents=%+v", wM.Code, sf.agents)
 	}
 

@@ -134,10 +134,14 @@ type apiRepoState struct {
 
 type apiAgentModelState struct {
 	Default         string `json:"default"`
+	Route           string `json:"route"`
+	Triage          string `json:"triage"`
 	Plan            string `json:"plan"`
 	Hydrator        string `json:"hydrator"`
 	Verify          string `json:"verify"`
 	Builtin         string `json:"builtin"`
+	BuiltinRoute    string `json:"builtinRoute"`
+	BuiltinTriage   string `json:"builtinTriage"`
 	BuiltinPlan     string `json:"builtinPlan"`
 	BuiltinHydrator string `json:"builtinHydrator"`
 	BuiltinVerify   string `json:"builtinVerify"`
@@ -323,6 +327,8 @@ type apiTeamsReq struct {
 
 type apiAgentModelReq struct {
 	Default  string `json:"default"`
+	Route    string `json:"route"`
+	Triage   string `json:"triage"`
 	Plan     string `json:"plan"`
 	Hydrator string `json:"hydrator"`
 	Verify   string `json:"verify"`

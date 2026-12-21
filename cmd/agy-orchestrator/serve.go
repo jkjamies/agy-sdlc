@@ -637,20 +637,22 @@ func (e *env) tasks(w worker.Worker) func(ctx context.Context, wake <-chan struc
 }
 
 // triageAgy builds the headless agy triager and planner for --shared-user,
-// using the worker's validated layout and the configured plan model.
+// using the worker's validated layout and per-stage configured models.
 func (e *env) triageAgy(w worker.Worker, repos func(string) (repoconfig.Config, error)) *planner.Agy {
 	root := e.stateRoot
 	if dirs, err := e.dirs(); err == nil {
 		root = dirs.Own
 	}
 	return &planner.Agy{
-		Layout:       w.Layout,
-		Sandbox:      w.Sandbox,
-		Repos:        repos,
-		Model:        e.planModel,
-		ModelWhy:     e.planModelChoice,
-		CloneConfig:  e.cloneForPlanner(w.Layout.State),
-		StageContext: hydrator.Store{Root: filepath.Join(root, "context")}.Stage,
+		Layout:        w.Layout,
+		Sandbox:       w.Sandbox,
+		Repos:         repos,
+		Model:         e.planModel,
+		ModelWhy:      e.planModelChoice,
+		StageModelWhy: e.stageModelChoice,
+		RouteMeta:     planner.RouteMetadataFromCopies(copiesIn(w.Layout.State)),
+		CloneConfig:   e.cloneForPlanner(w.Layout.State),
+		StageContext:  hydrator.Store{Root: filepath.Join(root, "context")}.Stage,
 	}
 }
 
@@ -660,12 +662,26 @@ func (e *env) planModel(in planner.Input, cfg repoconfig.Config) (string, error)
 }
 
 func (e *env) planModelChoice(in planner.Input, cfg repoconfig.Config) (string, string, error) {
+	return e.stageModelChoice("plan", in, cfg)
+}
+
+func (e *env) stageModelChoice(stage string, in planner.Input, cfg repoconfig.Config) (string, string, error) {
 	m, err := e.agentModel()
 	if err != nil {
 		return "", "", err
 	}
-	model, why := m.ChoosePlan(store.Record{Model: in.Model}, cfg)
-	return model, why, nil
+	rec := store.Record{Model: in.Model}
+	switch stage {
+	case "route":
+		model, why := m.ChooseRoute(rec)
+		return model, why, nil
+	case "triage":
+		model, why := m.ChooseTriage(rec, cfg)
+		return model, why, nil
+	default:
+		model, why := m.ChoosePlan(rec, cfg)
+		return model, why, nil
+	}
 }
 
 // private makes dir if it is missing, and refuses one that isn't this

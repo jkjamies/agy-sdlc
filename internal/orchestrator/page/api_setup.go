@@ -435,6 +435,8 @@ func (p *Page) apiSetupAgentModelAction(w http.ResponseWriter, r *http.Request) 
 	}
 	form := AgentModelForm{
 		Default:  req.Default,
+		Route:    req.Route,
+		Triage:   req.Triage,
 		Plan:     req.Plan,
 		Hydrator: req.Hydrator,
 		Verify:   req.Verify,
@@ -695,10 +697,14 @@ func toAPISetupResponse(now time.Time, st SetupState) apiSetupResponse {
 		},
 		Agent: apiAgentModelState{
 			Default:         plain(st.Agent.Default),
+			Route:           plain(st.Agent.Route),
+			Triage:          plain(st.Agent.Triage),
 			Plan:            plain(st.Agent.Plan),
 			Hydrator:        plain(st.Agent.Hydrator),
 			Verify:          plain(st.Agent.Verify),
 			Builtin:         plain(st.Agent.Builtin),
+			BuiltinRoute:    plain(st.Agent.BuiltinRoute),
+			BuiltinTriage:   plain(st.Agent.BuiltinTriage),
 			BuiltinPlan:     plain(st.Agent.BuiltinPlan),
 			BuiltinHydrator: plain(st.Agent.BuiltinHydrator),
 			BuiltinVerify:   plain(st.Agent.BuiltinVerify),

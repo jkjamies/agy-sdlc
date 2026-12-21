@@ -138,6 +138,8 @@ type Input struct {
 	stagedReproShots      []string
 	repoFiles             []string
 	repoFilesMaxBytes     int
+	routeSummaries        string
+	routeNoTools          bool
 }
 
 // TicketSnapshot returns a bounded title-and-body snapshot for incremental

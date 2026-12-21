@@ -136,7 +136,7 @@ func (h Hydrator) HydrateMCPWithOptions(ctx context.Context, ticket Ticket, b ct
 	}
 	targetRepos, candidateRepos := splitTicketRepos(ticket)
 	discussionText := h.buildDiscussionContextSummary(recordID, full)
-	fp := mcpHydrationFingerprint(ticket, targetRepos, candidateRepos, discussionText, full, activeSpecs, func(it ctxbundle.Item) string {
+	fp := mcpHydrationFingerprint(ticket, targetRepos, candidateRepos, discussionText, full, activeSpecs, limits.MaxTokens, func(it ctxbundle.Item) string {
 		return h.nativeItemFingerprintBody(recordID, it)
 	})
 	if full.MCPFingerprint != "" && full.MCPFingerprint == fp {
@@ -229,7 +229,7 @@ func (h Hydrator) finalizeMCPPass(recordID, fp string, limits ctxbundle.Limits, 
 		appendSanitizedWarnings(&full.Warnings, []string{"mcp overflow staging: " + serr.Error()})
 	}
 	full.Attachments = dedupeAttachments(full.Attachments)
-	if !stagingFailed && (passRes.Telemetry == nil || passRes.Telemetry.Outcome != "capped") {
+	if !stagingFailed {
 		full.MCPFingerprint = fp
 	}
 	full.Updated = h.now().UTC()
@@ -259,7 +259,7 @@ func (h Hydrator) nativeItemFingerprintBody(recordID string, it ctxbundle.Item) 
 	return it.Body
 }
 
-func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos []string, discussionText string, b ctxbundle.Bundle, enabledSpecs []string, itemBody func(ctxbundle.Item) string) string {
+func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos []string, discussionText string, b ctxbundle.Bundle, enabledSpecs []string, maxTokens int64, itemBody func(ctxbundle.Item) string) string {
 	h := sha256.New()
 	writeField := func(label, val string) {
 		_, _ = fmt.Fprintf(h, "%s:%d:%s\n", label, len(val), val)
@@ -281,6 +281,7 @@ func mcpHydrationFingerprint(ticket Ticket, targetRepos, candidateRepos []string
 	writeSorted("repo", targetRepos)
 	writeSorted("candidate_repo", candidateRepos)
 	writeField("disc", discussionText)
+	writeField("max_tokens", strconv.FormatInt(maxTokens, 10))
 	for _, it := range b.Items {
 		if isMCPItem(it) || ctxbundle.IsDiscussionItem(it) {
 			continue

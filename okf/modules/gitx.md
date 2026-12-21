@@ -16,7 +16,8 @@ verified: { by: human:jkjamies, at: 2026-11-10T22:00:00Z }
 The agent never writes to git. It leaves its change in the working tree, and
 the worker reads and packages it with `internal/platform/gitx`, organized across
 eight files: `gitx.go` (core repo ops, `TrackedFiles`, `PatchWithTree`, symlink
-helpers), `copies.go` (hardened bare repo mirrors and `Copies.Blob`), `https.go`
+helpers), `copies.go` (hardened bare repo mirrors, `Copies.Blob`, and
+`Copies.RepoMetadata`), `https.go`
 (host-scoped HTTPS mirror fetch/deepen/reach, offline `file://` clones, and
 shallow git bundle helpers), `ssh.go`,
 `merge.go`, `merge_conflicts.go`, `merge_diffs.go`, and `merge_verify.go`.

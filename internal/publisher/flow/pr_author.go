@@ -3,7 +3,6 @@ package flow
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,17 +49,6 @@ func DefaultPRAuthor(agyBin string) func(context.Context, publish.AuthorRequest)
 			return publish.AuthoredPR{}, err
 		}
 
-		settings, err := json.Marshal(map[string]any{
-			"toolPermission": "request-review",
-			"permissions": map[string]any{
-				"allow": []string{},
-				"deny":  []string{"*", "bash(*)", "command(*)", "read_file(*)", "write_file(*)", "mcp(*)", "execute_url(*)", "read_url(*)", "download_url(*)"},
-			},
-		})
-		if err != nil {
-			return publish.AuthoredPR{}, err
-		}
-
 		model := strings.TrimSpace(req.Model)
 		if model == "" {
 			model = repoconfig.DefaultPRAuthorModel
@@ -74,7 +62,7 @@ func DefaultPRAuthor(agyBin string) func(context.Context, publish.AuthorRequest)
 			Timeout:     prAuthorTimeout,
 			MaxDuration: prAuthorTimeout,
 			SchemaPath:  schemaFile.Name(),
-			Settings:    string(settings),
+			Settings:    agy.NoToolsSettings(),
 			Sandbox:     true,
 		}
 		run, err := runner.RunTurn(pctx, dir, buildPRAuthorPrompt(req), "", prAuthorTimeout, nil)
