@@ -283,25 +283,14 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 			if m.sha == "" {
 				continue
 			}
-			sizeOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "-s", m.sha)
-			if err != nil {
+			if c.between != nil {
+				c.between("metadata-snippet", dir)
+			}
+			data, ok := readSnippetBlob(ctx, env, dir, m.sha)
+			if !ok {
 				if ctx.Err() != nil {
 					return RepoMetadata{}, false
 				}
-				continue
-			}
-			sz, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
-			if err != nil || sz <= 0 || sz > maxSnippetBlobBytes {
-				continue
-			}
-			data, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "blob", m.sha)
-			if err != nil {
-				if ctx.Err() != nil {
-					return RepoMetadata{}, false
-				}
-				continue
-			}
-			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 				continue
 			}
 			snippets = append(snippets, RepoSnippet{
@@ -310,10 +299,23 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 			})
 		}
 	}
-	if ctx.Err() != nil {
-		return RepoMetadata{}, false
-	}
 	return RepoMetadata{Files: files, Snippets: snippets}, true
+}
+
+func readSnippetBlob(ctx context.Context, env []string, dir, sha string) ([]byte, bool) {
+	sizeOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "-s", sha)
+	if err != nil {
+		return nil, false
+	}
+	sz, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
+	if err != nil || sz <= 0 || sz > maxSnippetBlobBytes {
+		return nil, false
+	}
+	data, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "blob", sha)
+	if err != nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return nil, false
+	}
+	return data, true
 }
 
 func validBranchRef(branch string) bool {

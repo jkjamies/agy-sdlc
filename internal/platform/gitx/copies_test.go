@@ -783,6 +783,21 @@ func TestCopiesRepoMetadata(t *testing.T) {
 	}
 	held()
 
+	// Context expiration mid-snippet returns false rather than partial metadata.
+	midCtx, midCancel := context.WithCancel(t.Context())
+	midCopies := Copies{
+		Dir:   c.Dir,
+		Locks: c.Locks,
+		between: func(step, _ string) {
+			if step == "metadata-snippet" {
+				midCancel()
+			}
+		},
+	}
+	if _, ok := midCopies.RepoMetadata(midCtx, cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata with context expired mid-snippet = true, want false")
+	}
+
 	// Non-copy directory at copy path is refused.
 	badCopy := filepath.Join(c.Dir, copyName("file:///not-a-copy")+".git")
 	if err := os.MkdirAll(badCopy, 0o700); err != nil {
