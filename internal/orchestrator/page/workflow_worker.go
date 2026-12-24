@@ -407,10 +407,10 @@ func doneReviewCaption(row Row, lastRun store.Run, hasWorker bool, left *RunLeft
 		if countRoundReviewFixes(left.Rounds, false, 0) > 0 && lastVerdict != "clean after finding triage" {
 			return "fixed"
 		}
-		if containsAnyLower(lastVerdict, "fixed after review") || containsAnyLower(left.Reason, "addressing coderabbit cli findings") {
+		if containsAnyLower(lastVerdict, "fixed after review") || containsAnyLower(left.Reason, "addressing coderabbit cli findings", "post-fix adversarial agy audit was clean") {
 			return "fixed"
 		}
-	} else if containsAnyLower(row.Reason, "addressing coderabbit cli findings") || (hasWorker && lastRun.ReviewFixed && lastRun.ReviewStats.Accepted > 0) {
+	} else if containsAnyLower(row.Reason, "addressing coderabbit cli findings", "post-fix adversarial agy audit was clean") || (hasWorker && lastRun.ReviewFixed && lastRun.ReviewStats.Accepted > 0) {
 		return "fixed"
 	}
 	return "clean"

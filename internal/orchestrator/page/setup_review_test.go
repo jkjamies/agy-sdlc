@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
 )
 
 func TestAPISetupReviewProviderAndReviewModel(t *testing.T) {
@@ -54,7 +56,9 @@ func TestAPISetupReviewProviderAndReviewModel(t *testing.T) {
 		{RepoState{ReviewProvider: "coderabbit", CodeRabbitDeepOff: true}, "coderabbit", "Review: CodeRabbit", "warn", "CodeRabbit: Standard", "warn", true},
 		{RepoState{ReviewProvider: "agy"}, "agy", "Review: AGY", "brand", "Review: Adversarial AGY", "brand", true},
 		{RepoState{ReviewProvider: "off"}, "off", "Review: Off (drafts)", "warn", "CodeRabbit: Off (drafts)", "warn", true},
+		{RepoState{ReviewProvider: "off", CodeRabbitVerify: true}, "off", "Review: Off (drafts)", "warn", "CodeRabbit: Off (drafts)", "warn", true},
 		{RepoState{CodeRabbitOff: true}, "off", "Review: Off (drafts)", "warn", "CodeRabbit: Off (drafts)", "warn", true},
+		{RepoState{CodeRabbitOff: true, CodeRabbitVerify: true}, "off", "Review: Off (drafts)", "warn", "CodeRabbit: Verify only (drafts)", "warn", true},
 		{RepoState{CodeRabbitPROff: true}, "coderabbit", "Review: CodeRabbit", "ok", "CodeRabbit: Deep", "ok", true},
 		{RepoState{CodeRabbitMinSeverity: "major"}, "coderabbit", "Review: CodeRabbit", "ok", "CodeRabbit: Deep", "ok", true},
 	} {
@@ -159,5 +163,26 @@ func TestAPISetupReviewProviderAndReviewModel(t *testing.T) {
 	}, nil)
 	if wM.Code != http.StatusOK || len(sf.agents) != 1 || sf.agents[0].Review != "gemini-4-neon-high" {
 		t.Fatalf("POST agent-model = %d agents=%+v", wM.Code, sf.agents)
+	}
+}
+
+func TestWorkflowWorkerAdversarialAgyCaptions(t *testing.T) {
+	t.Parallel()
+	row := Row{}
+	row.Reason = "every check passed and the post-fix adversarial agy audit was clean"
+	if got := doneReviewCaption(row, store.Run{}, true, nil); got != "fixed" {
+		t.Fatalf("doneReviewCaption(pruned agy post-fix) = %q, want fixed", got)
+	}
+	left := &RunLeft{
+		Reason: "every check passed and the post-fix adversarial agy audit was clean",
+		Rounds: []RoundSummary{{N: 1, Verdict: "1 blocking findings"}, {N: 2, Verdict: "clean"}},
+	}
+	if got := doneReviewCaption(Row{}, store.Run{}, true, left); got != "fixed" {
+		t.Fatalf("doneReviewCaption(left agy post-fix) = %q, want fixed", got)
+	}
+	holdRow := Row{}
+	holdRow.Reason = "every check passed, but the post-fix adversarial agy audit still found 1 blocking issue(s)"
+	if !stoppedAtWorkerReview(holdRow, nil) {
+		t.Fatal("stoppedAtWorkerReview(post-fix agy hold) = false, want true")
 	}
 }

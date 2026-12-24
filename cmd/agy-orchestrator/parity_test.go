@@ -240,6 +240,9 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	must(s.CodeRabbitPR("kodalitywasm", false))
 	must(s.CodeRabbitMinSeverity("kodalitywasm", "major"))
 	must(s.ReviewProvider("kodalitywasm", "agy"))
+	if _, err := s.ReviewProvider("kodalitywasm", ""); err == nil {
+		t.Fatal("page ReviewProvider with empty provider succeeded; want refusal")
+	}
 	if _, err := s.CodeRabbitPR("kodalitywasm", true); err == nil {
 		t.Fatal("page CodeRabbitPR while review_provider=agy succeeded; want refusal")
 	}

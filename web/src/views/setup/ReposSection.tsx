@@ -627,7 +627,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                                 </p>
                               </div>
                               <div
-                                role="radiogroup"
+                                role="group"
                                 aria-label="Review provider"
                                 className="inline-flex rounded-lg border border-[var(--line-strong)] overflow-hidden"
                               >
@@ -643,8 +643,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                                     <button
                                       key={val}
                                       type="button"
-                                      role="radio"
-                                      aria-checked={active}
+                                      aria-pressed={active}
                                       disabled={busyKey !== null}
                                       onClick={() => {
                                         if (active) return;

@@ -537,19 +537,23 @@ describe("SetupWorkspace", () => {
     });
 
     // Switch provider to Adversarial AGY -> hides CodeRabbit options and shows AGY summary.
-    fireEvent.click(screen.getByRole("radio", { name: "Adversarial AGY" }));
+    const agyButton = screen.getByRole("button", { name: "Adversarial AGY" });
+    fireEvent.click(agyButton);
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith("review-provider", { repo: "api", provider: "agy" });
     });
+    expect(agyButton).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("review-provider-agy")).toBeInTheDocument();
     expect(screen.queryByTestId("review-provider-coderabbit")).not.toBeInTheDocument();
     expect(screen.getByText("gemini-4-neon-high")).toBeInTheDocument();
 
     // Switch provider to Off -> shows draft-only notice.
-    fireEvent.click(screen.getByRole("radio", { name: "Off" }));
+    const offButton = screen.getByRole("button", { name: "Off" });
+    fireEvent.click(offButton);
     await waitFor(() => {
       expect(postSpy).toHaveBeenCalledWith("review-provider", { repo: "api", provider: "off" });
     });
+    expect(offButton).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("review-provider-off")).toBeInTheDocument();
 
     // Close drawer and verify Agent models exposes and submits the Review field.

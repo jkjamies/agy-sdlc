@@ -15,7 +15,7 @@ func (e *env) setReviewProvider(repo, rawProvider string) (string, error) {
 		return "", fmt.Errorf("%q can't name a repo", repo)
 	}
 	provider := strings.ToLower(strings.TrimSpace(rawProvider))
-	if !repoconfig.ValidReviewProvider(provider) {
+	if provider == "" || !repoconfig.ValidReviewProvider(provider) {
 		return "", fmt.Errorf("review provider must be coderabbit, agy, or off (got %q)", rawProvider)
 	}
 	_, onDisk := e.findGitHubRepo(repo)

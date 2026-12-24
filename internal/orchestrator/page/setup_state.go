@@ -537,7 +537,7 @@ func (r RepoState) CodeRabbitLabel() string {
 		return "Review: Adversarial AGY"
 	}
 	if r.CodeRabbitOff || r.EffectiveReviewProvider() == "off" {
-		if r.CodeRabbitVerify {
+		if r.CodeRabbitOff && r.CodeRabbitVerify {
 			return "CodeRabbit: Verify only (drafts)"
 		}
 		return "CodeRabbit: Off (drafts)"
