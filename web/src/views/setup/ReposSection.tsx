@@ -44,6 +44,41 @@ function draftFromRepo(r: ApiRepoState): RepoDraft {
   };
 }
 
+type ReviewProvider = "coderabbit" | "agy" | "off";
+
+type RepoDrawerTab = "general" | "review" | "limits" | "uiverify";
+
+type RepoTogglePatch = Partial<
+  Pick<
+    ApiRepoState,
+    | "starred"
+    | "tickets"
+    | "reviewProvider"
+    | "codeRabbitOff"
+    | "codeRabbitDeepOff"
+    | "codeRabbitPrOff"
+    | "codeRabbitMinSeverity"
+    | "codeRabbitVerify"
+  >
+>;
+
+function effectiveReviewProvider(repo: ApiRepoState): ReviewProvider {
+  const raw = (repo.reviewProvider ?? "").trim().toLowerCase();
+  if (raw === "agy" || raw === "off" || raw === "coderabbit") return raw;
+  return repo.codeRabbitOff ? "off" : "coderabbit";
+}
+
+function reviewChipMeta(provider: ReviewProvider): { label: string; className: string } {
+  switch (provider) {
+    case "agy":
+      return { label: "Review: AGY", className: "pill pill-brand" };
+    case "off":
+      return { label: "Review: Off", className: "pill pill-need" };
+    default:
+      return { label: "Review: CodeRabbit", className: "pill pill-done" };
+  }
+}
+
 function accountPillText(repo: ApiRepoState, accountById: Map<string, ApiGitHubAccount>): string {
   const acct = repo.account ? accountById.get(repo.account) : undefined;
   const owner = repo.accountOwner || acct?.owner || "";
@@ -64,22 +99,10 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
   const [bindSelections, setBindSelections] = useState<Record<string, string>>({});
 
   const [drawerRepoName, setDrawerRepoName] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<"general" | "coderabbit" | "limits" | "uiverify">(
-    "general",
-  );
+  const [drawerTab, setDrawerTab] = useState<RepoDrawerTab>("general");
   const [draft, setDraft] = useState<RepoDraft | null>(null);
   const drawerSessionRef = useRef(0);
-  const [toggleOverrides, setToggleOverrides] = useState<
-    Record<
-      string,
-      Partial<
-        Pick<
-          ApiRepoState,
-          "starred" | "tickets" | "codeRabbitOff" | "codeRabbitDeepOff" | "codeRabbitVerify"
-        >
-      >
-    >
-  >({});
+  const [toggleOverrides, setToggleOverrides] = useState<Record<string, RepoTogglePatch>>({});
 
   useEffect(() => {
     setToggleOverrides({});
@@ -138,12 +161,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
     fallbackMsg: string,
     repoOverride?: {
       repo: string;
-      patch: Partial<
-        Pick<
-          ApiRepoState,
-          "starred" | "tickets" | "codeRabbitOff" | "codeRabbitDeepOff" | "codeRabbitVerify"
-        >
-      >;
+      patch: RepoTogglePatch;
     },
   ) => {
     if (busyKey) return;
@@ -165,10 +183,10 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
     }
   };
 
-  const openDrawer = (repo: ApiRepoState) => {
+  const openDrawer = (repo: ApiRepoState, initialTab: RepoDrawerTab = "general") => {
     drawerSessionRef.current += 1;
     setDrawerRepoName(repo.name);
-    setDrawerTab("general");
+    setDrawerTab(initialTab);
     setDraft(draftFromRepo(repo));
   };
 
@@ -411,23 +429,19 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                     />
                     <span>Issues</span>
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-xs text-[var(--muted)]">
-                    <SetupSwitch
-                      checked={!repo.codeRabbitOff}
-                      disabled={busyKey !== null}
-                      label={`CodeRabbit for ${repo.name}`}
-                      onCheckedChange={(on) =>
-                        runAction(
-                          `cr:${repo.name}`,
-                          "coderabbit",
-                          { repo: repo.name, on },
-                          `${repo.name}: CodeRabbit ${on ? "enabled" : "disabled"}.`,
-                          { repo: repo.name, patch: { codeRabbitOff: !on } },
-                        )
-                      }
-                    />
-                    <span>CodeRabbit</span>
-                  </label>
+                  {(() => {
+                    const chip = reviewChipMeta(effectiveReviewProvider(repo));
+                    return (
+                      <button
+                        type="button"
+                        aria-label={`Code review provider for ${repo.name}`}
+                        className={`${chip.className} cursor-pointer hover:opacity-90`}
+                        onClick={() => openDrawer(repo, "review")}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })()}
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -443,7 +457,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
         </ul>
       )}
 
-      {/* 3-Tab Slide-Over Repository Settings Drawer */}
+      {/* Slide-Over Repository Settings Drawer */}
       <Dialog.Root
         open={drawerRepo !== null}
         onOpenChange={(open) => {
@@ -464,7 +478,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                       {drawerRepo.fullName || drawerRepo.name}
                     </Dialog.Title>
                     <Dialog.Description className="text-xs text-[var(--muted)] mt-0.5">
-                      Repository sources, CodeRabbit policy, and run limits.
+                      Repository sources, code review provider, and run limits.
                     </Dialog.Description>
                   </div>
                   <Dialog.Close asChild>
@@ -477,9 +491,7 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                 <div className="flex-1 overflow-y-auto p-5">
                   <Tabs.Root
                     value={drawerTab}
-                    onValueChange={(v) =>
-                      setDrawerTab(v as "general" | "coderabbit" | "limits" | "uiverify")
-                    }
+                    onValueChange={(v) => setDrawerTab(v as RepoDrawerTab)}
                   >
                     <Tabs.List className="flex flex-wrap items-center gap-1.5 border-b border-[var(--line)] pb-2.5 mb-4">
                       <Tabs.Trigger
@@ -489,12 +501,10 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                         General &amp; Sources
                       </Tabs.Trigger>
                       <Tabs.Trigger
-                        value="coderabbit"
-                        className={
-                          drawerTab === "coderabbit" ? "btn btn-sm btn-primary" : "btn btn-sm"
-                        }
+                        value="review"
+                        className={drawerTab === "review" ? "btn btn-sm btn-primary" : "btn btn-sm"}
                       >
-                        CodeRabbit
+                        Code Review
                       </Tabs.Trigger>
                       <Tabs.Trigger
                         value="limits"
@@ -601,77 +611,235 @@ export function ReposSection({ client, setup, onToast, onRefresh }: ReposSection
                       </div>
                     </Tabs.Content>
 
-                    <Tabs.Content value="coderabbit" className="space-y-4">
-                      <div className="surface-card p-3.5 flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs font-semibold">Local CodeRabbit CLI review</div>
-                          <p className="text-[11px] text-[var(--muted)] mt-0.5">
-                            Run CodeRabbit review in the worker before publishing a PR.
-                          </p>
-                        </div>
-                        <SetupSwitch
-                          checked={!drawerRepo.codeRabbitOff}
-                          disabled={busyKey !== null}
-                          label="Local CodeRabbit CLI"
-                          onCheckedChange={(on) =>
-                            runAction(
-                              `cr-drawer:${drawerRepo.name}`,
-                              "coderabbit",
-                              { repo: drawerRepo.name, on },
-                              `CodeRabbit ${on ? "enabled" : "disabled"}.`,
-                              { repo: drawerRepo.name, patch: { codeRabbitOff: !on } },
-                            )
-                          }
-                        />
-                      </div>
+                    <Tabs.Content value="review" className="space-y-4">
+                      {(() => {
+                        const provider = effectiveReviewProvider(drawerRepo);
+                        const activeReviewModel =
+                          setup.agent.review || setup.agent.builtinReview || "gemini-4-neon-high";
+                        return (
+                          <>
+                            <div className="surface-card p-3.5 space-y-2.5">
+                              <div>
+                                <div className="text-xs font-semibold">Review provider</div>
+                                <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                                  Choose how automated code review runs on medium and high-risk
+                                  changes before pull request handoff.
+                                </p>
+                              </div>
+                              <div
+                                role="group"
+                                aria-label="Review provider"
+                                className="inline-flex rounded-lg border border-[var(--line-strong)] overflow-hidden"
+                              >
+                                {(
+                                  [
+                                    ["coderabbit", "CodeRabbit"],
+                                    ["agy", "Adversarial AGY"],
+                                    ["off", "Off"],
+                                  ] as Array<[ReviewProvider, string]>
+                                ).map(([val, label]) => {
+                                  const active = provider === val;
+                                  return (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      aria-pressed={active}
+                                      disabled={busyKey !== null}
+                                      onClick={() => {
+                                        if (active) return;
+                                        runAction(
+                                          `rp:${drawerRepo.name}`,
+                                          "review-provider",
+                                          { repo: drawerRepo.name, provider: val },
+                                          `${drawerRepo.name}: Review provider set to ${label}.`,
+                                          {
+                                            repo: drawerRepo.name,
+                                            patch: {
+                                              reviewProvider: val,
+                                              codeRabbitOff: val === "off",
+                                            },
+                                          },
+                                        );
+                                      }}
+                                      className={
+                                        active
+                                          ? "px-3 py-1.5 text-xs font-semibold bg-[var(--brand)] text-[var(--brand-fg)] cursor-pointer"
+                                          : "px-3 py-1.5 text-xs font-medium bg-[var(--raised)] text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
+                                      }
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
 
-                      <div className="surface-card p-3.5 flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs font-semibold">Deep CLI mode (--deep)</div>
-                          <p className="text-[11px] text-[var(--muted)] mt-0.5">
-                            Use deeper local analysis during worker review passes.
-                          </p>
-                        </div>
-                        <SetupSwitch
-                          checked={!drawerRepo.codeRabbitDeepOff}
-                          disabled={busyKey !== null || drawerRepo.codeRabbitOff}
-                          label="CodeRabbit deep mode"
-                          onCheckedChange={(on) =>
-                            runAction(
-                              `cr-deep:${drawerRepo.name}`,
-                              "coderabbit-deep",
-                              { repo: drawerRepo.name, on },
-                              `CodeRabbit --deep ${on ? "enabled" : "disabled"}.`,
-                              { repo: drawerRepo.name, patch: { codeRabbitDeepOff: !on } },
-                            )
-                          }
-                        />
-                      </div>
+                            {provider === "coderabbit" ? (
+                              <div className="space-y-3" data-testid="review-provider-coderabbit">
+                                <div className="surface-card p-3.5 flex items-center justify-between gap-3">
+                                  <div>
+                                    <div className="text-xs font-semibold">
+                                      Deep CLI mode (--deep)
+                                    </div>
+                                    <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                                      Use CodeRabbit&apos;s full pull-request review policy during
+                                      local worker review passes.
+                                    </p>
+                                  </div>
+                                  <SetupSwitch
+                                    checked={!drawerRepo.codeRabbitDeepOff}
+                                    disabled={busyKey !== null}
+                                    label="CodeRabbit deep mode"
+                                    onCheckedChange={(on) =>
+                                      runAction(
+                                        `cr-deep:${drawerRepo.name}`,
+                                        "coderabbit-deep",
+                                        { repo: drawerRepo.name, on },
+                                        `CodeRabbit --deep ${on ? "enabled" : "disabled"}.`,
+                                        {
+                                          repo: drawerRepo.name,
+                                          patch: { codeRabbitDeepOff: !on },
+                                        },
+                                      )
+                                    }
+                                  />
+                                </div>
 
-                      <div className="surface-card p-3.5 flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs font-semibold">
-                            PR @coderabbitai verify
-                          </div>
-                          <p className="text-[11px] text-[var(--muted)] mt-0.5">
-                            Request a Ready-phase CodeRabbit verification pass on medium/high risk PRs.
-                          </p>
-                        </div>
-                        <SetupSwitch
-                          checked={drawerRepo.codeRabbitVerify}
-                          disabled={busyKey !== null}
-                          label="CodeRabbit PR verify"
-                          onCheckedChange={(on) =>
-                            runAction(
-                              `cr-verify:${drawerRepo.name}`,
-                              "coderabbit-verify",
-                              { repo: drawerRepo.name, on },
-                              `CodeRabbit PR verify ${on ? "enabled" : "disabled"}.`,
-                              { repo: drawerRepo.name, patch: { codeRabbitVerify: on } },
-                            )
-                          }
-                        />
-                      </div>
+                                <div className="surface-card p-3.5 flex items-center justify-between gap-3">
+                                  <div>
+                                    <div className="text-xs font-semibold">
+                                      PR @coderabbitai review
+                                    </div>
+                                    <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                                      Request Ready-phase CodeRabbit PR review on GitHub before
+                                      assigning human reviewers.
+                                    </p>
+                                  </div>
+                                  <SetupSwitch
+                                    checked={!drawerRepo.codeRabbitPrOff}
+                                    disabled={busyKey !== null}
+                                    label="CodeRabbit PR review"
+                                    onCheckedChange={(on) =>
+                                      runAction(
+                                        `cr-pr:${drawerRepo.name}`,
+                                        "coderabbit-pr",
+                                        { repo: drawerRepo.name, on },
+                                        `CodeRabbit PR review ${on ? "enabled" : "disabled"}.`,
+                                        {
+                                          repo: drawerRepo.name,
+                                          patch: { codeRabbitPrOff: !on },
+                                        },
+                                      )
+                                    }
+                                  />
+                                </div>
+
+                                <div className="surface-card p-3.5 flex items-center justify-between gap-3">
+                                  <div>
+                                    <label
+                                      htmlFor="drawer-cr-min-severity"
+                                      className="block text-xs font-semibold"
+                                    >
+                                      Minimum PR thread severity
+                                    </label>
+                                    <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                                      Skip CodeRabbit PR threads tagged below this floor unless
+                                      endorsed by you.
+                                    </p>
+                                  </div>
+                                  <select
+                                    id="drawer-cr-min-severity"
+                                    aria-label="Minimum PR thread severity"
+                                    disabled={busyKey !== null}
+                                    className="field-input py-1 px-2 text-xs"
+                                    value={drawerRepo.codeRabbitMinSeverity ?? ""}
+                                    onChange={(e) => {
+                                      const severity = e.target.value;
+                                      runAction(
+                                        `cr-sev:${drawerRepo.name}`,
+                                        "coderabbit-min-severity",
+                                        { repo: drawerRepo.name, severity: severity || "all" },
+                                        `Updated CodeRabbit min severity.`,
+                                        {
+                                          repo: drawerRepo.name,
+                                          patch: { codeRabbitMinSeverity: severity },
+                                        },
+                                      );
+                                    }}
+                                  >
+                                    <option value="">All actionable</option>
+                                    <option value="minor">Minor &amp; above</option>
+                                    <option value="major">Major &amp; above</option>
+                                    <option value="critical">Critical only</option>
+                                  </select>
+                                </div>
+
+                                <div className="surface-card p-3.5 flex items-center justify-between gap-3">
+                                  <div>
+                                    <div className="text-xs font-semibold">
+                                      PR @coderabbitai verify
+                                    </div>
+                                    <p className="text-[11px] text-[var(--muted)] mt-0.5">
+                                      Request a Ready-phase CodeRabbit verification pass on
+                                      medium/high risk PRs.
+                                    </p>
+                                  </div>
+                                  <SetupSwitch
+                                    checked={drawerRepo.codeRabbitVerify}
+                                    disabled={busyKey !== null}
+                                    label="CodeRabbit PR verify"
+                                    onCheckedChange={(on) =>
+                                      runAction(
+                                        `cr-verify:${drawerRepo.name}`,
+                                        "coderabbit-verify",
+                                        { repo: drawerRepo.name, on },
+                                        `CodeRabbit PR verify ${on ? "enabled" : "disabled"}.`,
+                                        { repo: drawerRepo.name, patch: { codeRabbitVerify: on } },
+                                      )
+                                    }
+                                  />
+                                </div>
+                              </div>
+                            ) : provider === "agy" ? (
+                              <div
+                                className="rounded-lg border border-[var(--line)] bg-[var(--raised)] p-4 space-y-2 text-xs"
+                                data-testid="review-provider-agy"
+                              >
+                                <div className="font-semibold">
+                                  Separate read-only Adversarial AGY review
+                                </div>
+                                <p className="text-[var(--muted)] leading-relaxed">
+                                  Medium and high-risk changes are audited by an isolated,
+                                  read-only headless <code className="font-mono">agy</code> session
+                                  with no shared coding history, followed by at most one bounded
+                                  post-fix delta audit after fixes. CodeRabbit CLI and PR{" "}
+                                  <code className="font-mono">@coderabbitai</code> calls are never
+                                  invoked.
+                                </p>
+                                <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted)]">
+                                  <span>Active review model:</span>
+                                  <span className="pill pill-brand font-mono">
+                                    {activeReviewModel}
+                                  </span>
+                                  <span>(configure in Agent models → Review)</span>
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                className="rounded-lg border border-[var(--line)] bg-[var(--raised)] p-4 space-y-1.5 text-xs"
+                                data-testid="review-provider-off"
+                              >
+                                <div className="font-semibold">Automated code review is off</div>
+                                <p className="text-[var(--muted)] leading-relaxed">
+                                  Changes that pass local repository checks open as draft pull
+                                  requests for manual owner review, with no local review pass and no
+                                  CodeRabbit PR requests.
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </Tabs.Content>
 
                     <Tabs.Content value="limits" className="space-y-3">

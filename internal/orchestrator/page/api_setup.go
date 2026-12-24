@@ -104,10 +104,16 @@ func (p *Page) apiSetupAction(w http.ResponseWriter, r *http.Request, action str
 		p.apiSetupBoolAction(w, r, p.Setup.TeamsOn)
 	case "tickets":
 		p.apiSetupRepoToggleAction(w, r, true, p.Setup.Tickets)
+	case "review-provider":
+		p.apiSetupReviewProviderAction(w, r)
 	case "coderabbit":
 		p.apiSetupRepoToggleAction(w, r, true, p.Setup.CodeRabbit)
 	case "coderabbit-deep":
 		p.apiSetupRepoToggleAction(w, r, true, p.Setup.CodeRabbitDeep)
+	case "coderabbit-pr":
+		p.apiSetupRepoToggleAction(w, r, true, p.Setup.CodeRabbitPR)
+	case "coderabbit-min-severity":
+		p.apiSetupCodeRabbitMinSeverityAction(w, r)
 	case "coderabbit-verify":
 		p.apiSetupRepoToggleAction(w, r, true, p.Setup.CodeRabbitVerify)
 	case "star":
@@ -428,6 +434,34 @@ func (p *Page) apiSetupInferAction(w http.ResponseWriter, r *http.Request) {
 	p.finishAPISetup(w, msg, err)
 }
 
+func (p *Page) apiSetupReviewProviderAction(w http.ResponseWriter, r *http.Request) {
+	var req apiRepoReviewProviderReq
+	if !p.decodeAPIJSON(w, r, maxSetupForm, &req) {
+		return
+	}
+	if p.Setup.ReviewProvider == nil {
+		writeAPIError(w, http.StatusNotFound, "not found")
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.ReviewProvider(strings.TrimSpace(req.Repo), strings.TrimSpace(req.Provider))
+	p.finishAPISetup(w, msg, err)
+}
+
+func (p *Page) apiSetupCodeRabbitMinSeverityAction(w http.ResponseWriter, r *http.Request) {
+	var req apiRepoMinSeverityReq
+	if !p.decodeAPIJSON(w, r, maxSetupForm, &req) {
+		return
+	}
+	if p.Setup.CodeRabbitMinSeverity == nil {
+		writeAPIError(w, http.StatusNotFound, "not found")
+		return
+	}
+	p.longer(w)
+	msg, err := p.Setup.CodeRabbitMinSeverity(strings.TrimSpace(req.Repo), strings.TrimSpace(req.Severity))
+	p.finishAPISetup(w, msg, err)
+}
+
 func (p *Page) apiSetupAgentModelAction(w http.ResponseWriter, r *http.Request) {
 	var req apiAgentModelReq
 	if !p.decodeAPIJSON(w, r, maxSetupForm, &req) {
@@ -438,6 +472,7 @@ func (p *Page) apiSetupAgentModelAction(w http.ResponseWriter, r *http.Request) 
 		Route:    req.Route,
 		Triage:   req.Triage,
 		Plan:     req.Plan,
+		Review:   req.Review,
 		Hydrator: req.Hydrator,
 		Verify:   req.Verify,
 		Rules:    strings.ReplaceAll(req.Rules, "\r\n", "\n"),
@@ -627,44 +662,49 @@ func toAPISetupResponse(now time.Time, st SetupState) apiSetupResponse {
 	for i, it := range ordered {
 		rp := it.RepoState
 		repos[i] = apiRepoState{
-			Order:             it.Order,
-			Name:              plain(rp.Name),
-			CloneURL:          plain(rp.CloneURL),
-			Base:              plain(rp.Base),
-			Account:           plain(rp.Account),
-			AccountOwner:      plain(rp.AccountOwner),
-			FullName:          plain(rp.FullName),
-			Ambiguous:         rp.Ambiguous,
-			NeedsAccount:      rp.NeedsAccount(),
-			SetUp:             rp.SetUp(),
-			OtherSetUp:        rp.OtherSetUp(),
-			BaseSetUp:         rp.BaseSetUp(),
-			Model:             plain(rp.Model),
-			Limits:            plain(rp.Limits),
-			MaxCheckFixes:     plain(rp.MaxCheckFixes),
-			MinorThreshold:    plain(rp.MinorThreshold),
-			MaxTokens:         plain(rp.MaxTokens),
-			MaxDuration:       plain(rp.MaxDuration),
-			SpendTokens:       plain(rp.SpendTokens),
-			SpendReviews:      plain(rp.SpendReviews),
-			Checks:            plainSlice(rp.Checks),
-			Reviewers:         plainSlice(rp.Reviewers),
-			IgnoreChecks:      plainSlice(rp.IgnoreChecks),
-			Tickets:           rp.Tickets,
-			Sandboxed:         rp.Sandboxed,
-			CodeRabbitOff:     rp.CodeRabbitOff,
-			CodeRabbitDeepOff: rp.CodeRabbitDeepOff,
-			CodeRabbitVerify:  rp.CodeRabbitVerify,
-			CustomBase:        rp.CustomBase,
-			Configured:        rp.Configured,
-			Starred:           rp.Starred,
-			Problem:           plain(rp.Problem),
-			SourcesLabel:      plain(rp.SourcesLabel(jiraActive)),
-			SourcesClass:      plain(rp.SourcesClass(jiraActive)),
-			IntakeSummary:     plain(rp.IntakeSummary(jiraActive)),
-			CodeRabbitLabel:   plain(rp.CodeRabbitLabel()),
-			CodeRabbitClass:   plain(rp.CodeRabbitClass()),
-			UIVerify:          toAPIRepoUIVerify(rp.UIVerify),
+			Order:                 it.Order,
+			Name:                  plain(rp.Name),
+			CloneURL:              plain(rp.CloneURL),
+			Base:                  plain(rp.Base),
+			Account:               plain(rp.Account),
+			AccountOwner:          plain(rp.AccountOwner),
+			FullName:              plain(rp.FullName),
+			Ambiguous:             rp.Ambiguous,
+			NeedsAccount:          rp.NeedsAccount(),
+			SetUp:                 rp.SetUp(),
+			OtherSetUp:            rp.OtherSetUp(),
+			BaseSetUp:             rp.BaseSetUp(),
+			Model:                 plain(rp.Model),
+			Limits:                plain(rp.Limits),
+			MaxCheckFixes:         plain(rp.MaxCheckFixes),
+			MinorThreshold:        plain(rp.MinorThreshold),
+			MaxTokens:             plain(rp.MaxTokens),
+			MaxDuration:           plain(rp.MaxDuration),
+			SpendTokens:           plain(rp.SpendTokens),
+			SpendReviews:          plain(rp.SpendReviews),
+			Checks:                plainSlice(rp.Checks),
+			Reviewers:             plainSlice(rp.Reviewers),
+			IgnoreChecks:          plainSlice(rp.IgnoreChecks),
+			Tickets:               rp.Tickets,
+			Sandboxed:             rp.Sandboxed,
+			ReviewProvider:        plain(rp.EffectiveReviewProvider()),
+			CodeRabbitOff:         rp.CodeRabbitOff,
+			CodeRabbitDeepOff:     rp.CodeRabbitDeepOff,
+			CodeRabbitPROff:       rp.CodeRabbitPROff,
+			CodeRabbitMinSeverity: plain(rp.CodeRabbitMinSeverity),
+			CodeRabbitVerify:      rp.CodeRabbitVerify,
+			CustomBase:            rp.CustomBase,
+			Configured:            rp.Configured,
+			Starred:               rp.Starred,
+			Problem:               plain(rp.Problem),
+			SourcesLabel:          plain(rp.SourcesLabel(jiraActive)),
+			SourcesClass:          plain(rp.SourcesClass(jiraActive)),
+			IntakeSummary:         plain(rp.IntakeSummary(jiraActive)),
+			CodeRabbitLabel:       plain(rp.CodeRabbitLabel()),
+			CodeRabbitClass:       plain(rp.CodeRabbitClass()),
+			ReviewLabel:           plain(rp.ReviewLabel()),
+			ReviewClass:           plain(rp.ReviewClass()),
+			UIVerify:              toAPIRepoUIVerify(rp.UIVerify),
 		}
 	}
 	scheds := make([]apiScheduleState, len(st.Schedules))
@@ -700,12 +740,14 @@ func toAPISetupResponse(now time.Time, st SetupState) apiSetupResponse {
 			Route:           plain(st.Agent.Route),
 			Triage:          plain(st.Agent.Triage),
 			Plan:            plain(st.Agent.Plan),
+			Review:          plain(st.Agent.Review),
 			Hydrator:        plain(st.Agent.Hydrator),
 			Verify:          plain(st.Agent.Verify),
 			Builtin:         plain(st.Agent.Builtin),
 			BuiltinRoute:    plain(st.Agent.BuiltinRoute),
 			BuiltinTriage:   plain(st.Agent.BuiltinTriage),
 			BuiltinPlan:     plain(st.Agent.BuiltinPlan),
+			BuiltinReview:   plain(st.Agent.BuiltinReview),
 			BuiltinHydrator: plain(st.Agent.BuiltinHydrator),
 			BuiltinVerify:   plain(st.Agent.BuiltinVerify),
 			Rules:           plain(st.Agent.Rules),

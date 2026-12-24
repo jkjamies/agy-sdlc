@@ -832,8 +832,11 @@ export interface ApiRepoState {
   ignoreChecks: string[];
   tickets: boolean;
   sandboxed: boolean;
+  reviewProvider?: string;
   codeRabbitOff: boolean;
   codeRabbitDeepOff: boolean;
+  codeRabbitPrOff?: boolean;
+  codeRabbitMinSeverity?: string;
   codeRabbitVerify: boolean;
   customBase: boolean;
   configured: boolean;
@@ -844,6 +847,8 @@ export interface ApiRepoState {
   intakeSummary: string;
   codeRabbitLabel: string;
   codeRabbitClass: string;
+  reviewLabel?: string;
+  reviewClass?: string;
   uiVerify?: ApiRepoUIVerify;
 }
 
@@ -876,12 +881,14 @@ export interface ApiAgentModelState {
   route?: string;
   triage?: string;
   plan: string;
+  review?: string;
   hydrator: string;
   verify?: string;
   builtin: string;
   builtinRoute?: string;
   builtinTriage?: string;
   builtinPlan: string;
+  builtinReview?: string;
   builtinHydrator: string;
   builtinVerify?: string;
   rules: string;
