@@ -36,9 +36,10 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner) or
   `ReviewAgent` (type-aliased to `validator.ReviewAgent`; when
   `cfg.EffectiveReviewProvider() == "agy"` and `Reviewer == nil`, `newRunner`
-  constructs `validator.AgyReviewer` with remaining task token budget and
-  `recordReviewUsage` charging `Result.ReviewUsage`, `Result.TotalTokens`,
-  `budgetTokens()`, and live `Progress.Usage`), `UIVerifier`
+  constructs `validator.AgyReviewer` with remaining task token and wall-clock
+  duration budgets (`remainingReviewTokens`, `remainingReviewDuration`) and
+  `recordReviewUsage` charging `Result.ReviewUsage`, `Result.TotalTokens`
+  (including total-only token counts), `budgetTokens()`, and live `Progress.Usage`), `UIVerifier`
   (optional override; defaults to `runnerUIVerifier` adapting
   [verifier](/modules/verifier.md) when `UIVerify.Enabled()` and
   `Task.VerificationPlan != nil`, resolving provider-scoped tools via

@@ -72,22 +72,29 @@ validator verification through typed values.
    Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) dispatch by
    provider:
    - **`"agy"` (`AgyReviewer`, `PassReviewer`, `agy_review.go`, `agy_review_prompt.go`):**
-     pre-stages `StageReviewDiff` before Pass 1, pins `cfg.InstructionFiles`
-     strictly from `base_sha` via `gitx.Repo.Blob` (redacted via `secretscan.RedactLines`
-     before truncation), runs a separate fresh read-only `agy` session
-     (`conversationID: ""`, `agy.ReadOnlySlotSettings`, `agy.ReviewSchema`,
-     bounded by remaining task token budget and `DefaultReviewMaxTokens = 1_000_000`),
-     fails closed on malformed JSON/invalid enum/non-zero exit, filters
-     `pre_existing` and `low`-confidence findings, maps `spec_gaps` and `test_gaps`
-     into `coderabbit.Finding` + NDJSON events, and feeds blocking findings into
-     the coding loop via `Feedback.ReviewWithDiff`. After the coding agent fixes
-     Pass 1 findings and passes checks, runs 1 bounded **post-fix delta audit**
-     (`runPostFixAudit`) staging both `StageReviewDiff(baseSHA..treeSHA)` and
-     `StageReviewDeltaDiff(reviewedTreeSHA..treeSHA)` (`delta-` prefix) along
-     with prior findings and fenced declined rationales (never silently suppressing
-     Pass 2 blocking findings via agent `invalid` verdicts): zero blocking
-     findings finishes `task.ReadyForPR`; remaining blocking findings hold
-     `KindNeedsHuman` with patch; audit errors/incomplete hold `task.Unreviewed`.
+     pre-stages `StageReviewDiff` before Pass 1 (failing closed to `task.Unreviewed`
+     on staging errors), pins `cfg.InstructionFiles` strictly from `base_sha` via
+     `gitx.Repo.TargetBlobs` + `Blob` (regular file blobs `100644`/`100755` only,
+     skipping committed git symlinks, redacted via `secretscan.RedactLines` before
+     truncation), runs a separate fresh read-only `agy` session (`conversationID: ""`,
+     `agy.ReadOnlySlotSettings`, `agy.ReviewSchema`, bounded by remaining task
+     token budget / `DefaultReviewMaxTokens = 1_000_000` and remaining wall-clock
+     `MaxDuration`), fails closed on malformed JSON/invalid enum/non-zero exit
+     (scrubbing/clipping invalid enum values and skipping `reviewsUsed++` on
+     `errReviewNotStarted`), filters `pre_existing` and `low`-confidence findings,
+     maps `spec_gaps` and `test_gaps` into `coderabbit.Finding` + NDJSON events,
+     and feeds blocking findings into the coding loop via `Feedback.ReviewWithDiff`.
+     After the coding agent fixes Pass 1 findings (or modifies the tree after a
+     clean Pass 1 such as a UI-verify fix round, or dismisses Pass 1 findings as
+     `invalid` on `sameTree` or a reverted patch) and passes checks, runs 1
+     bounded **post-fix delta audit** (`runPostFixAudit`) staging both
+     `StageReviewDiff(baseSHA..treeSHA)` and `StageReviewDeltaDiff(reviewedTreeSHA..treeSHA)`
+     (`delta-` prefix, both failing closed on staging errors) along with prior
+     findings and fenced declined rationales (never silently suppressing Pass 2
+     blocking findings via agent `invalid` verdicts, and clearing re-confirmed
+     blocking findings from `declinedFindings`): zero blocking findings finishes
+     `task.ReadyForPR`; remaining blocking findings hold `KindNeedsHuman` with
+     patch; audit errors/incomplete hold `task.Unreviewed`.
    - **`"coderabbit"`:** runs at most 1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
    rate limits and recoverable transient `connection` errors (`TransientError`,
    up to 3 retries with `15s`, `45s`, `90s` backoff tracked independently of

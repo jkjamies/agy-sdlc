@@ -849,7 +849,7 @@ func (v *Validator) reviewPass(ctx context.Context, logName string, pass *AgyRev
 			err error
 		)
 		if v.Reviewer == nil {
-			err = errors.New("reviewer is not configured")
+			err = fmt.Errorf("%w: reviewer is not configured", errReviewNotStarted)
 		} else if pr, ok := v.Reviewer.(PassReviewer); ok && pass != nil {
 			res, err = pr.ReviewPass(ctx, v.Checkout, opts, *pass)
 		} else {
