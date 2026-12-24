@@ -296,15 +296,21 @@ func buildResolvePolicy(ac app.Config, cfg repoconfig.Config, pr resolve.PR, rec
 		CheckMarker:   func(name string) string { return publish.CheckMarker(pr.HeadSHA, name) },
 		CommentMarker: publish.CommentMarker,
 	}
-	// With CodeRabbit enabled, the agent asks CodeRabbit to review each
-	// unreviewed Ready head; with coderabbit_off or coderabbit_pr_off, it
-	// neither asks nor waits on PR review.
-	policy.AskReview = policy.ReviewBot != "" && !cfg.CodeRabbitOff && !cfg.CodeRabbitPROff
+	// With CodeRabbit as the repository's review provider, the agent asks
+	// CodeRabbit to review each unreviewed Ready head unless coderabbit_pr_off
+	// is set; with review_provider "agy" or "off" (or legacy coderabbit_off),
+	// it neither asks nor waits on CodeRabbit PR review.
+	crProvider := cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderCodeRabbit
+	policy.AskReview = policy.ReviewBot != "" && crProvider && !cfg.CodeRabbitPROff
 	policy.MinBotSeverity = cfg.CodeRabbitMinSeverity
-	// CodeRabbit Verify is opt-in per repository and runs once on Ready for
-	// medium/high risk tickets when CodeRabbit is among the review bots.
-	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify
-	// A pull request that holds a change no CodeRabbit review covers stays
+	// CodeRabbit Verify is opt-in per repository and never posts when
+	// review_provider is explicitly "agy" or "off" (legacy coderabbit_off +
+	// coderabbit_verify continues to allow opt-in verify).
+	rawProvider := strings.ToLower(strings.TrimSpace(cfg.ReviewProvider))
+	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify &&
+		rawProvider != repoconfig.ReviewProviderAgy &&
+		rawProvider != repoconfig.ReviewProviderOff
+	// A pull request that holds a change no automated review covers stays
 	// a draft until the owner makes it ready.
 	policy.Held = rec.Unreviewed
 	return policy

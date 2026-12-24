@@ -58,17 +58,44 @@ validator verification through typed values.
    edits while recording tracked held edits in `ProtectedFiles`), disallowed
    symlinks, and added credentials (`secretscan.Baseline`). Failures return
    `KindRetry` with fenced feedback up to `Budget.CheckFixes()`.
-4. **Risk-tiered single-pass CodeRabbit CLI review and triage.** Preserves
-   hold precedence first: returns `task.Unreviewed` when `CodeRabbitOff` is set
-   or `.coderabbit.yaml`/`.yml` was modified (`AlwaysHeld`), and `KindNeedsHuman`
+4. **Risk-tiered automated code review and triage (`EffectiveReviewProvider`).**
+   Preserves hold precedence first: returns `task.Unreviewed` when the effective
+   review provider is `"off"` (explicit `review_provider: "off"` or legacy
+   `coderabbit_off`), or when `review_provider` is `"coderabbit"` and
+   `.coderabbit.yaml`/`.yml` was modified (`AlwaysHeld`), and `KindNeedsHuman`
    on `NoPR` review-held edits. A clean conflict-free base merge where both the
    pre-check and post-check trees equal `CleanTreeSHA` and no bypassed blocking
    findings remain returns `task.ReadyForPR` with `CleanMerge` set. `KindResolve`
-   PR fix rounds skip local CLI review with `ReviewSkippedReason: "resolve"`, and
-   low-risk `KindNew` PR tasks (`!NoPR && Risk == "low"`) skip local CLI review
+   PR fix rounds skip local review with `ReviewSkippedReason: "resolve"`, and
+   low-risk `KindNew` PR tasks (`!NoPR && Risk == "low"`) skip local review
    with `ReviewSkippedReason: "low_risk"`, both finishing `task.ReadyForPR`.
-   Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) run at most
-   1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
+   Medium/high-risk and untriaged `KindNew` tasks (and `NoPR` tasks) dispatch by
+   provider:
+   - **`"agy"` (`AgyReviewer`, `PassReviewer`, `agy_review.go`, `agy_review_prompt.go`):**
+     pre-stages `StageReviewDiff` before Pass 1 (failing closed to `task.Unreviewed`
+     on staging errors), pins `cfg.InstructionFiles` strictly from `base_sha` via
+     `gitx.Repo.TargetBlobs` + `Blob` (regular file blobs `100644`/`100755` only,
+     skipping committed git symlinks, redacted via `secretscan.RedactLines` before
+     truncation), runs a separate fresh read-only `agy` session (`conversationID: ""`,
+     `agy.ReadOnlySlotSettings`, `agy.ReviewSchema`, bounded by remaining task
+     token budget / `DefaultReviewMaxTokens = 1_000_000` and remaining wall-clock
+     `MaxDuration`), fails closed on malformed JSON/invalid enum/non-zero exit
+     (scrubbing/clipping invalid enum values and skipping `reviewsUsed++` on
+     `errReviewNotStarted`), filters `pre_existing` and `low`-confidence findings,
+     maps `spec_gaps` and `test_gaps` into `coderabbit.Finding` + NDJSON events,
+     and feeds blocking findings into the coding loop via `Feedback.ReviewWithDiff`.
+     After the coding agent fixes Pass 1 findings (or modifies the tree after a
+     clean Pass 1 such as a UI-verify fix round, or dismisses Pass 1 findings as
+     `invalid` on `sameTree` or a reverted patch) and passes checks, runs 1
+     bounded **post-fix delta audit** (`runPostFixAudit`) staging both
+     `StageReviewDiff(baseSHA..treeSHA)` and `StageReviewDeltaDiff(reviewedTreeSHA..treeSHA)`
+     (`delta-` prefix, both failing closed on staging errors) along with prior
+     findings and fenced declined rationales (never silently suppressing Pass 2
+     blocking findings via agent `invalid` verdicts, and clearing re-confirmed
+     blocking findings from `declinedFindings`): zero blocking findings finishes
+     `task.ReadyForPR`; remaining blocking findings hold `KindNeedsHuman` with
+     patch; audit errors/incomplete hold `task.Unreviewed`.
+   - **`"coderabbit"`:** runs at most 1 fresh [coderabbit](/modules/coderabbit.md) CLI pass (`Deep: !Config.CodeRabbitDeepOff`, retrying
    rate limits and recoverable transient `connection` errors (`TransientError`,
    up to 3 retries with `15s`, `45s`, `90s` backoff tracked independently of
    rate-limit waits, bounded by remaining `max_duration`, updating

@@ -375,8 +375,8 @@ func parseWait(s string) (time.Duration, bool) {
 	return d, d > 0
 }
 
-// knownSeverities are the severities CodeRabbit documents.
-var knownSeverities = map[string]bool{"critical": true, "major": true, "minor": true, "trivial": true, "info": true, "none": true}
+// knownSeverities are the severities CodeRabbit and adversarial review document.
+var knownSeverities = map[string]bool{"critical": true, "major": true, "minor": true, "nitpick": true, "trivial": true, "info": true, "none": true}
 
 // NormalizedSeverity returns f's trimmed, lowercase severity.
 func (f Finding) NormalizedSeverity() string {

@@ -28,6 +28,7 @@ type AgentModel struct {
 	Route    string      `json:"route,omitempty"`
 	Triage   string      `json:"triage,omitempty"`
 	Plan     string      `json:"plan,omitempty"`
+	Review   string      `json:"review,omitempty"`
 	Hydrator string      `json:"hydrator,omitempty"`
 	Verify   string      `json:"verify,omitempty"`
 	Rules    []ModelRule `json:"rules,omitempty"`
@@ -43,9 +44,10 @@ type ModelRule struct {
 	Model string `json:"model"`
 }
 
-// Validate refuses a default, route model, triage model, plan model, hydrator
-// model, verify model, or rule that names no model agy could run, a kind or
-// risk triage never answers with, or a rule that matches by repo alone.
+// Validate refuses a default, route model, triage model, plan model, review
+// model, hydrator model, verify model, or rule that names no model agy could
+// run, a kind or risk triage never answers with, or a rule that matches by
+// repo alone.
 func (m AgentModel) Validate() error {
 	var errs []error
 	if m.Default != "" && !task.ValidModel(m.Default) {
@@ -59,6 +61,9 @@ func (m AgentModel) Validate() error {
 	}
 	if m.Plan != "" && !task.ValidModel(m.Plan) {
 		errs = append(errs, fmt.Errorf("plan %q isn't a model's name, such as %s", m.Plan, task.DefaultPlanModel))
+	}
+	if m.Review != "" && !task.ValidModel(m.Review) {
+		errs = append(errs, fmt.Errorf("review %q isn't a model's name, such as %s", m.Review, task.DefaultReviewModel))
 	}
 	if m.Hydrator != "" && !task.ValidModel(m.Hydrator) {
 		errs = append(errs, fmt.Errorf("hydrator %q isn't a model's name, such as %s", m.Hydrator, task.DefaultHydratorModel))
@@ -199,6 +204,17 @@ func (m AgentModel) ChoosePlan(rec store.Record, repo repoconfig.Config) (model,
 		return m.Default, "the default"
 	}
 	return task.DefaultPlanModel, "the built-in default"
+}
+
+// ChooseReview picks the model for read-only adversarial agy review passes,
+// defaulting to task.DefaultReviewModel (gemini-4-neon-high) when Review is
+// unset so strong reasoning is preserved even if Default is a faster coding
+// model.
+func (m AgentModel) ChooseReview() (model, why string) {
+	if m.Review != "" {
+		return m.Review, "the review model"
+	}
+	return task.DefaultReviewModel, "the built-in default"
 }
 
 // ChooseHydrator picks the model for headless context hydration passes, and

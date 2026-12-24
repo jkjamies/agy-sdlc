@@ -29,8 +29,8 @@ bounded `lineBuffer`, step usage accumulator), `breadcrumbs.go` (step
 breadcrumb formatting, target relativization, progress emission, scrubbing),
 `denials.go` (`Denials`, `deniedStepTracker`, `finishTracker`,
 `parseDeniedActions`), `model.go` (`Resolve`, `Models`), `schema.go`
-(`ReportSchema`, `ResolveSchema`), and `settings.go` (`ReadOnlySettings*`,
-`NoToolsSettings`, `HydratorSettings*`, `VerifySettings*`, `TreeCommandRules`,
+(`ReportSchema`, `ResolveSchema`, `ReviewSchema`), and `settings.go` (`ReadOnlySettings*`,
+`ReadOnlySlotSettings`, `NoToolsSettings`, `HydratorSettings*`, `VerifySettings*`, `TreeCommandRules`,
 `SlotSettings*`).
 
 The model, the sandbox, the inline `--settings` JSON (`Runner.Settings`) and

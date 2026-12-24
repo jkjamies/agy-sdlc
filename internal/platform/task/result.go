@@ -85,7 +85,9 @@ type Result struct {
 	// ReproSeconds is the total wall-clock seconds spent in bug reproduction.
 	ReproSeconds float64 `json:"repro_seconds,omitempty"`
 	// ReproUsage is the token usage spent by blind bug reproduction turns.
-	ReproUsage    Usage  `json:"repro_usage,omitzero"`
+	ReproUsage Usage `json:"repro_usage,omitzero"`
+	// ReviewUsage is the token usage spent by adversarial agy review turns.
+	ReviewUsage   Usage  `json:"review_usage,omitzero"`
 	TotalTokens   int64  `json:"total_tokens"`
 	Patch         string `json:"patch,omitempty"`          // file name inside the output directory
 	PatchVerified bool   `json:"patch_verified,omitempty"` // whether the saved patch already passed repository checks
@@ -126,7 +128,7 @@ type Result struct {
 }
 
 // Usage returns the sum of clamped non-negative token usage across r.Rounds
-// plus any UI verification or bug reproduction turns.
+// plus any UI verification, bug reproduction, or adversarial review turns.
 func (r Result) Usage() Usage {
 	var total Usage
 	for _, rd := range r.Rounds {
@@ -136,7 +138,7 @@ func (r Result) Usage() Usage {
 		total.Thinking += u.Thinking
 		total.CacheRead += u.CacheRead
 	}
-	for _, extra := range []Usage{r.VerifyUsage.Clamp(), r.ReproUsage.Clamp()} {
+	for _, extra := range []Usage{r.VerifyUsage.Clamp(), r.ReproUsage.Clamp(), r.ReviewUsage.Clamp()} {
 		total.Input += extra.Input
 		total.Output += extra.Output
 		total.Thinking += extra.Thinking

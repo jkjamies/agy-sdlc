@@ -380,7 +380,7 @@ func seconds(s float64) float64 {
 }
 
 const (
-	maxCLIReviewsPerRun     = 1
+	maxCLIReviewsPerRun     = 2
 	maxReviewFindingsPerRun = 1000
 )
 
@@ -405,6 +405,11 @@ func runOf(res task.Result, b task.Budget) store.Run {
 	u.Output += rpu.Output
 	u.Thinking += rpu.Thinking
 	u.CacheRead += rpu.CacheRead
+	rvu := res.ReviewUsage.Clamp()
+	u.Input += rvu.Input
+	u.Output += rvu.Output
+	u.Thinking += rvu.Thinking
+	u.CacheRead += rvu.CacheRead
 	u = clampBudgetUsage(u, spend)
 	reviews := min(max(res.ReviewsUsed, 0), maxCLIReviewsPerRun)
 	var rawRS task.ReviewStats

@@ -188,7 +188,7 @@ func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 		if held, herr := r.base.HeldFiles(ctx, files); herr != nil && o.Publishable() {
 			o, reason = task.Failed, "inspect review-held paths in patch: "+herr.Error()
 		} else {
-			if o == task.ReadyForPR && !r.t.NoPR && repoconfig.IsAlwaysHeld(held) {
+			if o == task.ReadyForPR && !r.t.NoPR && r.cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderCodeRabbit && repoconfig.IsAlwaysHeld(held) {
 				o, reason = task.Unreviewed, "the change modifies CodeRabbit's configuration, so its CLI review is not independent"
 			}
 			r.res.ProtectedFiles = held
@@ -222,7 +222,7 @@ func (r *runner) finishWithPatch(ctx context.Context, end ending) task.Result {
 				o, reason = task.Failed, "inspect review-held paths in patch: "+herr.Error()
 			} else if len(held) > 0 && r.t.NoPR && o.Publishable() {
 				o, reason = task.NeedsHuman, "the patch touches review-held paths that require a pull request: "+validator.ScrubPaths(held)
-			} else if o == task.ReadyForPR {
+			} else if o == task.ReadyForPR && r.cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderCodeRabbit {
 				alwaysHeldPaths := files
 				if r.ws.IsMergeSync() {
 					alwaysHeldPaths = held

@@ -65,3 +65,60 @@ const ResolveSchema = `{
   }
 }
 `
+
+// ReviewSchema is passed to --json-schema for read-only adversarial agy code
+// review turns and post-fix delta audits.
+const ReviewSchema = `{
+  "type": "object",
+  "required": ["summary", "findings"],
+  "properties": {
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "severity", "diff_origin", "confidence", "title", "evidence", "comment"],
+        "properties": {
+          "file": { "type": "string" },
+          "start_line": { "type": "integer" },
+          "end_line": { "type": "integer" },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor", "nitpick"] },
+          "diff_origin": { "type": "string", "enum": ["introduced", "pre_existing"] },
+          "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+          "title": { "type": "string" },
+          "evidence": { "type": "string" },
+          "comment": { "type": "string" },
+          "suggested_fix": { "type": "string" }
+        }
+      }
+    },
+    "spec_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["requirement", "severity", "comment"],
+        "properties": {
+          "requirement": { "type": "string" },
+          "severity": { "type": "string", "enum": ["critical", "major", "minor"] },
+          "comment": { "type": "string" },
+          "suggested_fix": { "type": "string" }
+        }
+      }
+    },
+    "test_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "severity", "comment"],
+        "properties": {
+          "file": { "type": "string" },
+          "severity": { "type": "string", "enum": ["major", "minor"] },
+          "title": { "type": "string" },
+          "comment": { "type": "string" },
+          "suggested_fix": { "type": "string" }
+        }
+      }
+    }
+  }
+}
+`

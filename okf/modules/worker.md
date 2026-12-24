@@ -78,8 +78,13 @@ is a package of its own because no package may import a command
   `<state>/<task-id>/git` readable so `git` and Go VCS stamping inside checks
   continue to work ([seatbelt](/modules/seatbelt.md)). An error from
   `MoreSecrets` fails the task, rather than sandbox it without them. Then
-  [run](/modules/run.md) does the rest. The CodeRabbit CLI gets 40 minutes a
-  review, with its updates switched off. The caller holds the task's lock.
+  [run](/modules/run.md) does the rest. When `cfg.EffectiveReviewProvider()` is
+  `"agy"`, `reviewAgentWithDirs` (`review_agent.go`) builds a separate read-only
+  `agy.Runner` using `agy.ReadOnlySlotSettings`, `slot-<slot>-agy-review.json`
+  (`agy.ReviewSchema`), and `cmp.Or(t.ReviewModel, task.DefaultReviewModel)` on
+  `run.Deps.ReviewAgent` instead of wiring the CodeRabbit CLI; otherwise the
+  CodeRabbit CLI gets 40 minutes a review, with its updates switched off. The
+  caller holds the task's lock.
 - **`StopSignals()`** are the signals both commands stop on: Ctrl-C,
   SIGTERM, and SIGHUP, as a closing terminal sends, unless it is ignored,
   as under nohup. Left to its default, SIGHUP would end a command at once,

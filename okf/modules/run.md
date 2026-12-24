@@ -33,7 +33,13 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   error is non-nil only when `result.json` itself cannot be written; every
   other problem becomes a `task.Outcome`.
 - **`Deps` and `DefaultDeps`:** inject the external effects—`Agent` (`agy` turn
-  runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner), `UIVerifier`
+  runner and `/model` resolver), `Reviewer` (CodeRabbit CLI runner) or
+  `ReviewAgent` (type-aliased to `validator.ReviewAgent`; when
+  `cfg.EffectiveReviewProvider() == "agy"` and `Reviewer == nil`, `newRunner`
+  constructs `validator.AgyReviewer` with remaining task token and wall-clock
+  duration budgets (`remainingReviewTokens`, `remainingReviewDuration`) and
+  `recordReviewUsage` charging `Result.ReviewUsage`, `Result.TotalTokens`
+  (including total-only token counts), `budgetTokens()`, and live `Progress.Usage`), `UIVerifier`
   (optional override; defaults to `runnerUIVerifier` adapting
   [verifier](/modules/verifier.md) when `UIVerify.Enabled()` and
   `Task.VerificationPlan != nil`, resolving provider-scoped tools via
@@ -50,8 +56,9 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   `Sleep`, `UnsandboxedAgent`, and task-scoped read-only staging directories:
   - `DiffDir` (`MakeDiffDir`, ensured and cleaned on exit via
     `Workspace.EnsureDiffDir`, wired via `Workspace.StageReviewDiff` onto
-    `Validator.StageReviewDiff` for base-sync/seed merge diffs and `0400`
-    rename/copy-aware review diffs);
+    `Validator.StageReviewDiff` and `Workspace.StageReviewDeltaDiff` onto
+    `Validator.StageReviewDeltaDiff` for base-sync/seed merge diffs, `0400`
+    `review-` diffs, and separate `0400` `delta-` post-fix audit diffs);
   - `LogDir` (`MakeLogDir`, staging truncated setup/check logs, checkpoint
     `seed-check.log`, and oversized `KindResolve` check outputs and owner
     comments as `0600` fenced files);

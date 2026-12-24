@@ -74,9 +74,11 @@ one by hand ([examples/tasks](https://github.com/jkjamies/agy-sdlc/tree/main/exa
   repo config, then `DefaultModel`, `gemini-helium-high` (while
   `DefaultRouteModel`, `gemini-helium-high`, `DefaultTriageModel`,
   `gemini-4-neon-high`, `DefaultPlanModel`, `gemini-4-neon-high`,
+  `DefaultReviewModel`, `gemini-4-neon-high`,
   `DefaultHydratorModel`, `gemini-helium-high`, and `DefaultVerifyModel`,
-  `gemini-helium-high`, serve as built-in routing, triage, planning, hydrator,
-  and UI verifier defaults).
+  `gemini-helium-high`, serve as built-in routing, triage, planning, adversarial
+  review (`Task.ReviewModel`, with `Result.ReviewUsage` included in
+  `Result.Usage()`), hydrator, and UI verifier defaults).
   A model's name is letters, digits, `.`, `_` and `-`, starting with a letter
   or a digit, so agy can't read it as a flag: `ValidModel` says whether one is.
 - **`budget.max_check_fixes`:** consecutive check-repair turns allowed in each

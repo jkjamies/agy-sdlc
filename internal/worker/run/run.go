@@ -33,6 +33,9 @@ type Agent = turn.Agent
 // commit and opts.Env passes environment overrides such as GIT_DIR.
 type Reviewer = validator.Reviewer
 
+// ReviewAgent runs one headless read-only agy turn for adversarial code review.
+type ReviewAgent = validator.ReviewAgent
+
 // ThreadReminder follows every fix-round prompt in a resolve task, so the
 // final answer covers every thread, check, and comment rather than only the
 // round's work.
@@ -46,6 +49,7 @@ var SyncReminder = turn.SyncReminder
 type Deps struct {
 	Agent        Agent
 	Reviewer     Reviewer
+	ReviewAgent  ReviewAgent
 	UIVerifier   validator.UIVerifier
 	UIReproducer UIReproducer
 	// VerifierConfig holds global UI verifier defaults (MCP server, tool
@@ -267,18 +271,32 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 		}
 		r.uiCloser = rv.Close
 	}
+	reviewer := d.Reviewer
+	if reviewer == nil && cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderAgy && d.ReviewAgent != nil {
+		reviewer = &validator.AgyReviewer{
+			Agent:       d.ReviewAgent,
+			Repo:        repo,
+			Task:        t,
+			Config:      cfg,
+			Fence:       d.Fence,
+			MaxTokens:   r.remainingReviewTokens,
+			MaxDuration: r.remainingReviewDuration,
+			OnUsage:     r.recordReviewUsage,
+		}
+	}
 	r.val = &validator.Validator{
-		Task:            t,
-		Config:          cfg,
-		Repo:            repo,
-		Checkout:        p.Checkout,
-		StartedAt:       started,
-		Baseline:        r.base,
-		Reviewer:        d.Reviewer,
-		UIVerifier:      uiVerifier,
-		Exec:            r.ws.Exec,
-		StageLocalLog:   r.ws.StageLocalLog,
-		StageReviewDiff: r.ws.StageReviewDiff,
+		Task:                 t,
+		Config:               cfg,
+		Repo:                 repo,
+		Checkout:             p.Checkout,
+		StartedAt:            started,
+		Baseline:             r.base,
+		Reviewer:             reviewer,
+		UIVerifier:           uiVerifier,
+		Exec:                 r.ws.Exec,
+		StageLocalLog:        r.ws.StageLocalLog,
+		StageReviewDiff:      r.ws.StageReviewDiff,
+		StageReviewDeltaDiff: r.ws.StageReviewDeltaDiff,
 		StageVerifyFeedback: func(res uiverify.Result) []string {
 			return workspace.StageVerifyScreenshots(filepath.Join(r.p.Out, "verify"), d.VerifyStageDir, res)
 		},
@@ -720,9 +738,37 @@ func (r *runner) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func (r *runner) recordReviewUsage(u agy.Usage) {
+	clamped := turn.ClampUsage(u)
+	cu := turn.TaskUsageFromAgy(clamped)
+	if cu == (task.Usage{}) {
+		if clamped.TotalTokens <= 0 {
+			return
+		}
+		r.progMu.Lock()
+		r.res.TotalTokens += clamped.TotalTokens
+		r.totalOnlyTokens += clamped.TotalTokens
+		r.progMu.Unlock()
+		return
+	}
+	r.progMu.Lock()
+	r.res.ReviewUsage = turn.AddTaskUsage(r.res.ReviewUsage, cu)
+	r.res.TotalTokens += cu.Input + cu.Output
+	r.progMu.Unlock()
+}
+
+func (r *runner) remainingReviewTokens() int64 {
+	return r.t.Budget.Tokens() - r.budgetTokens()
+}
+
+func (r *runner) remainingReviewDuration() time.Duration {
+	return r.t.Budget.Duration() - r.d.Now().Sub(r.res.StartedAt)
+}
+
 func (r *runner) budgetTokens() int64 {
 	r.progMu.Lock()
-	combined := turn.AddTaskUsage(r.runUsage, turn.AddTaskUsage(r.res.VerifyUsage, r.res.ReproUsage))
+	extra := turn.AddTaskUsage(r.res.VerifyUsage, turn.AddTaskUsage(r.res.ReproUsage, r.res.ReviewUsage))
+	combined := turn.AddTaskUsage(r.runUsage, extra)
 	totalOnly := r.totalOnlyTokens
 	r.progMu.Unlock()
 	return combined.BudgetTokens() + totalOnly

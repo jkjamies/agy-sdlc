@@ -21,7 +21,7 @@ func TestReviewStatsTelemetryAccountingAndDedup(t *testing.T) {
 		res := task.Result{
 			TaskID:      "KW-12",
 			Outcome:     task.ReadyForPR,
-			ReviewsUsed: 2,
+			ReviewsUsed: 5,
 			ReviewStats: &task.ReviewStats{
 				CLIReviews: 99,
 				PRReviews:  50,
@@ -36,7 +36,7 @@ func TestReviewStatsTelemetryAccountingAndDedup(t *testing.T) {
 		}
 		got := runOf(res, task.Budget{MaxTokens: 1000})
 		want := task.ReviewStats{
-			CLIReviews: 1,
+			CLIReviews: maxCLIReviewsPerRun,
 			PRReviews:  0,
 			Critical:   0,
 			Major:      1000,

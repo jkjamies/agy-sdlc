@@ -1303,6 +1303,24 @@ func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAske
 	if p, err := PlanRoundWith(context.Background(), acNoBot, cfgNoBot, dirsNoBot, 7, RoundOptions{Risk: "high"}); err != nil || p.Asked || !p.Promoted {
 		t.Fatalf("without coderabbitai[bot] = %+v, %v; want immediate Step 2 handoff without asks", p, err)
 	}
+
+	// 5. With review_provider "agy" or "off", Ready never posts @coderabbitai review or verify
+	// even if CodeRabbitVerify is set.
+	for _, prov := range []string{repoconfig.ReviewProviderAgy, repoconfig.ReviewProviderOff} {
+		fProv := &fakeGitHub{t: t, pr: readyOnGitHub()}
+		acProv, cfgProv, dirsProv := appOn(t, fProv)
+		cfgProv.ReviewProvider = prov
+		cfgProv.CodeRabbitVerify = true
+		p, err := PlanRoundWith(context.Background(), acProv, cfgProv, dirsProv, 7, RoundOptions{Risk: "high"})
+		if err != nil || p.Asked || p.Decision.Ask || p.Decision.AskVerify || !p.Promoted {
+			t.Fatalf("review_provider=%q Ready = %+v, %v; want immediate handoff with zero CodeRabbit asks", prov, p, err)
+		}
+		for _, body := range fProv.commentBodies() {
+			if strings.Contains(body, "@coderabbitai") {
+				t.Fatalf("review_provider=%q posted CodeRabbit trigger %q; want none", prov, body)
+			}
+		}
+	}
 }
 
 func TestAStep2HandOffFailureRetriesCleanlyWithoutDuplicateNotes(t *testing.T) {
@@ -3098,5 +3116,20 @@ func TestCodeRabbitPROffAndMinSeverityInPlanRound(t *testing.T) {
 	prFiltered["reviewThreads"] = map[string]any{"totalCount": 4, "nodes": nodes}
 	if p, err := PlanRound(context.Background(), acF, cfgF, dirsF, 7); err != nil || p.Task == nil || len(p.Decision.Threads) != 1 || p.Decision.Threads[0].ID != "PRRT_maj" {
 		t.Fatalf("PlanRound(min_severity=major, with major thread) = %+v, %v; want only PRRT_maj", p, err)
+	}
+
+	// 3. Case-insensitive review_provider="AGY" suppresses both @coderabbitai review
+	//    and @coderabbitai verify even when coderabbit_verify=true.
+	fAgy := &fakeGitHub{t: t, pr: readyOnGitHub()}
+	acA, cfgA, dirsA := appOn(t, fAgy)
+	cfgA.ReviewProvider = "  AGY  "
+	cfgA.CodeRabbitVerify = true
+	if p, err := PlanRoundWith(context.Background(), acA, cfgA, dirsA, 7, RoundOptions{Risk: "medium"}); err != nil || p.Asked || !p.Promoted || p.Decision.Ask || p.Decision.AskVerify {
+		t.Fatalf("Ready (review_provider=AGY, verify=true) = %+v, %v; want immediate promotion with no CodeRabbit asks", p, err)
+	}
+	for _, body := range fAgy.commentBodies() {
+		if strings.Contains(body, "@coderabbitai") {
+			t.Fatalf("Ready (review_provider=AGY) posted unexpected @coderabbitai comment = %q", body)
+		}
 	}
 }

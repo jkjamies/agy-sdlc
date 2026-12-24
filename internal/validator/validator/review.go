@@ -26,6 +26,7 @@ import (
 )
 
 func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
+	provider := v.Config.EffectiveReviewProvider()
 	if v.reviewsUsed >= 1 {
 		if v.unreviewedReason != "" {
 			round.Verdict = "checks passed (review unverified)"
@@ -34,6 +35,10 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if len(v.reviewedPatch) > 0 && bytes.Equal(patch, v.reviewedPatch) {
 			v.fixedFindings = nil
 			if v.pendingSettled(v.reviewedFindings) {
+				if provider == repoconfig.ReviewProviderAgy && !v.postFixAudited && v.hasDeclinedPending(v.reviewedFindings) {
+					v.postFixAudited = true
+					return v.runPostFixAudit(ctx, round, patch, files, treeSHA)
+				}
 				return v.finishVerified(ctx, round, patch, files, true)
 			}
 			round.Verdict = "findings left unaddressed"
@@ -46,15 +51,43 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 				Reason:      "the agent reverted its post-review changes back to the pre-review tree",
 			}
 		}
+		if provider == repoconfig.ReviewProviderAgy && !v.postFixAudited {
+			v.postFixAudited = true
+			return v.runPostFixAudit(ctx, round, patch, files, treeSHA)
+		}
 		v.postFixChecksPassed = true
 		return v.finishVerified(ctx, round, patch, files, false)
 	}
 
 	preDigests := v.preReviewDigests(files)
+	var preStagedDiff *gitx.ReviewDiff
+	var pass *AgyReviewPass
+	if provider == repoconfig.ReviewProviderAgy {
+		if v.StageReviewDiff != nil && treeSHA != "" {
+			stagedDiff, serr := v.StageReviewDiff(ctx, v.reviewBaseSHA(), treeSHA)
+			if ctx.Err() != nil {
+				return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
+			}
+			if serr != nil {
+				round.Verdict = "review diff staging failed"
+				reason := "every check passed, but staging the diff for adversarial agy review failed: " + serr.Error()
+				v.unreviewedReason = reason
+				return unreviewed(reason, patch, files)
+			}
+			if len(stagedDiff.Chunks) > 0 {
+				preStagedDiff = &stagedDiff
+			}
+		}
+		pass = &AgyReviewPass{
+			BaseSHA:   v.reviewBaseSHA(),
+			Files:     files,
+			StageDiff: preStagedDiff,
+		}
+	}
 
 	logName := fmt.Sprintf("review-%d.ndjson", round.N)
 	started := v.now()
-	review, err := v.review(ctx, logName)
+	review, err := v.reviewPass(ctx, logName, pass)
 	took := max(v.now().Sub(started).Seconds(), 0)
 	v.reviewSeconds += took
 	summary := &task.Review{Log: layout.LogsDir + "/" + logName, Seconds: took}
@@ -64,17 +97,18 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	if err != nil && ctx.Err() != nil {
 		return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 	}
-	if _, refused := review.RateLimited(); !refused && !review.TransientError() {
+	if _, refused := review.RateLimited(); !refused && !review.TransientError() && !errors.Is(err, errReviewNotStarted) {
 		v.reviewsUsed++
 	}
 
-	moved := "the working tree changed after the checks, while the CodeRabbit review was trying to run, so nothing covers the change"
+	label := v.reviewProviderLabel()
+	moved := "the working tree changed after the checks, while the " + label + " review was trying to run, so nothing covers the change"
 	if err != nil {
 		round.Verdict = "review failed to run"
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		reason := "every check passed, but the CodeRabbit review failed to run: " + err.Error()
+		reason := "every check passed, but the " + label + " review failed to run: " + err.Error()
 		v.unreviewedReason = reason
 		return unreviewed(reason, patch, files)
 	}
@@ -84,7 +118,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if end := v.settled(ctx, round, patch, moved); end != nil {
 			return *end
 		}
-		reason := "every check passed, but the CodeRabbit review didn't finish: " + why
+		reason := "every check passed, but the " + label + " review didn't finish: " + why
 		v.unreviewedReason = reason
 		return unreviewed(reason, patch, files)
 	}
@@ -96,7 +130,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	shouldFix := len(activeBlocking) > 0 || (minorThreshold > 0 && len(activeMinors) >= minorThreshold)
 	summary.Clean = !shouldFix && !v.hasBypassedBlocking()
 
-	reviewMoved := "the working tree changed while CodeRabbit was reviewing it, so the review doesn't cover the change"
+	reviewMoved := "the working tree changed while " + label + " was reviewing it, so the review doesn't cover the change"
 	if end := v.settled(ctx, round, patch, reviewMoved); end != nil {
 		return *end
 	}
@@ -104,6 +138,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		round.Verdict = "tree changed during review"
 		return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: reviewMoved}
 	}
+	v.reviewedTreeSHA = treeSHA
 	if !shouldFix {
 		return v.finishVerified(ctx, round, patch, files, false)
 	}
@@ -120,8 +155,8 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	v.recordActionableFindings(toFix)
 	round.Verdict = reviewVerdict(len(fixBlocking), len(fixMinors))
 	v.checkFixes = 0
-	var reviewDiff *gitx.ReviewDiff
-	if v.StageReviewDiff != nil && treeSHA != "" {
+	reviewDiff := preStagedDiff
+	if reviewDiff == nil && v.StageReviewDiff != nil && treeSHA != "" {
 		stagedDiff, serr := v.StageReviewDiff(ctx, v.reviewBaseSHA(), treeSHA)
 		if ctx.Err() != nil {
 			return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
@@ -132,7 +167,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	}
 	numbered := NumberFindings(toFix)
 	v.verifiedPatch, v.verifiedFiles, v.pendingFindings = patch, files, numbered
-	v.reviewedPatch, v.reviewedFindings = patch, numbered
+	v.reviewedPatch, v.reviewedTreeSHA, v.reviewedFindings = patch, treeSHA, numbered
 	return Outcome{
 		Kind:        KindRetry,
 		Feedback:    v.feedback().ReviewWithDiff(numbered, reviewDiff),
@@ -592,6 +627,8 @@ func (v *Validator) collectBypassed() []task.BypassedFinding {
 }
 
 func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch []byte, files []string, fromTriage bool) Outcome {
+	provider := v.Config.EffectiveReviewProvider()
+	label := v.reviewProviderLabel()
 	held, herr := v.Baseline.HeldFiles(ctx, files)
 	if herr != nil {
 		held = v.Baseline.MatchHeld(files)
@@ -607,7 +644,7 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 			Files:       files,
 		}
 	}
-	if repoconfig.IsAlwaysHeld(held) {
+	if provider == repoconfig.ReviewProviderCodeRabbit && repoconfig.IsAlwaysHeld(held) {
 		round.Verdict = "modified review configuration"
 		return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
 	}
@@ -617,7 +654,7 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 			return Outcome{
 				Kind:        KindNeedsHuman,
 				TaskOutcome: task.NeedsHuman,
-				Reason:      "every check passed, but bypassed blocking CodeRabbit findings require manual review",
+				Reason:      "every check passed, but bypassed blocking " + label + " findings require manual review",
 				WithPatch:   true,
 				Patch:       patch,
 				Files:       files,
@@ -627,7 +664,7 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 		return Outcome{
 			Kind:        KindPass,
 			TaskOutcome: task.ReadyForPR,
-			Reason:      "every check passed; bypassed CodeRabbit findings need manual owner review on the draft pull request",
+			Reason:      "every check passed; bypassed " + label + " findings need manual owner review on the draft pull request",
 			WithPatch:   true,
 			Patch:       patch,
 			Files:       files,
@@ -635,9 +672,14 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 	}
 	if v.postFixChecksPassed {
 		round.Verdict = "fixed after review"
-		reason := "every check passed after addressing CodeRabbit CLI findings; pending pull request review confirmation"
-		if v.Task.NoPR {
+		var reason string
+		switch {
+		case provider == repoconfig.ReviewProviderAgy:
+			reason = "every check passed and the post-fix adversarial agy audit was clean"
+		case v.Task.NoPR:
 			reason = "every check passed after addressing CodeRabbit CLI findings"
+		default:
+			reason = "every check passed after addressing CodeRabbit CLI findings; pending pull request review confirmation"
 		}
 		return Outcome{
 			Kind:        KindPass,
@@ -655,7 +697,7 @@ func (v *Validator) finishVerified(ctx context.Context, round *task.Round, patch
 	return Outcome{
 		Kind:        KindPass,
 		TaskOutcome: task.ReadyForPR,
-		Reason:      "every check passed and the CodeRabbit review was clean",
+		Reason:      "every check passed and the " + label + " review was clean",
 		WithPatch:   true,
 		Patch:       patch,
 		Files:       files,
@@ -760,6 +802,10 @@ func isJSONObjectLine(line string) bool {
 }
 
 func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Result, error) {
+	return v.reviewPass(ctx, logName, nil)
+}
+
+func (v *Validator) reviewPass(ctx context.Context, logName string, pass *AgyReviewPass) (coderabbit.Result, error) {
 	var fileWriter io.Writer
 	if v.OpenLog != nil {
 		if reviewFile, ferr := v.OpenLog(logName); ferr == nil {
@@ -798,7 +844,17 @@ func (v *Validator) review(ctx context.Context, logName string) (coderabbit.Resu
 				}
 			},
 		}
-		res, err := v.Reviewer.ReviewWith(ctx, v.Checkout, opts)
+		var (
+			res coderabbit.Result
+			err error
+		)
+		if v.Reviewer == nil {
+			err = fmt.Errorf("%w: reviewer is not configured", errReviewNotStarted)
+		} else if pr, ok := v.Reviewer.(PassReviewer); ok && pass != nil {
+			res, err = pr.ReviewPass(ctx, v.Checkout, opts, *pass)
+		} else {
+			res, err = v.Reviewer.ReviewWith(ctx, v.Checkout, opts)
+		}
 		if sw.wrote {
 			_ = sw.Flush()
 		} else if len(res.Raw) > 0 && fileWriter != nil {

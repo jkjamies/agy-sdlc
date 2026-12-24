@@ -34,6 +34,7 @@ type RepoOverride struct {
 	InstructionFiles      []string                   `json:"instruction_files,omitempty"`
 	ProtectedPaths        []string                   `json:"protected_paths,omitempty"`
 	BlockingSeverities    []string                   `json:"blocking_severities,omitempty"`
+	ReviewProvider        string                     `json:"review_provider,omitempty"`
 	CodeRabbitOff         bool                       `json:"coderabbit_off,omitempty"`
 	CodeRabbitDeepOff     bool                       `json:"coderabbit_deep_off,omitempty"`
 	CodeRabbitVerify      bool                       `json:"coderabbit_verify,omitempty"`
@@ -109,7 +110,12 @@ func (g RepoOverride) HasBaseSettings() bool {
 // IsSetUp reports whether g carries any setup, checks, or owner override beyond
 // its synced clone_url, base_branch, Off, and Starred fields.
 func (g RepoOverride) IsSetUp() bool {
-	return g.CodeRabbitOff || g.CodeRabbitDeepOff || g.CodeRabbitVerify || g.CodeRabbitPROff || g.CodeRabbitMinSeverity != "" || g.HasBaseSettings()
+	return g.ReviewProvider != "" || g.CodeRabbitOff || g.CodeRabbitDeepOff || g.CodeRabbitVerify || g.CodeRabbitPROff || g.CodeRabbitMinSeverity != "" || g.HasBaseSettings()
+}
+
+// EffectiveReviewProvider returns the resolved automated review provider for g.
+func (g RepoOverride) EffectiveReviewProvider() string {
+	return (repoconfig.Config{ReviewProvider: g.ReviewProvider, CodeRabbitOff: g.CodeRabbitOff}).EffectiveReviewProvider()
 }
 
 // Validate checks that g's fields are well-formed.
@@ -174,6 +180,9 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 	}
 	if len(g.BlockingSeverities) > 0 {
 		cfg.BlockingSeverities = g.BlockingSeverities
+	}
+	if g.ReviewProvider != "" {
+		cfg.ReviewProvider = g.ReviewProvider
 	}
 	cfg.CodeRabbitOff = g.CodeRabbitOff
 	cfg.CodeRabbitDeepOff = g.CodeRabbitDeepOff
