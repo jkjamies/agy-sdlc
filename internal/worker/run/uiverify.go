@@ -3,6 +3,7 @@ package run
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,17 +31,18 @@ func MakeVerifyDir() (string, error) {
 // and closing it (shutting down the simulator/emulator only if booted by the
 // harness) when the task run finishes.
 type runnerUIVerifier struct {
-	t          task.Task
-	cfg        repoconfig.Config
-	global     uiverify.GlobalConfig
-	checkout   string
-	outDir     string
-	lockDir    string
-	stateRoot  string
-	workRoot   string
-	contextDir string
-	sandbox    bool
-	fence      func(label string) string
+	t               task.Task
+	cfg             repoconfig.Config
+	global          uiverify.GlobalConfig
+	checkout        string
+	outDir          string
+	lockDir         string
+	stateRoot       string
+	workRoot        string
+	contextDir      string
+	sandbox         bool
+	sandboxChecksFn func([]string) ([]string, error)
+	fence           func(label string) string
 
 	openSessionFn func(context.Context, driver.SessionConfig) (*driver.Session, error)
 	verifyFn      func(context.Context, verifier.Request) (verifier.Response, error)
@@ -144,6 +146,7 @@ func (u *runnerUIVerifier) VerifyUI(ctx context.Context, req validator.UIVerifyR
 			Teardown:       uv.Teardown,
 			Env:            u.cfg.Env,
 			Timeout:        timeout,
+			Sandbox:        u.targetSandbox(),
 		},
 	})
 	if err != nil {
@@ -198,6 +201,18 @@ func (u *runnerUIVerifier) Close(ctx context.Context) {
 	if sess != nil {
 		_ = sess.Close(ctx)
 	}
+}
+
+func (u *runnerUIVerifier) targetSandbox() func([]string) ([]string, error) {
+	if !u.cfg.SandboxChecks {
+		return nil
+	}
+	if u.sandboxChecksFn == nil {
+		return func([]string) ([]string, error) {
+			return nil, errors.New("the repo config asks for sandbox_checks, and the Seatbelt sandbox is macOS's alone")
+		}
+	}
+	return u.sandboxChecksFn
 }
 
 func (u *runnerUIVerifier) effectiveTools(uv *repoconfig.UIVerifyConfig) []string {

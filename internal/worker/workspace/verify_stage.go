@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/layout"
@@ -289,8 +290,28 @@ func formatNetDiagLine(kind string, n verifyNetEntry) string {
 	return kind + ": " + strings.Join(parts, " ")
 }
 
+func openRootDir(root *os.Root, name string) (*os.File, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", name)
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	got, err := f.Stat()
+	if err != nil || !got.IsDir() || !os.SameFile(info, got) {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s changed while it was opened", name)
+	}
+	return f, nil
+}
+
 func readStartLogsSummary(root *os.Root) string {
-	logsDir, err := root.Open(layout.LogsDir)
+	logsDir, err := openRootDir(root, layout.LogsDir)
 	if err != nil {
 		return ""
 	}

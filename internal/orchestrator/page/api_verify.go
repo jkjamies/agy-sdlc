@@ -433,8 +433,12 @@ func toAPIVerificationPlan(plan *uiverify.Plan) *apiVerificationPlan {
 	}
 }
 
+func validSafeArtifactPath(rel string) bool {
+	return uiverify.ValidArtifactRelPath(rel) && len(secretscan.Found(rel)) == 0
+}
+
 func (p *Page) verifyMediaURL(recordID, relPath string) string {
-	if !uiverify.ValidArtifactRelPath(relPath) {
+	if !validSafeArtifactPath(relPath) {
 		return ""
 	}
 	segs := strings.Split(relPath, "/")
@@ -449,7 +453,7 @@ func (p *Page) toAPIVerificationResult(recordID string, res *uiverify.Result) *a
 	for _, c := range res.Criteria {
 		ev := make([]string, 0, len(c.EvidenceFiles))
 		for _, f := range c.EvidenceFiles {
-			if uiverify.ValidArtifactRelPath(f) {
+			if validSafeArtifactPath(f) {
 				ev = append(ev, plain(f))
 			}
 		}
@@ -524,7 +528,7 @@ func (p *Page) apiVerifyMedia(w http.ResponseWriter, r *http.Request, id, relPat
 }
 
 func (p *Page) apiConfinedMedia(w http.ResponseWriter, r *http.Request, id, relPath string, dirFor func(Row) string, label string) {
-	if !uiverify.ValidArtifactRelPath(relPath) {
+	if !validSafeArtifactPath(relPath) {
 		writeAPIError(w, http.StatusBadRequest, "invalid artifact path")
 		return
 	}

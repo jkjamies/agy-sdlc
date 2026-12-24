@@ -103,6 +103,7 @@ func (u *runnerUIVerifier) ReproduceUI(ctx context.Context, baseSHA string) (UIR
 			Teardown:       uv.Teardown,
 			Env:            u.cfg.Env,
 			Timeout:        timeout,
+			Sandbox:        u.targetSandbox(),
 		},
 	})
 	if err != nil {
@@ -219,16 +220,17 @@ func newRunnerUIVerifier(t task.Task, cfg repoconfig.Config, p layout.Paths, d D
 	stateRoot := filepath.Dir(filepath.Dir(p.Out))
 	workRoot := filepath.Dir(filepath.Dir(p.Checkout))
 	return &runnerUIVerifier{
-		t:          t,
-		cfg:        cfg,
-		global:     global,
-		checkout:   p.Checkout,
-		outDir:     p.Out,
-		lockDir:    filepath.Join(stateRoot, layout.LocksDir),
-		stateRoot:  stateRoot,
-		workRoot:   workRoot,
-		contextDir: d.ContextDir,
-		sandbox:    !d.UnsandboxedAgent,
-		fence:      d.Fence,
+		t:               t,
+		cfg:             cfg,
+		global:          global,
+		checkout:        p.Checkout,
+		outDir:          p.Out,
+		lockDir:         filepath.Join(stateRoot, layout.LocksDir),
+		stateRoot:       stateRoot,
+		workRoot:        workRoot,
+		contextDir:      d.ContextDir,
+		sandbox:         !d.UnsandboxedAgent,
+		sandboxChecksFn: d.Sandbox,
+		fence:           d.Fence,
 	}
 }

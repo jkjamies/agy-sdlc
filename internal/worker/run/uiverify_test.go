@@ -333,3 +333,72 @@ func TestRunnerUIVerifierPlaywrightToolsAndWebTarget(t *testing.T) {
 		t.Fatalf("reproDir() after setOutDir = %q, want %q", got, filepath.Join(stageOut, "repro"))
 	}
 }
+
+func TestRunnerUIVerifierWiresSandboxChecksToTargetCommands(t *testing.T) {
+	t.Parallel()
+	fakeSess := &driver.Session{}
+	var gotVerifyTarget, gotReproTarget driver.TargetConfig
+	sandboxCalled := false
+	wrap := func(argv []string) ([]string, error) {
+		sandboxCalled = true
+		return append([]string{"sandbox-exec", "--"}, argv...), nil
+	}
+	u := &runnerUIVerifier{
+		t: task.Task{ID: "SB-1", Ticket: task.Ticket{Key: "SB-1", Title: "Sandboxed UI"}},
+		cfg: repoconfig.Config{
+			SandboxChecks: true,
+			UIVerify: &repoconfig.UIVerifyConfig{
+				Provider: uiverify.ProviderPlaywright,
+				Platform: uiverify.PlatformWeb,
+				URL:      "http://127.0.0.1:3000",
+				Start:    []repoconfig.Command{{"npm", "start"}},
+			},
+		},
+		outDir:          t.TempDir(),
+		sandboxChecksFn: wrap,
+		openSessionFn:   func(context.Context, driver.SessionConfig) (*driver.Session, error) { return fakeSess, nil },
+		verifyFn: func(_ context.Context, req verifier.Request) (verifier.Response, error) {
+			gotVerifyTarget = req.Target
+			return verifier.Response{Result: uiverify.Result{Status: uiverify.StatusPassed}}, nil
+		},
+		reproFn: func(_ context.Context, req verifier.ReproRequest) (verifier.ReproResponse, error) {
+			gotReproTarget = req.Target
+			return verifier.ReproResponse{Result: uiverify.ReproResult{Status: uiverify.ReproStatusReproduced}}, nil
+		},
+	}
+
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err != nil {
+		t.Fatalf("VerifyUI = %v", err)
+	}
+	if _, err := u.ReproduceUI(t.Context(), "deadbeef"); err != nil {
+		t.Fatalf("ReproduceUI = %v", err)
+	}
+	if gotVerifyTarget.Sandbox == nil || gotReproTarget.Sandbox == nil {
+		t.Fatalf("Target.Sandbox not wired: verify=%v repro=%v", gotVerifyTarget.Sandbox != nil, gotReproTarget.Sandbox != nil)
+	}
+	wrapped, err := gotVerifyTarget.Sandbox([]string{"npm", "start"})
+	if err != nil || !sandboxCalled || len(wrapped) != 4 || wrapped[0] != "sandbox-exec" {
+		t.Fatalf("Target.Sandbox() = (%v, %v), called=%v", wrapped, err, sandboxCalled)
+	}
+
+	// SandboxChecks without a Sandbox function fails closed.
+	u.sandboxChecksFn = nil
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err != nil {
+		t.Fatalf("VerifyUI(nil sandbox fn) = %v", err)
+	}
+	if gotVerifyTarget.Sandbox == nil {
+		t.Fatal("expected fail-closed Sandbox wrapper when SandboxChecks=true and sandboxChecksFn=nil")
+	}
+	if _, err := gotVerifyTarget.Sandbox([]string{"npm", "start"}); err == nil {
+		t.Fatal("fail-closed Sandbox wrapper succeeded; want error")
+	}
+
+	// SandboxChecks disabled leaves Target.Sandbox nil.
+	u.cfg.SandboxChecks = false
+	if _, err := u.VerifyUI(t.Context(), validator.UIVerifyRequest{Attempt: 1}); err != nil {
+		t.Fatalf("VerifyUI(SandboxChecks=false) = %v", err)
+	}
+	if gotVerifyTarget.Sandbox != nil {
+		t.Fatal("expected nil Target.Sandbox when SandboxChecks=false")
+	}
+}

@@ -745,13 +745,8 @@ func scrubLine(s string) string {
 }
 
 func scrubBlock(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if rules := secretscan.Found(line); len(rules) > 0 {
-			lines[i] = "[REDACTED: " + strings.Join(rules, ",") + "]"
-		}
-	}
-	return strings.Join(lines, "\n")
+	out, _ := secretscan.RedactLines(s)
+	return out
 }
 
 func scrubLines(in []string) []string {

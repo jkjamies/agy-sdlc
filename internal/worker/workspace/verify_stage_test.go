@@ -3,7 +3,9 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
@@ -153,6 +155,24 @@ func TestReadVerifyDiagnostics(t *testing.T) {
 	gotSec := ReadVerifyDiagnostics(verifyOut)
 	if containsStr(gotSec, "ghp_123456789012345678901234567890123456") || !containsStr(gotSec, "REDACTED") {
 		t.Fatalf("expected secret redacted in start-4.log, got:\n%s", gotSec)
+	}
+
+	// A FIFO placed at verify/logs must not block ReadVerifyDiagnostics.
+	fifoVerify := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(fifoVerify, "logs"), 0o600); err != nil {
+		t.Fatalf("Mkfifo(verify/logs) = %v", err)
+	}
+	done := make(chan string, 1)
+	go func() {
+		done <- ReadVerifyDiagnostics(fifoVerify)
+	}()
+	select {
+	case gotFIFO := <-done:
+		if gotFIFO != "" {
+			t.Fatalf("ReadVerifyDiagnostics(FIFO logs) = %q, want empty", gotFIFO)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadVerifyDiagnostics blocked on FIFO at verify/logs")
 	}
 }
 

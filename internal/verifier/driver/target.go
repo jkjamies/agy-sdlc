@@ -108,8 +108,16 @@ func (s *Session) runTargetStage(ctx context.Context, verifyDir, checkoutDir str
 
 	for i, raw := range cmds {
 		argv := expandArgv(raw, vars)
+		runArgv := argv
+		if target.Sandbox != nil {
+			var err error
+			runArgv, err = target.Sandbox(argv)
+			if err != nil {
+				return fmt.Errorf("target %s command %d (%s): sandbox: %s", stage, i+1, scrubLogText(firstArg(argv)), scrubLogText(err.Error()))
+			}
+		}
 		stepCtx, cancel := context.WithTimeout(ctx, timeout)
-		stdout, stderr, err := s.cfg.Exec(stepCtx, checkoutDir, env, argv)
+		stdout, stderr, err := s.cfg.Exec(stepCtx, checkoutDir, env, runArgv)
 		cancel()
 
 		if verifyDir != "" {
@@ -193,8 +201,6 @@ func writeScrubbedLog(path string, argv []string, stdout, stderr []byte) {
 }
 
 func scrubLogText(s string) string {
-	if rules := secretscan.Found(s); len(rules) > 0 {
-		return "[REDACTED: " + strings.Join(rules, ",") + "]"
-	}
-	return s
+	out, _ := secretscan.RedactLines(s)
+	return out
 }

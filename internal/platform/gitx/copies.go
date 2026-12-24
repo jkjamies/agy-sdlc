@@ -48,10 +48,11 @@ type Copies struct {
 	// a process that outlived its check could; nil does nothing.
 	between func(step, dir string)
 
-	// httpsRemoteHeadTimeout and httpsFetchTimeout, in tests, override the
-	// default HTTPS deadlines; zero uses the package defaults.
+	// httpsRemoteHeadTimeout, httpsFetchTimeout, and metadataTimeout, in tests,
+	// override the default deadlines; zero uses the package defaults.
 	httpsRemoteHeadTimeout time.Duration
 	httpsFetchTimeout      time.Duration
+	metadataTimeout        time.Duration
 }
 
 // CopyName names url's bare copy directory (without the ".git" suffix): a
@@ -183,7 +184,17 @@ type RepoSnippet struct {
 	Content string
 }
 
-const maxSnippetBlobBytes = 512 * 1024
+const (
+	maxSnippetBlobBytes    = 512 * 1024
+	defaultMetadataTimeout = 15 * time.Second
+)
+
+func (c Copies) metaTimeout() time.Duration {
+	if c.metadataTimeout > 0 {
+		return c.metadataTimeout
+	}
+	return defaultMetadataTimeout
+}
 
 // RepoMetadata reads tracked regular file paths (modes 100644/100755 only;
 // symlinks and submodules are skipped) and bounded UTF-8 root identity file
@@ -204,6 +215,8 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 	if _, err := os.Lstat(dir); err != nil {
 		return RepoMetadata{}, false
 	}
+	ctx, cancel := context.WithTimeout(ctx, c.metaTimeout())
+	defer cancel()
 	if strings.TrimSpace(c.Locks) != "" {
 		release, err := lock.AcquireWait(ctx, c.Locks, "copy-"+name)
 		if err != nil {

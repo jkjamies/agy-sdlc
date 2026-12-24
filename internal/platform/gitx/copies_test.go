@@ -772,6 +772,15 @@ func TestCopiesRepoMetadata(t *testing.T) {
 	if _, ok := c.RepoMetadata(canceled, cloneURL, "main", []string{"README.md"}, 64); ok {
 		t.Fatal("RepoMetadata with canceled ctx while lock held = true, want false")
 	}
+	// Cancellation-only context without a deadline still times out via metadataTimeout.
+	timed := Copies{Dir: c.Dir, Locks: c.Locks, metadataTimeout: 50 * time.Millisecond}
+	startMeta := time.Now()
+	if _, ok := timed.RepoMetadata(context.Background(), cloneURL, "main", []string{"README.md"}, 64); ok {
+		t.Fatal("RepoMetadata while lock held with no caller deadline = true, want false")
+	}
+	if elapsed := time.Since(startMeta); elapsed > 2*time.Second {
+		t.Fatalf("RepoMetadata took %v waiting on held lock, want prompt metadataTimeout", elapsed)
+	}
 	held()
 
 	// Non-copy directory at copy path is refused.

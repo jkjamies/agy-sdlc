@@ -1292,4 +1292,67 @@ func TestFinishShipsAndArchivesReproArtifacts(t *testing.T) {
 			t.Errorf("expected shipped repro file %s: %v", rel, err)
 		}
 	}
+
+	// KindRepro report with result.json + 4 repro/* files (5 files total, exceeding maxFiles=4)
+	// must be counted against maxVerifyFiles and accepted; > maxVerifyFiles repro/* files must be refused.
+	if err := q.Push(task.Task{ID: "UI-REPRO-FIVE", Kind: task.KindRepro, Repo: "r", BaseRef: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	it2, claim2, ok, err := rem.Claim()
+	if err != nil || !ok {
+		t.Fatalf("Claim(UI-REPRO-FIVE): ok=%v err=%v", ok, err)
+	}
+	tooManyRepro := []File{{Name: layout.ResultFile, Data: []byte(`{}`)}}
+	for i := range maxVerifyFiles + 1 {
+		tooManyRepro = append(tooManyRepro, File{Name: fmt.Sprintf("repro/shot-%02d.png", i), Data: []byte("png")})
+	}
+	_, err = rem.call("/v1/finish/"+claim2, finishRequest{
+		Done:  Done{TaskID: it2.Task.ID, Outcome: task.ReadyForPR, Reason: "reproduced"},
+		Files: tooManyRepro,
+	}, &struct {
+		OK bool `json:"ok"`
+	}{})
+	if !Refused(err) || !strings.Contains(err.Error(), "verification files") {
+		t.Fatalf("Finish(11 repro files) = %v, want Refused verification files limit", err)
+	}
+
+	out2 := t.TempDir()
+	reproDir2 := filepath.Join(out2, "repro")
+	if err := os.MkdirAll(reproDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"repro.json": []byte(`{"status":"reproduced"}`),
+		"repro.yaml": []byte("appId: com.example\n---\n- launchApp\n"),
+		"step1.png":  []byte("\x89PNG\r\n\x1a\n1"),
+		"step2.png":  []byte("\x89PNG\r\n\x1a\n2"),
+	} {
+		if err := os.WriteFile(filepath.Join(reproDir2, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res2 := task.Result{
+		TaskID:  it2.Task.ID,
+		Outcome: task.ReadyForPR,
+		Repro: &uiverify.ReproResult{
+			Status:   uiverify.ReproStatusReproduced,
+			FlowPath: "repro.yaml",
+			Artifacts: uiverify.ArtifactManifest{
+				Screenshots: []uiverify.ScreenshotMeta{{Path: "step1.png"}, {Path: "step2.png"}},
+				Flows:       []string{"repro.yaml"},
+			},
+		},
+	}
+	raw2, _ := json.Marshal(res2)
+	if err := os.WriteFile(filepath.Join(out2, layout.ResultFile), raw2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rem.Finish(claim2, Done{TaskID: it2.Task.ID, Outcome: task.ReadyForPR, Reason: "reproduced"}, out2); err != nil {
+		t.Fatalf("Finish(5-file repro report) = %v, want nil", err)
+	}
+	for _, rel := range []string{"out/repro/repro.json", "out/repro/repro.yaml", "out/repro/step1.png", "out/repro/step2.png"} {
+		if _, err := os.Stat(filepath.Join(outs, strings.ToLower(it2.Task.ID), filepath.FromSlash(rel))); err != nil {
+			t.Errorf("expected shipped 5-file repro artifact %s: %v", rel, err)
+		}
+	}
 }

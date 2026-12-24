@@ -65,15 +65,32 @@ func TestBriefIncludesFencedBugReproSection(t *testing.T) {
 		}
 	}
 
-	// Credentials in ReproSummary or ReproFlow must be redacted before leaving the machine.
+	// Credentials (including multi-line PEM blocks) in ReproSummary or ReproFlow
+	// must be redacted before leaving the machine while preserving safe lines.
 	fakeToken := "ghp_" + strings.Repeat("123456", 6)
 	tk.ReproSummary = "Observed leak " + fakeToken
-	tk.ReproFlow = "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n"
+	tk.ReproFlow = "appId: com.example.app\n---\n- inputText: " + fakeToken + "\n" +
+		"-----BEGIN " + "RSA PRIVATE KEY-----\n" +
+		"SECRET_PEM_BODY_LINE\n" +
+		"-----END " + "RSA PRIVATE KEY-----\n" +
+		"- tapOn: Submit\n"
 	scrubbedBrief := p.Brief(tk, repoconfig.Config{Name: "app"}, "/work/app", nil)
-	if strings.Contains(scrubbedBrief, fakeToken) {
-		t.Fatal("Brief leaked synthetic GitHub token fixture from BUG-REPRO section")
+	for _, check := range []struct{ label, needle string }{
+		{"synthetic-github-token", fakeToken},
+		{"pem-header", "PRIVATE KEY"},
+		{"pem-body", "SECRET_PEM_BODY_LINE"},
+	} {
+		if strings.Contains(scrubbedBrief, check.needle) {
+			t.Fatalf("Brief (bug-repro-redaction fixture) leaked %s", check.label)
+		}
 	}
-	if !strings.Contains(scrubbedBrief, "[credential withheld: GitHub token]") {
-		t.Fatal("Brief missing credential withheld placeholder in BUG-REPRO section")
+	for _, check := range []struct{ label, needle string }{
+		{"github-token-marker", "[REDACTED: GitHub token]"},
+		{"private-key-marker", "[REDACTED: private key]"},
+		{"preserved-flow-step", "- tapOn: Submit"},
+	} {
+		if !strings.Contains(scrubbedBrief, check.needle) {
+			t.Fatalf("Brief (bug-repro-redaction fixture) missing %s", check.label)
+		}
 	}
 }

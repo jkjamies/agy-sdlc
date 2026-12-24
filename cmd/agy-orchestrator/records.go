@@ -220,7 +220,7 @@ func retryCmd(args []string) (int, error) {
 	defer release()
 	o := &orchestrator.Orchestrator{
 		Table:    store.Dir{Root: filepath.Join(dirs.Own, layout.TableDir)},
-		Queue:    queue.Dir{Root: filepath.Join(dirs.Own, "queue")},
+		Queue:    queue.Dir{Root: e.queueDir},
 		Results:  dirs.Result,
 		HasPatch: dirs.HasPatch,
 		ClearState: func(rec store.Record) error {

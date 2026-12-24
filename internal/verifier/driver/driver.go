@@ -68,6 +68,9 @@ type TargetConfig struct {
 	Teardown       []repoconfig.Command
 	Env            map[string]string
 	Timeout        time.Duration
+	// Sandbox optionally wraps every target argv command (build, install,
+	// start, ready_check, teardown) in Seatbelt when repo sandbox_checks is on.
+	Sandbox func(argv []string) ([]string, error)
 }
 
 // SessionConfig configures OpenSession.

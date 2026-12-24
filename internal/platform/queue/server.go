@@ -348,7 +348,7 @@ func (s *Server) check(id string, req finishRequest) error {
 		if !fileName.MatchString(f.Name) {
 			return fmt.Errorf("%.40q is not a name a report may use", f.Name)
 		}
-		if strings.HasPrefix(f.Name, "verify/") {
+		if strings.HasPrefix(f.Name, "verify/") || strings.HasPrefix(f.Name, "repro/") {
 			verifyCount++
 			if verifyCount > maxVerifyFiles {
 				return fmt.Errorf("a report brings at most %d verification files", maxVerifyFiles)

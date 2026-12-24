@@ -45,7 +45,7 @@ Directory layout and containment checks live in [layout](/modules/layout.md).
   `Task.VerifierConfig` for two-user workers), `Clone`,
   `PrepareMerge`, `PrepareSeedMerge`, `Exec` (wired to `workspace.ExecCommand`
   in `DefaultDeps`, running setup/checks in a process group killed on exit),
-  `Sandbox` (wrapping setup and checks in macOS Seatbelt when `sandbox_checks`
+  `Sandbox` (wrapping setup, checks, and UI verification/repro target commands in macOS Seatbelt when `sandbox_checks`
   is set, failing before anything runs if Seatbelt is unavailable), `Now`,
   `Sleep`, `UnsandboxedAgent`, and task-scoped read-only staging directories:
   - `DiffDir` (`MakeDiffDir`, ensured and cleaned on exit via

@@ -661,6 +661,10 @@ func TestScrubLogTextMultilinePEMAndRuneSafeTail(t *testing.T) {
 	if strings.Contains(got, "SECRETBODYLINE") || strings.Contains(got, "PRIVATE KEY") || !strings.Contains(got, "[REDACTED: private key]") {
 		t.Fatalf("scrubLogText leaked multiline PEM: %q", got)
 	}
+	if !strings.Contains(got, "boot\n") || !strings.Contains(got, "\ndone\n") {
+		t.Fatalf("scrubLogText (multiline-pem fixture) dropped surrounding lines (hasBoot=%v hasDone=%v)",
+			strings.Contains(got, "boot\n"), strings.Contains(got, "\ndone\n"))
+	}
 	if clean := scrubLogText("ready on port 3000\n"); clean != "ready on port 3000\n" {
 		t.Fatalf("scrubLogText altered clean text: %q", clean)
 	}
@@ -671,5 +675,86 @@ func TestScrubLogTextMultilinePEMAndRuneSafeTail(t *testing.T) {
 	bp := newBGProcess([]string{"node", "srv.js"}, "", proc, nil)
 	if tail := bp.outputTail(); strings.Contains(tail, strings.Repeat("B", 24)) || !strings.Contains(tail, "[REDACTED: private key]") {
 		t.Fatalf("outputTail leaked bare multi-line key: %q", tail)
+	}
+}
+
+func TestTargetConfigSandboxWrapsAllStagesAndFailsClosed(t *testing.T) {
+	t.Parallel()
+	var execArgvs [][]string
+	var startArgvs [][]string
+	bgProc := newFakeBGProc()
+	sess, err := OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Exec: func(_ context.Context, _ string, _ []string, argv []string) ([]byte, []byte, error) {
+			execArgvs = append(execArgvs, append([]string(nil), argv...))
+			return []byte("ok\n"), nil, nil
+		},
+		Start: func(_ context.Context, _ string, _ []string, argv []string) (RunningProc, error) {
+			startArgvs = append(startArgvs, append([]string(nil), argv...))
+			return bgProc, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession = %v", err)
+	}
+	wrap := func(argv []string) ([]string, error) {
+		return append([]string{"sandbox-exec", "-p", "profile", "--"}, argv...), nil
+	}
+	target := TargetConfig{
+		Build:      []repoconfig.Command{{"npm", "run", "build"}},
+		Install:    []repoconfig.Command{{"npm", "ci"}},
+		Start:      []repoconfig.Command{{"node", "server.js"}},
+		ReadyCheck: []repoconfig.Command{{"curl", "-sf", "$AGY_TARGET_URL"}},
+		Teardown:   []repoconfig.Command{{"rm", "-f", "tmp.pid"}},
+		Sandbox:    wrap,
+	}
+	vdir := t.TempDir()
+	if err := sess.PrepareTarget(t.Context(), vdir, t.TempDir(), target); err != nil {
+		t.Fatalf("PrepareTarget(sandboxed) = %v", err)
+	}
+	if err := sess.Close(t.Context()); err != nil {
+		t.Fatalf("Close = %v", err)
+	}
+	if len(execArgvs) != 4 || len(startArgvs) != 1 {
+		t.Fatalf("execArgvs=%v startArgvs=%v; want 4 exec + 1 start", execArgvs, startArgvs)
+	}
+	for _, argv := range append(execArgvs, startArgvs...) {
+		if len(argv) < 5 || argv[0] != "sandbox-exec" {
+			t.Fatalf("target command was not wrapped by Sandbox: %v", argv)
+		}
+	}
+
+	// Fail closed when Sandbox returns an error: never invoke Exec or Start.
+	called := false
+	sessFail, err := OpenSession(t.Context(), SessionConfig{
+		Provider: uiverify.ProviderPlaywright,
+		Platform: uiverify.PlatformWeb,
+		URL:      "http://127.0.0.1:0",
+		Exec: func(_ context.Context, _ string, _ []string, _ []string) ([]byte, []byte, error) {
+			called = true
+			return nil, nil, nil
+		},
+		Start: func(_ context.Context, _ string, _ []string, _ []string) (RunningProc, error) {
+			called = true
+			return newFakeBGProc(), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSession(fail) = %v", err)
+	}
+	defer sessFail.Close(t.Context())
+	failWrap := func([]string) ([]string, error) { return nil, errors.New("seatbelt unavailable") }
+	buildTarget := TargetConfig{Build: []repoconfig.Command{{"npm", "run", "build"}}, Sandbox: failWrap}
+	if err := sessFail.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), buildTarget); err == nil || !strings.Contains(err.Error(), "seatbelt unavailable") {
+		t.Fatalf("PrepareTarget(build sandbox err) = %v", err)
+	}
+	startTarget := TargetConfig{Start: []repoconfig.Command{{"node", "server.js"}}, Sandbox: failWrap}
+	if err := sessFail.PrepareTarget(t.Context(), t.TempDir(), t.TempDir(), startTarget); err == nil || !strings.Contains(err.Error(), "seatbelt unavailable") {
+		t.Fatalf("PrepareTarget(start sandbox err) = %v", err)
+	}
+	if called {
+		t.Fatal("target command ran bare after Sandbox returned an error")
 	}
 }

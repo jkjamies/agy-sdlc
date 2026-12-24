@@ -67,7 +67,7 @@ func (p *Page) reproDirForRecord(row Row) string {
 }
 
 func (p *Page) reproMediaURL(recordID, relPath string) string {
-	if !uiverify.ValidArtifactRelPath(relPath) {
+	if !validSafeArtifactPath(relPath) {
 		return ""
 	}
 	segs := strings.Split(relPath, "/")
@@ -125,8 +125,10 @@ func (p *Page) buildAPIRepro(row Row, left *RunLeft) *apiReproView {
 				view.VideoURL = p.reproMediaURL(row.ID, row.Repro.Video)
 			}
 			if row.Repro.FlowPath != "" {
-				view.FlowPath = plain(row.Repro.FlowPath)
-				view.FlowURL = p.reproMediaURL(row.ID, row.Repro.FlowPath)
+				if u := p.reproMediaURL(row.ID, row.Repro.FlowPath); u != "" {
+					view.FlowPath = plain(row.Repro.FlowPath)
+					view.FlowURL = u
+				}
 			}
 			for _, sp := range row.Repro.Screenshots {
 				if u := p.reproMediaURL(row.ID, sp); u != "" {
@@ -153,8 +155,10 @@ func (p *Page) buildAPIRepro(row Row, left *RunLeft) *apiReproView {
 				view.VideoBytes = diskRes.Artifacts.VideoBytes
 			}
 			if diskRes.FlowPath != "" {
-				view.FlowPath = plain(diskRes.FlowPath)
-				view.FlowURL = p.reproMediaURL(row.ID, diskRes.FlowPath)
+				if u := p.reproMediaURL(row.ID, diskRes.FlowPath); u != "" {
+					view.FlowPath = plain(diskRes.FlowPath)
+					view.FlowURL = u
+				}
 			}
 			if len(diskRes.Artifacts.Screenshots) > 0 {
 				shots := make([]apiVerificationScreenshot, 0, len(diskRes.Artifacts.Screenshots))
