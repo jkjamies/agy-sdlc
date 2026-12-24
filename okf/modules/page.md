@@ -168,7 +168,10 @@ templates, CSS files, and `page.ts`/`page.js` have been retired.
   flow was replayed, deviations callout, harness warnings, per-criterion
   verdicts, inline `<video controls>`, screenshot gallery with lightbox,
   Maestro flow links, and upfront plan scenarios), all scrubbed via `plain()`
-  and `secretscan`. The sticky workspace header displays its ticket and
+  and `secretscan`, with verification and reproduction artifact paths and
+  confined media endpoints (`verify-media` and `repro-media`) gated by
+  `validSafeArtifactPath` (`uiverify.ValidArtifactRelPath` plus
+  `secretscan.Found`) on both `RunLeft` and disk-fallback results. The sticky workspace header displays its ticket and
   pull request links, identity badge (`OWNER/REPO` and `@owner`), live status
   pill (or `retrying in <d>`), contextual actions, and an inline model override
   control (**Use it from the next run** / **Let rules choose** via

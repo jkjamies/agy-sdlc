@@ -190,3 +190,10 @@ token, while `agy-worker` stays 100% token-free and SSH-free:
   `UnpackBundle` unpacks into a fresh hardened bare directory, writes those
   validated shallow boundaries to `shallow`, and restores only validated
   `refs/agy/commits/<sha>` refs for `CloneOfflineFromDir` and offline merges.
+- **Read-only routing metadata (`Copies.RepoMetadata`):** reads tracked regular
+  files (modes `100644`/`100755`, skipping symlinks and submodules) and bounded
+  UTF-8 root identity snippets directly from a verified bare copy without
+  fetching or creating a working tree, bounding its `copy-<name>` lock wait and
+  git subprocess calls with a finite `15s` default deadline
+  (`defaultMetadataTimeout`) so callers on cancellation-only contexts fail fast
+  to the checkout fallback when a mirror lock is busy.

@@ -135,13 +135,15 @@ worker reaches it through a Unix socket the orchestrator serves (`Server`,
     latest review log from the newest round with a non-empty review log, and
     the end of the last round's failing check's log—or on a non-publishable run
     where no check failed, the end of that round's `logs/agent-<N>.steps.log`)
-    plus up to ten optional `verify/*` UI verification files (`verification.json`,
-    screenshots, and flows, each capped at `4 MiB`, for at most `14` files total,
-    keeping larger MP4 recordings local) for the [page](/modules/page.md)
-    and `show`. The four core files are capped at `1 MiB`, `16 MiB`, `8 MiB`,
-    and `64 KiB` respectively (and `POST /v1/finish` rejects unknown JSON fields).
-    A check, step, or verify file goes only under a name a report may carry.
-    Names are plain and lowercase, so two can't be one file on macOS.
+    plus up to ten optional `verify/*` or `repro/*` verification/reproduction
+    files (`verification.json`, `repro.json`, screenshots, and flows, each
+    capped at `4 MiB`, sharing the `maxVerifyFiles` = `10` allowance for at most
+    `14` files total, keeping larger MP4 recordings local) for the
+    [page](/modules/page.md) and `show`. The four core files are capped at
+    `1 MiB`, `16 MiB`, `8 MiB`, and `64 KiB` respectively (and `POST /v1/finish`
+    rejects unknown JSON fields).
+    A check, step, verify, or repro file goes only under a name a report may
+    carry. Names are plain and lowercase, so two can't be one file on macOS.
   - A non-publishable report with no files on a resumed claim (`Task.Resume`)
     may set `keep_outputs` (`Done.KeepOutputs`) when the worker ended without
     writing a replacement checkpoint, and every completed report with spent

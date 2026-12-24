@@ -51,7 +51,9 @@ management ([workspace](/modules/workspace.md)) and post-turn verification
   `MaxQuestions = 8 KiB`, and subordinate to the ticket and repository
   instructions), upfront UI verification goals (`VERIFICATION-GOALS` in
   Round 1 `Brief` via embedded `prompts/verification_goals.md` when
-  `Task.VerificationPlan` is non-nil), hydrated ticket context (`CONTEXT` in
+  `Task.VerificationPlan` is non-nil) and bug-reproduction summaries/flows
+  (`BUG-REPRO`, scrubbed multi-line-safely via `secretscan.RedactLines`),
+  hydrated ticket context (`CONTEXT` in
   `Brief`, `ResolveBrief`, and `FixResetBrief` via `ManifestOnly: true`,
   rendering unified `Kind: "discussion"` Q&A rounds inline first with staged
   `read_file` pointers when truncated and manifest-only 1-line summaries plus

@@ -80,4 +80,18 @@ func TestRedactLines(t *testing.T) {
 	if gotRes, r := redactSpans("safe\n"+ghToken, []string{"GitHub token"}, []byteSpan{{start: 0, end: 4, rules: []string{"other"}}}); gotRes != "[credential withheld: GitHub token, other]" || len(r) != 2 {
 		t.Fatalf("redactSpans(residual) = %q, %v", gotRes, r)
 	}
+
+	// Dense single-line matches expand line bounds monotonically in O(n) without losing surrounding lines.
+	dense := "head\n" + strings.Repeat(ghToken+" ", 2000) + "\ntail\n"
+	gotDense, denseRules := RedactLines(dense)
+	if gotDense != "head\n[REDACTED: GitHub token]\ntail\n" || len(denseRules) != 1 || denseRules[0] != "GitHub token" {
+		t.Fatalf("dense single-line RedactLines unexpected (rules=%v, len=%d)", denseRules, len(gotDense))
+	}
+
+	// Multi-line match starting on the same line as an earlier match extends the existing span.
+	overlapPEM := "prefix\n-----BEGIN " + "PRIVATE KEY----------END " + "PRIVATE KEY----- " + "-----BEGIN " + "PRIVATE KEY-----\nbody\n-----END " + "PRIVATE KEY-----\nsuffix\n"
+	gotOverlap, overlapRules := RedactLines(overlapPEM)
+	if strings.Contains(gotOverlap, "body") || gotOverlap != "prefix\n[REDACTED: private key]\nsuffix\n" || len(overlapRules) != 1 {
+		t.Fatalf("overlapping PEM RedactLines failed (rules=%v)", overlapRules)
+	}
 }

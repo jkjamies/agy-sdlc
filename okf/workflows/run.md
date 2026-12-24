@@ -146,10 +146,12 @@ flowchart TD
      pushed is what was verified ([publish](/workflows/publish.md)).
 2. **Setup.** The repo config's setup commands, such as `npm ci`, each in a
    scrubbed environment. Then every protected path is fingerprinted on disk.
-   With `sandbox_checks` in the repo config, setup and every check run in
-   macOS's Seatbelt sandbox, where they can't read the owner's secrets
-   themselves ([seatbelt](/modules/seatbelt.md)); where there is no Seatbelt, the run
-   fails before anything runs. For a resumed task (`task.Resume`), the worker
+   With `sandbox_checks` in the repo config, setup, every check, and all UI
+   verification/repro target commands (`build`, `install`, `start`,
+   `ready_check`, `teardown`) run in macOS's Seatbelt sandbox, where they can't
+   read the owner's secrets themselves ([seatbelt](/modules/seatbelt.md)); where
+   there is no Seatbelt or a command cannot be wrapped, the run fails closed
+   before anything runs. For a resumed task (`task.Resume`), the worker
    then writes the saved patch to a `0600` temporary file in `<state>/<task>`:
    when `base_ref` has advanced past the saved patch's `base_sha`, the worker
    fetches the prior `base_sha` (`gitx.Repo.EnsureCommit`), stages and commits
