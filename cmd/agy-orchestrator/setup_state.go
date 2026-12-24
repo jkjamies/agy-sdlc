@@ -161,6 +161,7 @@ func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 		BuiltinRoute:    task.DefaultRouteModel,
 		BuiltinTriage:   task.DefaultTriageModel,
 		BuiltinPlan:     task.DefaultPlanModel,
+		BuiltinReview:   task.DefaultReviewModel,
 		BuiltinHydrator: task.DefaultHydratorModel,
 		BuiltinVerify:   task.DefaultVerifyModel,
 	}
@@ -171,7 +172,7 @@ func agentModelState(m *orchestrator.AgentModel) page.AgentModelState {
 	for _, r := range m.Rules {
 		lines = append(lines, r.String())
 	}
-	st.Default, st.Route, st.Triage, st.Plan, st.Hydrator, st.Verify, st.Rules = m.Default, m.Route, m.Triage, m.Plan, m.Hydrator, m.Verify, strings.Join(lines, "\n")
+	st.Default, st.Route, st.Triage, st.Plan, st.Review, st.Hydrator, st.Verify, st.Rules = m.Default, m.Route, m.Triage, m.Plan, m.Review, m.Hydrator, m.Verify, strings.Join(lines, "\n")
 	return st
 }
 
@@ -255,7 +256,9 @@ func repoStates(entries []repoEntry, overrides []githubRepo, owners map[string]s
 			fillRepoUIVerifyState(&r, g)
 		}
 		cfg := en.Cfg
-		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed, r.CodeRabbitOff, r.CodeRabbitDeepOff, r.CodeRabbitVerify = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks, cfg.CodeRabbitOff, cfg.CodeRabbitDeepOff, cfg.CodeRabbitVerify
+		r.CloneURL, r.Base, r.Model, r.Reviewers, r.Sandboxed = cfg.CloneURL, cfg.BaseBranch, cfg.Model, cfg.Reviewers, cfg.SandboxChecks
+		r.ReviewProvider = cfg.EffectiveReviewProvider()
+		r.CodeRabbitOff, r.CodeRabbitDeepOff, r.CodeRabbitPROff, r.CodeRabbitMinSeverity, r.CodeRabbitVerify = cfg.CodeRabbitOff, cfg.CodeRabbitDeepOff, cfg.CodeRabbitPROff, cfg.CodeRabbitMinSeverity, cfg.CodeRabbitVerify
 		r.IgnoreChecks = cfg.IgnoreChecks
 		for _, ch := range cfg.Checks {
 			r.Checks = append(r.Checks, ch.Name+": "+strings.Join(ch.Command, " "))
@@ -284,8 +287,11 @@ func repoStates(entries []repoEntry, overrides []githubRepo, owners map[string]s
 				if len(r.IgnoreChecks) == 0 {
 					r.IgnoreChecks = g.IgnoreChecks
 				}
+				r.ReviewProvider = g.EffectiveReviewProvider()
 				r.CodeRabbitOff = g.CodeRabbitOff
 				r.CodeRabbitDeepOff = g.CodeRabbitDeepOff
+				r.CodeRabbitPROff = g.CodeRabbitPROff
+				r.CodeRabbitMinSeverity = g.CodeRabbitMinSeverity
 				r.CodeRabbitVerify = g.CodeRabbitVerify
 				r.Sandboxed = g.SandboxChecks
 			}

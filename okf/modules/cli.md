@@ -30,7 +30,7 @@ and `run` and `serve` over [worker](/modules/worker.md).
 `cmd/agy-orchestrator` is the control-plane binary (32 subcommands; full table
 in [Running it](/tooling/operations.md)), organized across cohesive files
 including `main.go`, `account.go`, `serve.go`, `start.go`, `config.go`, `configs.go`,
-`repo.go`/`repo_infer.go`/`repo_sync.go`, `setup.go`/`setup_jira.go`/`setup_repos.go`/`setup_state.go`,
+`repo.go`/`repo_infer.go`/`repo_review.go`/`repo_sync.go`, `setup.go`/`setup_jira.go`/`setup_repos.go`/`setup_state.go`,
 `show.go`/`show_format.go`/`show_passes.go`, `records.go`, `usage.go`,
 `hydratorcmd.go`, `teamscmd.go`, `doctor.go`, `cancel.go`, `model.go`,
 `schedule.go`, `page.go`, and `requests.go`:
@@ -43,12 +43,14 @@ including `main.go`, `account.go`, `serve.go`, `start.go`, `config.go`, `configs
   and wires headless `planner.Agy` + shared-checkout hydration; `serve` and
   `start` also take `--concurrency` (`1..8`, default `3`) even **without**
   `--shared-user` to bound async `ModelPool` calls.
-- Its `account` (`list`, `add`, `set`, `remove`), `repo` (`set`, `infer`,
-  `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`, `verify`
-  including `--url`, `--allowed-origin`, and `--viewport`, `sync`),
+- Its `account` (`list`, `add`, `set`, `remove`), `repo` (`set` including
+  `--review-provider`, `--coderabbit-pr`, and `--coderabbit-min-severity`,
+  `infer`, `issues`, `coderabbit`, `coderabbit-deep`, `coderabbit-verify`,
+  `verify` including `--url`, `--allowed-origin`, and `--viewport`, `sync`),
   `verifier` (`status` / `set` with `--provider maestro|playwright`; unset `--record-video` defaults to off globally and failures-only on verification retries),
   `app set` (shared defaults in `github-app.json`), `jira`, `teams`,
-  `schedule`, `hydrator`, `model`, `edit` (`app`, `account ID`, `orchestrator`),
+  `schedule`, `hydrator`, `model` (`set` including `--route`, `--triage`,
+  `--plan`, `--review`, `--hydrator`, `--verify`), `edit` (`app`, `account ID`, `orchestrator`),
   `agy-rules`, and `notify` commands manage configuration with Setup page parity
   (`cmd/agy-orchestrator/parity_test.go`, `cmd/agy-orchestrator/setup_verify_test.go`).
 - Live CLI actions (`approve`, `retry`, `pause`, `cancel`, `drop`, `adopt`,

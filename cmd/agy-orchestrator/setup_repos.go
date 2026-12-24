@@ -117,6 +117,12 @@ func (e *env) teamsOn(on bool) (string, error) {
 // Tickets takes repo's GitHub issues as tickets, or stops.
 func (s *setup) Tickets(repo string, on bool) (string, error) { return s.e.takeIssues(repo, on) }
 
+// ReviewProvider sets a repository's automated code review backend
+// ("coderabbit", "agy", or "off"), matching repo set --review-provider.
+func (s *setup) ReviewProvider(repo, provider string) (string, error) {
+	return s.e.setReviewProvider(repo, provider)
+}
+
 // CodeRabbit turns the CodeRabbit CLI review of a repo's changes on or off,
 // as repo coderabbit does.
 func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.useCodeRabbit(repo, on) }
@@ -125,6 +131,18 @@ func (s *setup) CodeRabbit(repo string, on bool) (string, error) { return s.e.us
 // Review #1, as repo coderabbit-deep does.
 func (s *setup) CodeRabbitDeep(repo string, on bool) (string, error) {
 	return s.e.useCodeRabbitDeep(repo, on)
+}
+
+// CodeRabbitPR turns Ready-phase PR @coderabbitai review on or off for a repo,
+// matching repo set --coderabbit-pr.
+func (s *setup) CodeRabbitPR(repo string, on bool) (string, error) {
+	return s.e.useCodeRabbitPR(repo, on)
+}
+
+// CodeRabbitMinSeverity sets the minimum CodeRabbit PR thread severity floor,
+// matching repo set --coderabbit-min-severity.
+func (s *setup) CodeRabbitMinSeverity(repo, severity string) (string, error) {
+	return s.e.setCodeRabbitMinSeverity(repo, severity)
 }
 
 // CodeRabbitVerify turns PR-side CodeRabbit Verify on or off for a repo's
@@ -490,8 +508,8 @@ func (s *setup) Repo(f page.RepoForm) (string, error) {
 	return "Saved " + repo + "'s settings.", nil
 }
 
-// AgentModel sets the default, route, triage, plan, hydrator, verify models,
-// and the rules together, as the form holds them, as model set does.
+// AgentModel sets the default, route, triage, plan, review, hydrator, verify
+// models, and the rules together, as the form holds them, as model set does.
 func (s *setup) AgentModel(f page.AgentModelForm) (string, error) {
 	rules := strings.Split(f.Rules, "\n")
 	return s.e.setAgentModel(agentModelChange{
@@ -499,6 +517,7 @@ func (s *setup) AgentModel(f page.AgentModelForm) (string, error) {
 		Route:    &f.Route,
 		Triage:   &f.Triage,
 		Plan:     &f.Plan,
+		Review:   &f.Review,
 		Hydrator: &f.Hydrator,
 		Verify:   &f.Verify,
 		Rules:    &rules,

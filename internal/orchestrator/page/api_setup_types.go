@@ -92,44 +92,49 @@ type apiRepoCounts struct {
 }
 
 type apiRepoState struct {
-	Order             int             `json:"order"`
-	Name              string          `json:"name"`
-	CloneURL          string          `json:"cloneUrl"`
-	Base              string          `json:"base"`
-	Account           string          `json:"account"`
-	AccountOwner      string          `json:"accountOwner"`
-	FullName          string          `json:"fullName"`
-	Ambiguous         bool            `json:"ambiguous"`
-	NeedsAccount      bool            `json:"needsAccount"`
-	SetUp             bool            `json:"setUp"`
-	OtherSetUp        bool            `json:"otherSetUp"`
-	BaseSetUp         bool            `json:"baseSetUp"`
-	Model             string          `json:"model"`
-	Limits            string          `json:"limits"`
-	MaxCheckFixes     string          `json:"maxCheckFixes"`
-	MinorThreshold    string          `json:"minorThreshold"`
-	MaxTokens         string          `json:"maxTokens"`
-	MaxDuration       string          `json:"maxDuration"`
-	SpendTokens       string          `json:"spendTokens"`
-	SpendReviews      string          `json:"spendReviews"`
-	Checks            []string        `json:"checks"`
-	Reviewers         []string        `json:"reviewers"`
-	IgnoreChecks      []string        `json:"ignoreChecks"`
-	Tickets           bool            `json:"tickets"`
-	Sandboxed         bool            `json:"sandboxed"`
-	CodeRabbitOff     bool            `json:"codeRabbitOff"`
-	CodeRabbitDeepOff bool            `json:"codeRabbitDeepOff"`
-	CodeRabbitVerify  bool            `json:"codeRabbitVerify"`
-	CustomBase        bool            `json:"customBase"`
-	Configured        bool            `json:"configured"`
-	Starred           bool            `json:"starred"`
-	Problem           string          `json:"problem"`
-	SourcesLabel      string          `json:"sourcesLabel"`
-	SourcesClass      string          `json:"sourcesClass"`
-	IntakeSummary     string          `json:"intakeSummary"`
-	CodeRabbitLabel   string          `json:"codeRabbitLabel"`
-	CodeRabbitClass   string          `json:"codeRabbitClass"`
-	UIVerify          apiRepoUIVerify `json:"uiVerify"`
+	Order                 int             `json:"order"`
+	Name                  string          `json:"name"`
+	CloneURL              string          `json:"cloneUrl"`
+	Base                  string          `json:"base"`
+	Account               string          `json:"account"`
+	AccountOwner          string          `json:"accountOwner"`
+	FullName              string          `json:"fullName"`
+	Ambiguous             bool            `json:"ambiguous"`
+	NeedsAccount          bool            `json:"needsAccount"`
+	SetUp                 bool            `json:"setUp"`
+	OtherSetUp            bool            `json:"otherSetUp"`
+	BaseSetUp             bool            `json:"baseSetUp"`
+	Model                 string          `json:"model"`
+	Limits                string          `json:"limits"`
+	MaxCheckFixes         string          `json:"maxCheckFixes"`
+	MinorThreshold        string          `json:"minorThreshold"`
+	MaxTokens             string          `json:"maxTokens"`
+	MaxDuration           string          `json:"maxDuration"`
+	SpendTokens           string          `json:"spendTokens"`
+	SpendReviews          string          `json:"spendReviews"`
+	Checks                []string        `json:"checks"`
+	Reviewers             []string        `json:"reviewers"`
+	IgnoreChecks          []string        `json:"ignoreChecks"`
+	Tickets               bool            `json:"tickets"`
+	Sandboxed             bool            `json:"sandboxed"`
+	ReviewProvider        string          `json:"reviewProvider"`
+	CodeRabbitOff         bool            `json:"codeRabbitOff"`
+	CodeRabbitDeepOff     bool            `json:"codeRabbitDeepOff"`
+	CodeRabbitPROff       bool            `json:"codeRabbitPrOff"`
+	CodeRabbitMinSeverity string          `json:"codeRabbitMinSeverity"`
+	CodeRabbitVerify      bool            `json:"codeRabbitVerify"`
+	CustomBase            bool            `json:"customBase"`
+	Configured            bool            `json:"configured"`
+	Starred               bool            `json:"starred"`
+	Problem               string          `json:"problem"`
+	SourcesLabel          string          `json:"sourcesLabel"`
+	SourcesClass          string          `json:"sourcesClass"`
+	IntakeSummary         string          `json:"intakeSummary"`
+	CodeRabbitLabel       string          `json:"codeRabbitLabel"`
+	CodeRabbitClass       string          `json:"codeRabbitClass"`
+	ReviewLabel           string          `json:"reviewLabel"`
+	ReviewClass           string          `json:"reviewClass"`
+	UIVerify              apiRepoUIVerify `json:"uiVerify"`
 }
 
 type apiAgentModelState struct {
@@ -137,12 +142,14 @@ type apiAgentModelState struct {
 	Route           string `json:"route"`
 	Triage          string `json:"triage"`
 	Plan            string `json:"plan"`
+	Review          string `json:"review"`
 	Hydrator        string `json:"hydrator"`
 	Verify          string `json:"verify"`
 	Builtin         string `json:"builtin"`
 	BuiltinRoute    string `json:"builtinRoute"`
 	BuiltinTriage   string `json:"builtinTriage"`
 	BuiltinPlan     string `json:"builtinPlan"`
+	BuiltinReview   string `json:"builtinReview"`
 	BuiltinHydrator string `json:"builtinHydrator"`
 	BuiltinVerify   string `json:"builtinVerify"`
 	Rules           string `json:"rules"`
@@ -290,6 +297,16 @@ type apiRepoToggleReq struct {
 	On   *bool  `json:"on"`
 }
 
+type apiRepoReviewProviderReq struct {
+	Repo     string `json:"repo"`
+	Provider string `json:"provider"`
+}
+
+type apiRepoMinSeverityReq struct {
+	Repo     string `json:"repo"`
+	Severity string `json:"severity"`
+}
+
 type apiRepoNameReq struct {
 	Repo string `json:"repo"`
 }
@@ -330,6 +347,7 @@ type apiAgentModelReq struct {
 	Route    string `json:"route"`
 	Triage   string `json:"triage"`
 	Plan     string `json:"plan"`
+	Review   string `json:"review"`
 	Hydrator string `json:"hydrator"`
 	Verify   string `json:"verify"`
 	Rules    string `json:"rules"`

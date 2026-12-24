@@ -59,12 +59,20 @@ type Setup struct {
 	TeamsOn func(on bool) (string, error)
 	// Tickets takes repo's GitHub issues as tickets, or stops.
 	Tickets func(repo string, on bool) (string, error)
+	// ReviewProvider selects the repository's automated code review backend
+	// ("coderabbit", "agy", or "off").
+	ReviewProvider func(repo, provider string) (string, error)
 	// CodeRabbit turns the CodeRabbit CLI review of repo's changes on, or
 	// off, when they go up unreviewed, as drafts for the owner.
 	CodeRabbit func(repo string, on bool) (string, error)
 	// CodeRabbitDeep turns CodeRabbit CLI --deep on or off for repo's
 	// local CLI review.
 	CodeRabbitDeep func(repo string, on bool) (string, error)
+	// CodeRabbitPR turns Ready-phase PR @coderabbitai review on or off for repo.
+	CodeRabbitPR func(repo string, on bool) (string, error)
+	// CodeRabbitMinSeverity sets the minimum PR thread severity floor for
+	// CodeRabbit review threads (""/"all", "minor", "major", or "critical").
+	CodeRabbitMinSeverity func(repo, severity string) (string, error)
 	// CodeRabbitVerify turns PR-comment CodeRabbit Verify (@coderabbitai verify
 	// posted once per medium/high-risk Ready pull request) on or off for repo.
 	CodeRabbitVerify func(repo string, on bool) (string, error)
@@ -369,32 +377,53 @@ func removeProjectKey(text, remove, sep string) string {
 
 // RepoState is one repo config.
 type RepoState struct {
-	Name, CloneURL, Base string
-	Account              string // bound GitHub account ID; empty when unbound or ambiguous
-	AccountOwner         string // bound GitHub account's owner login (without @)
-	FullName             string // OWNER/REPO when known
-	Ambiguous            bool   // visible to 2+ accounts, awaiting explicit binding
-	Model                string
-	Limits               string   // active check-fix and minor-threshold summary
-	MaxCheckFixes        string   // configured max_check_fixes override (empty when default)
-	MinorThreshold       string   // configured budget.minor_threshold override (empty when default)
-	MaxTokens            string   // configured budget.max_tokens override (empty when default)
-	MaxDuration          string   // configured budget.max_duration override (empty when default)
-	SpendTokens          string   // configured spend.max_tokens override (empty when default)
-	SpendReviews         string   // configured spend.max_reviews override (empty when default)
-	Checks               []string // each as name: command
-	Reviewers            []string
-	IgnoreChecks         []string // the checks of its pull requests that a draft doesn't wait for
-	Tickets              bool     // its GitHub issues are tickets, new ones too
-	Sandboxed            bool     // its setup and checks run in the Seatbelt sandbox
-	CodeRabbitOff        bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
-	CodeRabbitDeepOff    bool     // local CLI review omits --deep (standard diff-focused CLI review)
-	CodeRabbitVerify     bool     // posts @coderabbitai verify once per medium/high-risk Ready pull request
-	CustomBase           bool     // its base branch was explicitly saved by the owner
-	Configured           bool     // it has owner settings beyond what RepoState's own fields list
-	Starred              bool     // the owner keeps it at the top
-	UIVerify             RepoUIVerifyState
-	Problem              string
+	Name, CloneURL, Base  string
+	Account               string // bound GitHub account ID; empty when unbound or ambiguous
+	AccountOwner          string // bound GitHub account's owner login (without @)
+	FullName              string // OWNER/REPO when known
+	Ambiguous             bool   // visible to 2+ accounts, awaiting explicit binding
+	Model                 string
+	Limits                string   // active check-fix and minor-threshold summary
+	MaxCheckFixes         string   // configured max_check_fixes override (empty when default)
+	MinorThreshold        string   // configured budget.minor_threshold override (empty when default)
+	MaxTokens             string   // configured budget.max_tokens override (empty when default)
+	MaxDuration           string   // configured budget.max_duration override (empty when default)
+	SpendTokens           string   // configured spend.max_tokens override (empty when default)
+	SpendReviews          string   // configured spend.max_reviews override (empty when default)
+	Checks                []string // each as name: command
+	Reviewers             []string
+	IgnoreChecks          []string // the checks of its pull requests that a draft doesn't wait for
+	Tickets               bool     // its GitHub issues are tickets, new ones too
+	Sandboxed             bool     // its setup and checks run in the Seatbelt sandbox
+	ReviewProvider        string   // effective automated review backend ("coderabbit", "agy", or "off")
+	CodeRabbitOff         bool     // its changes get no CodeRabbit CLI review, and go up as drafts for the owner
+	CodeRabbitDeepOff     bool     // local CLI review omits --deep (standard diff-focused CLI review)
+	CodeRabbitPROff       bool     // skips Ready-phase PR @coderabbitai review while keeping local CLI review
+	CodeRabbitMinSeverity string   // optional minimum PR thread severity floor ("", "minor", "major", or "critical")
+	CodeRabbitVerify      bool     // posts @coderabbitai verify once per medium/high-risk Ready pull request
+	CustomBase            bool     // its base branch was explicitly saved by the owner
+	Configured            bool     // it has owner settings beyond what RepoState's own fields list
+	Starred               bool     // the owner keeps it at the top
+	UIVerify              RepoUIVerifyState
+	Problem               string
+}
+
+// EffectiveReviewProvider returns the normalized automated review backend for r
+// ("coderabbit", "agy", or "off"), falling back to legacy CodeRabbitOff when
+// ReviewProvider is unset.
+func (r RepoState) EffectiveReviewProvider() string {
+	switch strings.ToLower(strings.TrimSpace(r.ReviewProvider)) {
+	case "agy":
+		return "agy"
+	case "off":
+		return "off"
+	case "coderabbit":
+		return "coderabbit"
+	}
+	if r.CodeRabbitOff {
+		return "off"
+	}
+	return "coderabbit"
 }
 
 // NeedsAccount reports whether r has no deterministic GitHub account binding.
@@ -403,8 +432,7 @@ func (r RepoState) NeedsAccount() bool {
 }
 
 // BaseSetUp reports whether the repository has checks, settings or a problem
-// independent of its Starred, Tickets, CodeRabbitOff, CodeRabbitDeepOff and
-// CodeRabbitVerify switches.
+// independent of its Starred, Tickets, and review policy switches.
 func (r RepoState) BaseSetUp() bool {
 	return r.Configured || r.CustomBase || len(r.Checks) > 0 || r.Model != "" || len(r.Reviewers) > 0 ||
 		len(r.IgnoreChecks) > 0 || r.Sandboxed || r.UIVerify.Enabled || r.Problem != "" || r.Ambiguous
@@ -414,7 +442,8 @@ func (r RepoState) BaseSetUp() bool {
 // starred: it takes GitHub issues, has checks or a setting of the owner's,
 // or has a problem to show.
 func (r RepoState) OtherSetUp() bool {
-	return r.Tickets || r.CodeRabbitOff || r.CodeRabbitDeepOff || r.CodeRabbitVerify || r.BaseSetUp()
+	provider := r.EffectiveReviewProvider()
+	return r.Tickets || provider != "coderabbit" || r.CodeRabbitOff || r.CodeRabbitDeepOff || r.CodeRabbitPROff || r.CodeRabbitMinSeverity != "" || r.CodeRabbitVerify || r.BaseSetUp()
 }
 
 // SetUp reports whether the owner has set the repository up: it is starred,
@@ -474,9 +503,40 @@ func (r RepoState) IntakeSummary(jiraActive bool) string {
 	}
 }
 
+// ReviewLabel returns the at-a-glance code review provider pill text for r.
+func (r RepoState) ReviewLabel() string {
+	switch r.EffectiveReviewProvider() {
+	case "agy":
+		return "Review: AGY"
+	case "off":
+		return "Review: Off (drafts)"
+	default:
+		return "Review: CodeRabbit"
+	}
+}
+
+// ReviewClass returns the tag tone class ("ok", "brand", or "warn") for r's
+// code review provider pill.
+func (r RepoState) ReviewClass() string {
+	switch r.EffectiveReviewProvider() {
+	case "agy":
+		return "brand"
+	case "off":
+		return "warn"
+	default:
+		if r.CodeRabbitDeepOff {
+			return "warn"
+		}
+		return "ok"
+	}
+}
+
 // CodeRabbitLabel returns the at-a-glance CodeRabbit status pill text for r.
 func (r RepoState) CodeRabbitLabel() string {
-	if r.CodeRabbitOff {
+	if r.EffectiveReviewProvider() == "agy" {
+		return "Review: Adversarial AGY"
+	}
+	if r.CodeRabbitOff || r.EffectiveReviewProvider() == "off" {
 		if r.CodeRabbitVerify {
 			return "CodeRabbit: Verify only (drafts)"
 		}
@@ -494,10 +554,13 @@ func (r RepoState) CodeRabbitLabel() string {
 	return "CodeRabbit: Deep"
 }
 
-// CodeRabbitClass returns the tag tone class ("ok" or "warn") for r's
+// CodeRabbitClass returns the tag tone class ("ok", "brand", or "warn") for r's
 // CodeRabbit status pill.
 func (r RepoState) CodeRabbitClass() string {
-	if r.CodeRabbitOff || r.CodeRabbitDeepOff {
+	if r.EffectiveReviewProvider() == "agy" {
+		return "brand"
+	}
+	if r.CodeRabbitOff || r.EffectiveReviewProvider() == "off" || r.CodeRabbitDeepOff {
 		return "warn"
 	}
 	return "ok"
@@ -626,22 +689,24 @@ type AgentModelState struct {
 	Route           string // the route model; empty falls back to Default or BuiltinRoute
 	Triage          string // the triage model; empty falls back to Plan, the repo's model, Default, or BuiltinTriage
 	Plan            string // the plan model; empty falls back to the repo's model, Default, or BuiltinPlan
+	Review          string // the adversarial review model; empty falls back to BuiltinReview
 	Hydrator        string // the hydrator model; empty falls back to BuiltinHydrator
 	Verify          string // the UI verifier model; empty falls back to Default or BuiltinVerify
 	Builtin         string // the built-in implementation default's name
 	BuiltinRoute    string // the built-in routing default's name
 	BuiltinTriage   string // the built-in triage default's name
 	BuiltinPlan     string // the built-in planning default's name
+	BuiltinReview   string // the built-in adversarial review default's name
 	BuiltinHydrator string // the built-in hydrator default's name
 	BuiltinVerify   string // the built-in UI verifier default's name
 	Rules           string // one rule a line, as the form takes them
 }
 
 // AgentModelForm is what the owner enters for it: the default, route, triage,
-// plan, hydrator, and UI verifier models, and the rules, one a line, in place
-// of those there.
+// plan, review, hydrator, and UI verifier models, and the rules, one a line,
+// in place of those there.
 type AgentModelForm struct {
-	Default, Route, Triage, Plan, Hydrator, Verify, Rules string
+	Default, Route, Triage, Plan, Review, Hydrator, Verify, Rules string
 }
 
 // HydratorState holds ticket context hydrator limits and MCP summary shown on the setup page.

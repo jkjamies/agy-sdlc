@@ -544,7 +544,7 @@ func stoppedAtWorkerChecks(row Row, left *RunLeft) bool {
 }
 
 func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
-	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "while the coderabbit", "findings left unaddressed", "coderabbit findings unaddressed", "bypassed blocking coderabbit findings", "reverted its post-review changes") {
+	if containsAnyLower(row.Reason, "tree changed during review", "tree changed while coderabbit", "while the coderabbit", "while adversarial agy", "while the adversarial agy", "findings left unaddressed", "coderabbit findings unaddressed", "adversarial agy findings unaddressed", "bypassed blocking coderabbit findings", "bypassed blocking adversarial agy findings", "post-fix adversarial agy audit still found", "reverted its post-review changes") {
 		return true
 	}
 	if left != nil && len(left.Rounds) > 0 {
@@ -552,7 +552,7 @@ func stoppedAtWorkerReview(row Row, left *RunLeft) bool {
 		if last.Review != nil && !last.Review.Clean && last.Review.Incomplete == "" {
 			return true
 		}
-		if containsAnyLower(last.Verdict, "findings left unaddressed", "tree changed during review", "bypassed blocking findings") {
+		if containsAnyLower(last.Verdict, "findings left unaddressed", "tree changed during review", "bypassed blocking findings", "post-fix audit found") {
 			return true
 		}
 	}

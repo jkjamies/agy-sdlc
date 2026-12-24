@@ -114,8 +114,11 @@ function makeSetupResponse(): ApiSetupResponse {
         ignoreChecks: [],
         tickets: true,
         sandboxed: true,
+        reviewProvider: "coderabbit",
         codeRabbitOff: false,
         codeRabbitDeepOff: false,
+        codeRabbitPrOff: false,
+        codeRabbitMinSeverity: "",
         codeRabbitVerify: true,
         customBase: false,
         configured: true,
@@ -126,6 +129,8 @@ function makeSetupResponse(): ApiSetupResponse {
         intakeSummary: "GitHub Issues",
         codeRabbitLabel: "CLI + Verify",
         codeRabbitClass: "ok",
+        reviewLabel: "Review: CodeRabbit",
+        reviewClass: "ok",
       },
       {
         order: 2,
@@ -153,8 +158,11 @@ function makeSetupResponse(): ApiSetupResponse {
         ignoreChecks: [],
         tickets: false,
         sandboxed: false,
+        reviewProvider: "coderabbit",
         codeRabbitOff: false,
         codeRabbitDeepOff: false,
+        codeRabbitPrOff: false,
+        codeRabbitMinSeverity: "",
         codeRabbitVerify: false,
         customBase: false,
         configured: true,
@@ -165,6 +173,8 @@ function makeSetupResponse(): ApiSetupResponse {
         intakeSummary: "",
         codeRabbitLabel: "",
         codeRabbitClass: "",
+        reviewLabel: "Review: CodeRabbit",
+        reviewClass: "ok",
       },
     ],
     repoCounts: { total: 2, setUp: 2, starred: 1, needsAccount: 1 },
@@ -173,11 +183,13 @@ function makeSetupResponse(): ApiSetupResponse {
       route: "gemini-helium-high",
       triage: "gemini-4-neon-medium",
       plan: "gemini-2.5-pro",
+      review: "",
       hydrator: "gemini-2.5-flash",
       builtin: "gemini-2.5-pro",
       builtinRoute: "gemini-helium-high",
       builtinTriage: "gemini-4-neon-high",
       builtinPlan: "gemini-2.5-pro",
+      builtinReview: "gemini-4-neon-high",
       builtinHydrator: "gemini-2.5-flash",
       rules: "risk=high -> gemini-2.5-pro",
     },
@@ -480,6 +492,90 @@ describe("SetupWorkspace", () => {
         at: "",
         pr: true,
       });
+    });
+  });
+
+  it("manages Code Review providers, conditional CodeRabbit options, and Agent models Review field", async () => {
+    const client = new ApiClient("/k/api");
+    vi.spyOn(client, "getSetup").mockResolvedValue(makeSetupResponse());
+    const postSpy = vi.spyOn(client, "postSetup").mockResolvedValue({ ok: true, message: "Saved." });
+
+    const { rerender } = render(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="repos"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("setup-repos-section")).toBeInTheDocument();
+    });
+
+    // Clicking the review chip opens the drawer directly on the Code Review tab.
+    fireEvent.click(screen.getByRole("button", { name: "Code review provider for api" }));
+    expect(screen.getByTestId("repo-settings-drawer")).toBeInTheDocument();
+    expect(screen.getByTestId("review-provider-coderabbit")).toBeInTheDocument();
+
+    // Update PR review toggle and minimum severity floor under CodeRabbit.
+    fireEvent.click(screen.getByRole("switch", { name: "CodeRabbit PR review" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("coderabbit-pr", { repo: "api", on: false });
+    });
+    fireEvent.change(screen.getByLabelText("Minimum PR thread severity"), {
+      target: { value: "major" },
+    });
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("coderabbit-min-severity", {
+        repo: "api",
+        severity: "major",
+      });
+    });
+
+    // Switch provider to Adversarial AGY -> hides CodeRabbit options and shows AGY summary.
+    fireEvent.click(screen.getByRole("radio", { name: "Adversarial AGY" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("review-provider", { repo: "api", provider: "agy" });
+    });
+    expect(screen.getByTestId("review-provider-agy")).toBeInTheDocument();
+    expect(screen.queryByTestId("review-provider-coderabbit")).not.toBeInTheDocument();
+    expect(screen.getByText("gemini-4-neon-high")).toBeInTheDocument();
+
+    // Switch provider to Off -> shows draft-only notice.
+    fireEvent.click(screen.getByRole("radio", { name: "Off" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith("review-provider", { repo: "api", provider: "off" });
+    });
+    expect(screen.getByTestId("review-provider-off")).toBeInTheDocument();
+
+    // Close drawer and verify Agent models exposes and submits the Review field.
+    fireEvent.click(screen.getByRole("button", { name: "Close drawer" }));
+    rerender(
+      <SetupWorkspace
+        base={base}
+        client={client}
+        section="models"
+        rev={0}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+        onBumpRev={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("setup-models-section")).toBeInTheDocument();
+    const reviewInput = screen.getByLabelText(/Review \(built-in: gemini-4-neon-high\)/i);
+    fireEvent.change(reviewInput, { target: { value: "gemini-4-neon-medium" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save models" }));
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        "agent-model",
+        expect.objectContaining({
+          review: "gemini-4-neon-medium",
+        }),
+      );
     });
   });
 });

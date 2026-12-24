@@ -229,6 +229,38 @@ func TestAJiraSetupIsTheSameThroughTheCLIAsThroughThePage(t *testing.T) {
 	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {
 		t.Errorf("hydrator config differed between page and CLI")
 	}
+
+	// Review provider, PR review, min severity, and review model stay identical between CLI and Setup page.
+	t.Setenv("HOME", cliHome)
+	run(repoCmd, "set", "kodalitywasm", "--review-provider", "coderabbit", "--coderabbit-pr=false", "--coderabbit-min-severity", "major")
+	run(repoCmd, "set", "kodalitywasm", "--review-provider", "agy")
+	run(modelCmd, "set", "--review", "gemini-4-neon-high")
+	t.Setenv("HOME", pageHome)
+	must(s.ReviewProvider("kodalitywasm", "coderabbit"))
+	must(s.CodeRabbitPR("kodalitywasm", false))
+	must(s.CodeRabbitMinSeverity("kodalitywasm", "major"))
+	must(s.ReviewProvider("kodalitywasm", "agy"))
+	if _, err := s.CodeRabbitPR("kodalitywasm", true); err == nil {
+		t.Fatal("page CodeRabbitPR while review_provider=agy succeeded; want refusal")
+	}
+	if _, err := s.CodeRabbitMinSeverity("kodalitywasm", "critical"); err == nil {
+		t.Fatal("page CodeRabbitMinSeverity while review_provider=agy succeeded; want refusal")
+	}
+	must(s.AgentModel(page.AgentModelForm{
+		Default:  "gemini-3.8-flash-medium",
+		Review:   "gemini-4-neon-high",
+		Hydrator: "gemini-4-hydrogen-high",
+		Rules:    "feature high = gemini-4-argon\ndocs repo:kodalitywasm = gemini-3.8-flash-low",
+	}))
+	if st := s.State(); st.Agent.Review != "gemini-4-neon-high" || st.Agent.BuiltinReview == "" {
+		t.Errorf("page AgentModel review state = %+v", st.Agent)
+	}
+	if st := s.State(); len(st.Repos) != 1 || st.Repos[0].ReviewProvider != "agy" || !st.Repos[0].CodeRabbitPROff || st.Repos[0].CodeRabbitMinSeverity != "major" {
+		t.Errorf("page RepoState review fields = %+v", st.Repos)
+	}
+	if !reflect.DeepEqual(homeFiles(t, pageHome), homeFiles(t, cliHome)) {
+		t.Errorf("review provider/model config differed between page and CLI")
+	}
 }
 
 func multiHomeFiles(t *testing.T, home string, accountIDs []string) map[string]any {
