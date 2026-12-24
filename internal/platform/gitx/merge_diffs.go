@@ -85,13 +85,23 @@ func (r Repo) writeMergeDiffs(ctx context.Context, mergeBase, headSHA, baseSHA, 
 // in diffDir, unlinking any prior review-* files first so regeneration never
 // fails with EACCES.
 func (r Repo) WriteReviewDiff(ctx context.Context, baseSHA, treeSHA, diffDir string) (ReviewDiff, error) {
+	return r.WriteNamedReviewDiff(ctx, baseSHA, treeSHA, diffDir, "review")
+}
+
+// WriteNamedReviewDiff generates a scrubbed, rename/copy-aware (-M -C) unified
+// diff from baseSHA to treeSHA and stages chunked 0400 files under a
+// "<prefix>-" prefix in diffDir, unlinking any prior "<prefix>-*" files first.
+func (r Repo) WriteNamedReviewDiff(ctx context.Context, baseSHA, treeSHA, diffDir, prefix string) (ReviewDiff, error) {
 	if baseSHA == "" || treeSHA == "" || diffDir == "" {
 		return ReviewDiff{}, errors.New("base SHA, tree SHA, and diff directory are required")
+	}
+	if !validDiffPrefix(prefix) {
+		return ReviewDiff{}, fmt.Errorf("invalid diff prefix %q", prefix)
 	}
 	if err := os.MkdirAll(diffDir, layout.DirMode); err != nil {
 		return ReviewDiff{}, err
 	}
-	if err := removePrefixedFiles(diffDir, "review-"); err != nil {
+	if err := removePrefixedFiles(diffDir, prefix+"-"); err != nil {
 		return ReviewDiff{}, err
 	}
 	args := append(append([]string{"diff"}, diffArgs...), "-M", "-C", baseSHA, treeSHA, "--")
@@ -99,13 +109,13 @@ func (r Repo) WriteReviewDiff(ctx context.Context, baseSHA, treeSHA, diffDir str
 	if err != nil {
 		return ReviewDiff{}, err
 	}
-	chunks, idxBody, err := writeChunkedDiff(diffDir, "review", baseSHA, treeSHA, raw, reviewDiffFileMode)
+	chunks, idxBody, err := writeChunkedDiff(diffDir, prefix, baseSHA, treeSHA, raw, reviewDiffFileMode)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
 	indexFile := ""
 	if len(chunks) > 1 {
-		indexFile = "review-index.txt"
+		indexFile = prefix + "-index.txt"
 		var idx strings.Builder
 		fmt.Fprintf(&idx, "# Review diff chunk & hunk-header index (%s..%s)\n\n", shortSHA(baseSHA), shortSHA(treeSHA))
 		idx.WriteString(idxBody)
@@ -120,6 +130,19 @@ func (r Repo) WriteReviewDiff(ctx context.Context, baseSHA, treeSHA, diffDir str
 		Chunks:    chunks,
 		IndexFile: indexFile,
 	}, nil
+}
+
+func validDiffPrefix(prefix string) bool {
+	if prefix == "" || len(prefix) > 32 {
+		return false
+	}
+	for _, r := range prefix {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return prefix[0] != '-'
 }
 
 func removePrefixedFiles(dir, prefix string) error {

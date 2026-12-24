@@ -591,6 +591,89 @@ func SlotSettingsForMode(sandbox bool, workRoot, stateRoot, taskID string, slot,
 	return string(b), nil
 }
 
+// ReadOnlySlotSettings returns inline --settings JSON for a read-only agy
+// adversarial review turn in slot 1..maxSlots. It sets toolPermission to
+// "request-review", allows read_file only on the active slot's task checkout
+// and validated readOnlyDirs outside workRoot and stateRoot, and explicitly
+// denies writes, shell commands, MCP tools, URL tools, secret-shaped files,
+// .git metadata, sibling slots, and stateRoot.
+func ReadOnlySlotSettings(workRoot, stateRoot, taskID string, slot, maxSlots int, readOnlyDirs ...string) (string, error) {
+	work, err := cleanRequiredRoot("work root", workRoot)
+	if err != nil {
+		return "", err
+	}
+	state, err := cleanRequiredRoot("state root", stateRoot)
+	if err != nil {
+		return "", err
+	}
+	if taskID != "" && !task.ValidID(taskID) {
+		return "", fmt.Errorf("invalid task id %q", taskID)
+	}
+	if maxSlots < 1 || slot < 1 || slot > maxSlots {
+		return "", fmt.Errorf("slot %d out of range 1..%d", slot, maxSlots)
+	}
+	own := filepath.Join(work, fmt.Sprintf("slot-%d", slot))
+	checkout := own
+	if taskID != "" {
+		checkout = filepath.Join(own, strings.ToLower(taskID))
+	}
+	states := resolveAlso(state)
+	works := resolveAlso(work)
+	roDirs, err := validateReadOnlyDirs(readOnlyDirs, states, works)
+	if err != nil {
+		return "", err
+	}
+
+	allow := make([]string, 0, 2+len(roDirs))
+	seenAllow := make(map[string]bool, 2+len(roDirs))
+	for _, co := range resolveAlso(checkout) {
+		allow = appendUniqueRules(allow, seenAllow, "read_file("+co+")")
+	}
+	for _, dir := range roDirs {
+		allow = appendUniqueRules(allow, seenAllow, "read_file("+dir+")")
+	}
+
+	deny := make([]string, 0, 16+2*(maxSlots-1)+2*len(states)+len(roDirs))
+	seenDeny := make(map[string]bool, 16+2*(maxSlots-1)+2*len(states)+len(roDirs))
+	deny = appendUniqueRules(deny, seenDeny,
+		"write_file(*)",
+		"bash(*)",
+		"command(*)",
+		"mcp(*)",
+		"execute_url(*)",
+		"read_url(*)",
+		"download_url(*)",
+		"read_file(.git)",
+		"read_file(**/.git)",
+		"read_file(.git/**)",
+		"read_file(**/.git/**)",
+	)
+	deny = appendUniqueRules(deny, seenDeny, hydratorSecretDenyRules...)
+	for j := 1; j <= maxSlots; j++ {
+		if j == slot {
+			continue
+		}
+		sibling := filepath.Join(work, fmt.Sprintf("slot-%d", j))
+		for _, sib := range resolveAlso(sibling) {
+			deny = appendUniqueRules(deny, seenDeny, "write_file("+sib+")", "read_file("+sib+")")
+		}
+	}
+	for _, st := range states {
+		deny = appendUniqueRules(deny, seenDeny, "read_file("+st+")", "write_file("+st+")")
+	}
+	for _, dir := range roDirs {
+		deny = appendUniqueRules(deny, seenDeny, "write_file("+dir+")")
+	}
+	b, _ := json.Marshal(inlineSettings{
+		ToolPermission: "request-review",
+		Permissions: inlinePermissions{
+			Allow: allow,
+			Deny:  deny,
+		},
+	})
+	return string(b), nil
+}
+
 func cleanRequiredRoot(label, raw string) (string, error) {
 	cleaned := filepath.Clean(raw)
 	if !filepath.IsAbs(cleaned) || cleaned == "/" || strings.ContainsAny(cleaned, "()\r\n") {

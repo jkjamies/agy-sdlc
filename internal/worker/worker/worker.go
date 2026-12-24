@@ -208,12 +208,22 @@ func (w Worker) executeTask(ctx context.Context, q Queue, claim string, t task.T
 	if err != nil {
 		return task.Result{}, err
 	}
-	reviewer := coderabbit.Runner{
-		Bin: "coderabbit", Timeout: 40 * time.Minute,
-		// Versions are pinned per machine; the CLI must not update mid-run.
-		Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
+	var deps run.Deps
+	if cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderAgy {
+		reviewAgent, rerr := w.reviewAgentWithDirs(t, cfg, slot, slots, readOnlyDirs)
+		if rerr != nil {
+			return task.Result{}, rerr
+		}
+		deps = run.DefaultDeps(agent, nil)
+		deps.ReviewAgent = reviewAgent
+	} else {
+		reviewer := coderabbit.Runner{
+			Bin: "coderabbit", Timeout: 40 * time.Minute,
+			// Versions are pinned per machine; the CLI must not update mid-run.
+			Env: []string{"CODERABBIT_CLI_DISABLE_AUTO_UPDATE=true"},
+		}
+		deps = run.DefaultDeps(agent, reviewer)
 	}
-	deps := run.DefaultDeps(agent, reviewer)
 	deps.UnsandboxedAgent = !w.Sandbox
 	deps.ReadOnlyDirs = readOnlyDirs
 	deps.DiffDir = diffDir

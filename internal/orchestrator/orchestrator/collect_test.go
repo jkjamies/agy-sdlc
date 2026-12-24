@@ -205,7 +205,7 @@ func TestATicketsSpendIsCountedAcrossItsRuns(t *testing.T) {
 	e.work(t, task.Failed, "the review failed again")
 	e.tick(t)
 	r := e.want(t, store.Waiting)
-	if r.Tokens != 1_800_000 || r.Reviews != 2 || r.Attempts != 2 {
+	if r.Tokens != 1_800_000 || r.Reviews != 1+maxCLIReviewsPerRun || r.Attempts != 2 {
 		t.Fatalf("record = %+v; over the cap, no run starts, and a claim is cut to what a run can spend", r)
 	}
 	if len(e.src.comments) != 1 || !strings.Contains(e.src.comments[0], "spend cap") || !strings.Contains(e.src.comments[0], "1800000 tokens") {

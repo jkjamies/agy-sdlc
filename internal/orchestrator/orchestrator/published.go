@@ -792,6 +792,11 @@ func (o *Orchestrator) dispatch(ctx context.Context, rec *store.Record, to store
 		}
 		rec.Task.RepoConfig = full
 		rec.Task.Budget.Model, rec.ModelWhy = m.choose(*rec, cfg)
+		if full.EffectiveReviewProvider() == repoconfig.ReviewProviderAgy {
+			rec.Task.ReviewModel, _ = m.ChooseReview()
+		} else {
+			rec.Task.ReviewModel = ""
+		}
 		if full.UIVerify != nil && full.UIVerify.Enabled() {
 			rec.Task.VerifyModel, _ = m.ChooseVerify(full)
 			if o.VerifierConfig != nil {

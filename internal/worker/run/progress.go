@@ -323,7 +323,7 @@ func (r *runner) writeProgressLocked() {
 	}
 	r.prog.AgentSeconds = r.completedAgentSec + r.curRoundAgentSec
 	r.prog.TotalTokens = r.res.TotalTokens + r.intraTokens
-	r.prog.Usage = turn.AddTaskUsage(r.runUsage, r.intraUsage)
+	r.prog.Usage = turn.AddTaskUsage(turn.AddTaskUsage(r.runUsage, r.res.ReviewUsage), r.intraUsage)
 	r.prog.RoundTokens = r.roundTokens + r.intraTokens
 	r.prog.RoundUsage = turn.AddTaskUsage(r.roundUsage, r.intraUsage)
 	b, err := json.MarshalIndent(r.prog, "", "  ")

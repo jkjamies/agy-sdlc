@@ -92,6 +92,9 @@ type Task struct {
 	// ReproScreenshots names clean relative screenshot paths from the repro
 	// artifact directory to stage 0400 read-only for coding agent inspection.
 	ReproScreenshots []string `json:"repro_screenshots,omitempty"`
+	// ReviewModel names the model agy runs read-only adversarial code review
+	// on when review_provider is "agy"; empty falls back to DefaultReviewModel.
+	ReviewModel string `json:"review_model,omitempty"`
 	// VerifyModel names the model agy runs blind UI verification and bug
 	// reproduction on when ui_verify is enabled; empty falls back to
 	// DefaultVerifyModel.
@@ -247,6 +250,10 @@ const DefaultTriageModel = repoconfig.DefaultTriageModel
 // DefaultPlanModel is the model agy runs planning on when nothing else names
 // one.
 const DefaultPlanModel = repoconfig.DefaultPlanModel
+
+// DefaultReviewModel is the model agy runs read-only adversarial code review
+// on when nothing else names one.
+const DefaultReviewModel = repoconfig.DefaultReviewModel
 
 // DefaultHydratorModel is the model agy runs context hydration on when nothing
 // else names one.
@@ -581,6 +588,9 @@ func (t Task) Validate() error {
 				errs = append(errs, fmt.Errorf("repro_screenshots[%d] is not a clean relative path", i))
 			}
 		}
+	}
+	if t.ReviewModel != "" && !ValidModel(t.ReviewModel) {
+		errs = append(errs, fmt.Errorf("review_model %q is not a valid model name", t.ReviewModel))
 	}
 	if t.VerifyModel != "" && !ValidModel(t.VerifyModel) {
 		errs = append(errs, fmt.Errorf("verify_model %q is not a valid model name", t.VerifyModel))

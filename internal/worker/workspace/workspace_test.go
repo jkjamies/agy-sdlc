@@ -374,6 +374,29 @@ func TestCloneSetupSandboxScopedDirsAndCheckpointDirSwap(t *testing.T) {
 	if err != nil || !strings.Contains(string(chunkBody), "untracked.go") || !strings.Contains(string(chunkBody), "+func Changed()") {
 		t.Fatalf("staged review chunk body = %q, %v", chunkBody, err)
 	}
+	// StageReviewDeltaDiff stages delta-001.diff without removing review-001.diff.
+	writeFile(t, revRepo.WorkTree, "a.go", "package a\nfunc Changed() { _ = 1 }\n")
+	_, _, revTree2, err := revRepo.PatchWithTree(context.Background(), revBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deltaRD, err := wRev.StageReviewDeltaDiff(context.Background(), revTree, revTree2)
+	if err != nil || len(deltaRD.Chunks) != 1 || deltaRD.Chunks[0].Name != "delta-001.diff" {
+		t.Fatalf("StageReviewDeltaDiff = %+v, %v", deltaRD, err)
+	}
+	if _, err := os.Stat(chunkPath); err != nil {
+		t.Fatalf("StageReviewDeltaDiff removed review-001.diff: %v", err)
+	}
+	deltaBody, err := os.ReadFile(filepath.Join(createdDiff, deltaRD.Chunks[0].Name))
+	if err != nil || !strings.Contains(string(deltaBody), "+func Changed() { _ = 1 }") {
+		t.Fatalf("delta chunk body = %q, %v", deltaBody, err)
+	}
+	if _, err := revRepo.WriteNamedReviewDiff(context.Background(), revBase, revTree, createdDiff, "../bad"); err == nil {
+		t.Fatal("WriteNamedReviewDiff accepted path-traversal prefix")
+	}
+	if rdEmpty, err := emptyWS.StageReviewDeltaDiff(context.Background(), "aaa", "bbb"); err != nil || len(rdEmpty.Chunks) != 0 {
+		t.Fatalf("StageReviewDeltaDiff(empty DiffDir) = %+v, %v", rdEmpty, err)
+	}
 	cleanDiff()
 	if _, err := os.Stat(createdDiff); !os.IsNotExist(err) {
 		t.Fatalf("auto DiffDir with 0400 files not removed: %v", err)

@@ -23,7 +23,7 @@ const (
 	repoUsage                 = "usage: agy-orchestrator repo set NAME [flags] | repo verify NAME [flags] | repo infer NAME | repo issues NAME on|off | repo coderabbit NAME on|off | repo coderabbit-deep NAME on|off | repo coderabbit-verify NAME on|off | repo sync [--account ID] [--refresh]"
 	repoSyncUsage             = "usage: agy-orchestrator repo sync [--account ID] [--refresh]"
 	repoInferUsage            = "usage: agy-orchestrator repo infer NAME"
-	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--coderabbit-pr=true|false] [--coderabbit-min-severity all|minor|major|critical] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
+	repoSetUsage              = "usage: agy-orchestrator repo set NAME [--account ID] [--base BRANCH] [--clone-url URL] [--setup COMMAND]... [--check NAME=COMMAND]... [--reviewer LOGIN]... [--ignore-check NAME]... [--no-ignore-checks] [--sandbox-checks=true|false] [--review-provider coderabbit|agy|off] [--coderabbit=true|false] [--coderabbit-deep=true|false] [--coderabbit-verify=true|false] [--coderabbit-pr=true|false] [--coderabbit-min-severity all|minor|major|critical] [--model MODEL] [--max-check-fixes N] [--minor-threshold N] [--max-tokens N] [--max-duration DURATION] [--spend-tokens N] [--spend-reviews N]"
 	repoIssuesUsage           = "usage: agy-orchestrator repo issues NAME on|off"
 	repoCodeRabbitUsage       = "usage: agy-orchestrator repo coderabbit NAME on|off"
 	repoCodeRabbitDeepUsage   = "usage: agy-orchestrator repo coderabbit-deep NAME on|off"
@@ -184,6 +184,7 @@ type repoSetFlags struct {
 	ignore                wordList
 	noIgnore              *bool
 	sandbox               *bool
+	reviewProvider        *string
 	coderabbit            *bool
 	coderabbitDeep        *bool
 	coderabbitVerify      *bool
@@ -205,6 +206,7 @@ func bindRepoSetFlags(fs *flag.FlagSet) *repoSetFlags {
 		cloneURL:              fs.String("clone-url", "", "where to clone it from, over SSH"),
 		noIgnore:              fs.Bool("no-ignore-checks", false, "ignore none of its pull requests' checks"),
 		sandbox:               fs.Bool("sandbox-checks", false, "run its setup and checks under Seatbelt, denied your secrets"),
+		reviewProvider:        fs.String("review-provider", "", "automated code review backend: coderabbit, agy (read-only adversarial agy session), or off (drafts)"),
 		coderabbit:            fs.Bool("coderabbit", true, "review its changes with the CodeRabbit CLI; false sends those that pass their checks up as drafts for you"),
 		coderabbitDeep:        fs.Bool("coderabbit-deep", true, "run the local CLI review with --deep (full PR review policy); false runs a standard diff-focused CLI review"),
 		coderabbitVerify:      fs.Bool("coderabbit-verify", false, "post @coderabbitai verify once per medium/high-risk ready pull request (CodeRabbit-side Verify setup is configured manually per project)"),
@@ -228,13 +230,20 @@ func bindRepoSetFlags(fs *flag.FlagSet) *repoSetFlags {
 func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 	changed := 0
 	deepSet := false
+	providerSet := false
+	crSet := false
 	var flagErr error
 	fs.Visit(func(fl *flag.Flag) {
 		switch fl.Name {
-		case "account", "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "coderabbit", "coderabbit-deep", "coderabbit-verify", "coderabbit-pr", "coderabbit-min-severity", "model":
+		case "account", "base", "clone-url", "setup", "check", "reviewer", "ignore-check", "no-ignore-checks", "sandbox-checks", "review-provider", "coderabbit", "coderabbit-deep", "coderabbit-verify", "coderabbit-pr", "coderabbit-min-severity", "model":
 			changed++
-			if fl.Name == "coderabbit-deep" {
+			switch fl.Name {
+			case "coderabbit-deep":
 				deepSet = true
+			case "review-provider":
+				providerSet = true
+			case "coderabbit":
+				crSet = true
 			}
 		case "max-check-fixes", "minor-threshold", "max-tokens", "max-duration", "spend-tokens", "spend-reviews":
 			changed++
@@ -246,6 +255,9 @@ func (f *repoSetFlags) validate(fs *flag.FlagSet) (bool, error) {
 	})
 	if changed == 0 {
 		return false, errors.New("give a setting to change; " + repoSetUsage)
+	}
+	if providerSet && crSet {
+		return false, errors.New("--review-provider and --coderabbit together say two things; give one")
 	}
 	return deepSet, flagErr
 }
@@ -263,6 +275,11 @@ func (f *repoSetFlags) validateFlagBound(name string) error {
 	case "account":
 		if !app.ValidAccountID(*f.account) {
 			return fmt.Errorf("--account %q must match ^[a-z0-9][a-z0-9-]{0,31}$", *f.account)
+		}
+	case "review-provider":
+		p := strings.ToLower(strings.TrimSpace(*f.reviewProvider))
+		if p == "" || !repoconfig.ValidReviewProvider(p) {
+			return fmt.Errorf("--review-provider %q must be coderabbit, agy, or off", *f.reviewProvider)
 		}
 	case "coderabbit-min-severity":
 		norm := normalizeMinSeverity(*f.coderabbitMinSeverity)
@@ -295,6 +312,20 @@ func (f *repoSetFlags) validateFlagBound(name string) error {
 		}
 	}
 	return nil
+}
+
+func applyReviewProviderOverride(g *githubRepo, provider string) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case repoconfig.ReviewProviderCodeRabbit:
+		g.ReviewProvider = ""
+		g.CodeRabbitOff = false
+	case repoconfig.ReviewProviderAgy:
+		g.ReviewProvider = repoconfig.ReviewProviderAgy
+		g.CodeRabbitOff = false
+	case repoconfig.ReviewProviderOff:
+		g.ReviewProvider = repoconfig.ReviewProviderOff
+		g.CodeRabbitOff = false
+	}
 }
 
 func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo, prevWeb, web string) {
@@ -340,7 +371,10 @@ func (f *repoSetFlags) apply(fs *flag.FlagSet, g *githubRepo, prevWeb, web strin
 			}
 		case "sandbox-checks":
 			g.SandboxChecks = *f.sandbox
+		case "review-provider":
+			applyReviewProviderOverride(g, *f.reviewProvider)
 		case "coderabbit":
+			g.ReviewProvider = ""
 			g.CodeRabbitOff = !*f.coderabbit
 		case "coderabbit-deep":
 			g.CodeRabbitDeepOff = !*f.coderabbitDeep
@@ -508,8 +542,8 @@ func repoSetCmd(args []string) (int, error) {
 	web, _ := e.accountWeb(account)
 	originChanged := flagSet(fs, "account") && !flagSet(fs, "clone-url") && httpsOriginDiffers(g.CloneURL, web)
 	f.apply(fs, &g, prevWeb, web)
-	if deepSet && g.CodeRabbitOff {
-		return 1, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
+	if deepSet && g.EffectiveReviewProvider() != repoconfig.ReviewProviderCodeRabbit {
+		return 1, fmt.Errorf("CodeRabbit review is not active for %s: select coderabbit review before changing --coderabbit-deep", repo)
 	}
 	if err := g.Validate(); err != nil {
 		return 1, err
@@ -551,8 +585,8 @@ func repoSetCmd(args []string) (int, error) {
 			cur.Account = g.Account
 			cur.Ambiguous = false
 		}
-		if deepSet && cur.CodeRabbitOff {
-			return nil, false, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing --coderabbit-deep", repo)
+		if deepSet && cur.EffectiveReviewProvider() != repoconfig.ReviewProviderCodeRabbit {
+			return nil, false, fmt.Errorf("CodeRabbit review is not active for %s: select coderabbit review before changing --coderabbit-deep", repo)
 		}
 		if err := cur.Validate(); err != nil {
 			return nil, false, err
@@ -681,6 +715,7 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 		if i >= 0 {
 			g = list[i]
 		}
+		g.ReviewProvider = ""
 		g.CodeRabbitOff = !on
 		if cfgErr == nil {
 			g.FillShell(cfg)
@@ -703,20 +738,20 @@ func (e *env) useCodeRabbit(repo string, on bool) (string, error) {
 
 // useCodeRabbitDeep turns CodeRabbit CLI --deep on or off for a repo's
 // local CLI review, as repo coderabbit-deep and the page's switch do. It
-// refuses changes while CodeRabbit CLI review is off for the repo.
+// refuses changes while CodeRabbit review is not active for the repo.
 func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
 	if !repoconfig.ValidName(repo) {
 		return "", fmt.Errorf("%q can't name a repo", repo)
 	}
 	cur, onDisk := e.findGitHubRepo(repo)
-	if onDisk && cur.CodeRabbitOff {
+	if onDisk && cur.EffectiveReviewProvider() != repoconfig.ReviewProviderCodeRabbit {
 		return "", fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
 	}
 	cfg, cfgErr := e.loadRepo(repo)
 	if cfgErr != nil && !onDisk {
 		return "", cfgErr
 	}
-	if cfgErr == nil && cfg.CodeRabbitOff {
+	if cfgErr == nil && cfg.EffectiveReviewProvider() != repoconfig.ReviewProviderCodeRabbit {
 		return "", fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
 	}
 	err := e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
@@ -725,7 +760,7 @@ func (e *env) useCodeRabbitDeep(repo string, on bool) (string, error) {
 		if i >= 0 {
 			g = list[i]
 		}
-		if g.CodeRabbitOff {
+		if g.EffectiveReviewProvider() != repoconfig.ReviewProviderCodeRabbit {
 			return nil, false, fmt.Errorf("CodeRabbit review is off for %s: enable it before changing deep review", repo)
 		}
 		g.CodeRabbitDeepOff = !on

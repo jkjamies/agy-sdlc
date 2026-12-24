@@ -319,13 +319,24 @@ func (w *Workspace) EnsureDiffDir(preset string) (func(), error) {
 }
 
 // StageReviewDiff writes a scrubbed, rename/copy-aware (-M -C) unified diff
-// from baseSHA to treeSHA into w.DiffDir with mode 0400 for CodeRabbit review
-// triage. It returns an empty ReviewDiff when w.DiffDir is unset.
+// from baseSHA to treeSHA into w.DiffDir with mode 0400 for review triage.
+// It returns an empty ReviewDiff when w.DiffDir is unset.
 func (w *Workspace) StageReviewDiff(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error) {
 	if w.DiffDir == "" || baseSHA == "" || treeSHA == "" {
 		return gitx.ReviewDiff{}, nil
 	}
 	return w.Repo.WriteReviewDiff(ctx, baseSHA, treeSHA, w.DiffDir)
+}
+
+// StageReviewDeltaDiff writes a scrubbed, rename/copy-aware (-M -C) unified
+// delta diff from fromSHA to toSHA into w.DiffDir under a separate "delta-"
+// prefix so post-fix audit chunks never overwrite or get deleted by "review-"
+// chunks.
+func (w *Workspace) StageReviewDeltaDiff(ctx context.Context, fromSHA, toSHA string) (gitx.ReviewDiff, error) {
+	if w.DiffDir == "" || fromSHA == "" || toSHA == "" {
+		return gitx.ReviewDiff{}, nil
+	}
+	return w.Repo.WriteNamedReviewDiff(ctx, fromSHA, toSHA, w.DiffDir, "delta")
 }
 
 // EnsureLogDir binds LogDir to preset or creates a temporary read-only log

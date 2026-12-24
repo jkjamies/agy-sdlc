@@ -20,7 +20,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
 )
 
-const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--route MODEL] [--triage MODEL] [--plan MODEL] [--hydrator MODEL] [--verify MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
+const modelUsage = `usage: agy-orchestrator model list | model set [--default MODEL] [--route MODEL] [--triage MODEL] [--plan MODEL] [--review MODEL] [--hydrator MODEL] [--verify MODEL] [--rule "KIND RISK repo:NAME = MODEL"]... [--no-rules] | model pick ID MODEL|auto`
 
 // modelCmd shows and sets how the model agy runs each ticket on is chosen,
 // and picks one for a ticket.
@@ -70,13 +70,14 @@ func modelListCmd(args []string) (int, error) {
 	return 0, nil
 }
 
-// modelSetCmd changes the default, route, triage, plan, hydrator, verify models, or rules.
+// modelSetCmd changes the default, route, triage, plan, review, hydrator, verify models, or rules.
 func modelSetCmd(args []string) (int, error) {
 	fs, e := newFlags("model set")
 	def := fs.String("default", "", "the model for a ticket nothing else chooses one for; empty for the built-in "+task.DefaultModel)
 	route := fs.String("route", "", "the model multi-repo routing runs with; empty falls back to default or "+task.DefaultRouteModel)
 	triage := fs.String("triage", "", "the model ticket triage runs with; empty falls back to plan, the repo's model, default, or "+task.DefaultTriageModel)
 	plan := fs.String("plan", "", "the model planning runs with; empty falls back to the repo's model, default, or "+task.DefaultPlanModel)
+	reviewModel := fs.String("review", "", "the model read-only adversarial agy code review runs with; empty for the built-in "+task.DefaultReviewModel)
 	hydratorModel := fs.String("hydrator", "", "the model context hydration runs with; empty for the built-in "+task.DefaultHydratorModel)
 	verifyModel := fs.String("verify", "", "the model UI verification runs with; empty falls back to default or "+task.DefaultVerifyModel)
 	var rules wordList
@@ -99,6 +100,8 @@ func modelSetCmd(args []string) (int, error) {
 			ch.Triage = triage
 		case "plan":
 			ch.Plan = plan
+		case "review":
+			ch.Review = reviewModel
 		case "hydrator":
 			ch.Hydrator = hydratorModel
 		case "verify":
@@ -113,7 +116,7 @@ func modelSetCmd(args []string) (int, error) {
 		}
 		ch.Rules = &[]string{}
 	}
-	if ch.Default == nil && ch.Route == nil && ch.Triage == nil && ch.Plan == nil && ch.Hydrator == nil && ch.Verify == nil && ch.Rules == nil {
+	if ch.Default == nil && ch.Route == nil && ch.Triage == nil && ch.Plan == nil && ch.Review == nil && ch.Hydrator == nil && ch.Verify == nil && ch.Rules == nil {
 		return 1, errors.New("give a setting to change; " + modelUsage)
 	}
 	said, err := e.setAgentModel(ch)
@@ -234,6 +237,11 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	if m.Plan != "" {
 		plan = fmt.Sprintf(" Planning uses %s, unless a model is picked for the ticket.", m.Plan)
 	}
+	reviewDef := "the built-in " + task.DefaultReviewModel
+	if m.Review != "" {
+		reviewDef = m.Review
+	}
+	rev := fmt.Sprintf(" Adversarial review uses %s.", reviewDef)
 	hydratorDef := "the built-in " + task.DefaultHydratorModel
 	if m.Hydrator != "" {
 		hydratorDef = m.Hydrator
@@ -243,7 +251,7 @@ func describeAgentModel(m orchestrator.AgentModel) string {
 	if m.Verify != "" {
 		ver = fmt.Sprintf(" UI verification uses %s.", m.Verify)
 	}
-	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s%s%s%s", rules, def, route, triage, plan, hyd, ver)
+	return fmt.Sprintf("A ticket's runs use the model picked for it,%s else its repo config's model, else %s.%s%s%s%s%s%s", rules, def, route, triage, plan, rev, hyd, ver)
 }
 
 // agentModelChange is a change to the orchestrator config's agent_model:
@@ -255,6 +263,7 @@ type agentModelChange struct {
 	Route    *string
 	Triage   *string
 	Plan     *string
+	Review   *string
 	Hydrator *string
 	Verify   *string
 	Rules    *[]string
@@ -296,6 +305,9 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Plan != nil {
 			now.Plan = strings.TrimSpace(*ch.Plan)
 		}
+		if ch.Review != nil {
+			now.Review = strings.TrimSpace(*ch.Review)
+		}
 		if ch.Hydrator != nil {
 			now.Hydrator = strings.TrimSpace(*ch.Hydrator)
 		}
@@ -305,7 +317,7 @@ func (e *env) setAgentModel(ch agentModelChange) (string, error) {
 		if ch.Rules != nil {
 			now.Rules = rules
 		}
-		if now.Default == "" && now.Route == "" && now.Triage == "" && now.Plan == "" && now.Hydrator == "" && now.Verify == "" && len(now.Rules) == 0 {
+		if now.Default == "" && now.Route == "" && now.Triage == "" && now.Plan == "" && now.Review == "" && now.Hydrator == "" && now.Verify == "" && len(now.Rules) == 0 {
 			delete(m, "agent_model")
 			return nil
 		}

@@ -71,8 +71,9 @@ order:
    the background job `start` installs: none, one that runs this binary,
    one that runs another, which warns, or one whose binary is gone, which
    fails, since it then fails at every login. The CodeRabbit CLI is checked
-   only where a repo config has its review on, as each does unless
-   `coderabbit_off` is set, and one that can't be read counts as on; then
+   only where a repo config resolves `EffectiveReviewProvider()` to
+   `"coderabbit"` (skipping repos configured with `review_provider: "agy"`,
+   `"off"`, or legacy `coderabbit_off`), and one that can't be read counts as on; then
    it must be on the path and signed in, by `coderabbit auth status
    --agent`, whose `authenticated` field alone is read, never the account
    it names. *Why:* a review that can't run leaves each change a draft for

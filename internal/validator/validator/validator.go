@@ -105,6 +105,7 @@ type Validator struct {
 	Exec                  func(ctx context.Context, argv []string, timeout time.Duration, logName string) error
 	StageLocalLog         func(logName string) (tail, stagedPath string)
 	StageReviewDiff       func(ctx context.Context, baseSHA, treeSHA string) (gitx.ReviewDiff, error)
+	StageReviewDeltaDiff  func(ctx context.Context, fromSHA, toSHA string) (gitx.ReviewDiff, error)
 	StageVerifyFeedback   func(res uiverify.Result) []string
 	ReadVerifyDiagnostics func() string
 	OpenLog               func(name string) (*os.File, error)
@@ -125,7 +126,9 @@ type Validator struct {
 	verifiedPatch       []byte
 	verifiedFiles       []string
 	reviewedPatch       []byte
+	reviewedTreeSHA     string
 	reviewedFindings    []NumberedFinding
+	postFixAudited      bool
 	lastVerifiedPatch   []byte
 	lastVerifiedFiles   []string
 	pendingFindings     []NumberedFinding
@@ -596,9 +599,14 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 }
 
 func (v *Validator) verifyReviewStep(ctx context.Context, round *task.Round, patch []byte, files []string, treeSHA string) Outcome {
-	if v.Config.CodeRabbitOff {
-		round.Verdict = "passed its checks, with CodeRabbit off"
-		return unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)
+	provider := v.Config.EffectiveReviewProvider()
+	if provider == repoconfig.ReviewProviderOff {
+		if v.Config.CodeRabbitOff {
+			round.Verdict = "passed its checks, with CodeRabbit off"
+			return unreviewed("every check passed; the repo config turns the CodeRabbit review off", patch, files)
+		}
+		round.Verdict = "passed its checks, with code review off"
+		return unreviewed("every check passed; the repo config turns automated code review off", patch, files)
 	}
 	heldBeforeReview, herr := v.Baseline.HeldFiles(ctx, files)
 	if herr != nil {
@@ -632,15 +640,21 @@ func (v *Validator) verifyReviewStep(ctx context.Context, round *task.Round, pat
 				Files:       files,
 			}
 		}
-		round.Verdict = "modified review configuration"
-		return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
+		if provider == repoconfig.ReviewProviderCodeRabbit {
+			round.Verdict = "modified review configuration"
+			return unreviewed("the change modifies CodeRabbit's configuration, so its CLI review is not independent", patch, files)
+		}
 	}
 	if v.Task.Kind == task.KindResolve {
 		round.Verdict = "checks passed (PR fix round)"
+		reason := "every check passed; local CodeRabbit CLI review skipped on PR fix round"
+		if provider == repoconfig.ReviewProviderAgy {
+			reason = "every check passed; local adversarial agy review skipped on PR fix round"
+		}
 		return Outcome{
 			Kind:                KindPass,
 			TaskOutcome:         task.ReadyForPR,
-			Reason:              "every check passed; local CodeRabbit CLI review skipped on PR fix round",
+			Reason:              reason,
 			ReviewSkippedReason: task.ReviewSkippedResolve,
 			WithPatch:           true,
 			Patch:               patch,
@@ -654,10 +668,14 @@ func (v *Validator) verifyReviewStep(ctx context.Context, round *task.Round, pat
 			return out
 		}
 		round.Verdict = "checks passed (low risk)"
+		reason := "every check passed; local CodeRabbit CLI review skipped for low-risk change"
+		if provider == repoconfig.ReviewProviderAgy {
+			reason = "every check passed; local adversarial agy review skipped for low-risk change"
+		}
 		return Outcome{
 			Kind:                KindPass,
 			TaskOutcome:         task.ReadyForPR,
-			Reason:              "every check passed; local CodeRabbit CLI review skipped for low-risk change",
+			Reason:              reason,
 			ReviewSkippedReason: task.ReviewSkippedLowRisk,
 			WithPatch:           true,
 			Patch:               patch,

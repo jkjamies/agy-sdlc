@@ -317,13 +317,13 @@ func (e *env) codeRabbitChecks(ctx context.Context) []doctor.Result {
 				anyOn = true
 				break
 			}
-			if !cfg.CodeRabbitOff {
+			if cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderCodeRabbit {
 				anyOn = true
 				break
 			}
 		}
 		if ctx.Err() == nil && len(names) > 0 && !anyOn {
-			return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo: their changes go up as drafts for you"}}
+			return []doctor.Result{{Name: name, Status: doctor.OK, Detail: "off for every repo (all use agy or off)"}}
 		}
 	}
 	found := doctor.Program(name, fix, false)

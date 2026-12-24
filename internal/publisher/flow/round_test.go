@@ -1303,6 +1303,24 @@ func TestReadyVerifyPostsSeparatelyRetriesMidPassRiskGatingAndPersistsVerifyAske
 	if p, err := PlanRoundWith(context.Background(), acNoBot, cfgNoBot, dirsNoBot, 7, RoundOptions{Risk: "high"}); err != nil || p.Asked || !p.Promoted {
 		t.Fatalf("without coderabbitai[bot] = %+v, %v; want immediate Step 2 handoff without asks", p, err)
 	}
+
+	// 5. With review_provider "agy" or "off", Ready never posts @coderabbitai review or verify
+	// even if CodeRabbitVerify is set.
+	for _, prov := range []string{repoconfig.ReviewProviderAgy, repoconfig.ReviewProviderOff} {
+		fProv := &fakeGitHub{t: t, pr: readyOnGitHub()}
+		acProv, cfgProv, dirsProv := appOn(t, fProv)
+		cfgProv.ReviewProvider = prov
+		cfgProv.CodeRabbitVerify = true
+		p, err := PlanRoundWith(context.Background(), acProv, cfgProv, dirsProv, 7, RoundOptions{Risk: "high"})
+		if err != nil || p.Asked || p.Decision.Ask || p.Decision.AskVerify || !p.Promoted {
+			t.Fatalf("review_provider=%q Ready = %+v, %v; want immediate handoff with zero CodeRabbit asks", prov, p, err)
+		}
+		for _, body := range fProv.commentBodies() {
+			if strings.Contains(body, "@coderabbitai") {
+				t.Fatalf("review_provider=%q posted CodeRabbit trigger %q; want none", prov, body)
+			}
+		}
+	}
 }
 
 func TestAStep2HandOffFailureRetriesCleanlyWithoutDuplicateNotes(t *testing.T) {

@@ -51,6 +51,13 @@ type Config struct {
 	// BlockingSeverities are the CodeRabbit severities that fail a review.
 	BlockingSeverities []string `json:"blocking_severities"`
 
+	// ReviewProvider selects the repository's automated code review backend:
+	// "coderabbit" (local CodeRabbit CLI + Ready PR @coderabbitai review),
+	// "agy" (separate read-only adversarial agy session + post-fix delta audit),
+	// or "off" (no automated review; changes open as drafts). When empty,
+	// CodeRabbitOff selects "off" and otherwise defaults to "coderabbit".
+	ReviewProvider string `json:"review_provider,omitempty"`
+
 	// CodeRabbitOff turns both local CodeRabbit CLI review and Ready-for-Review
 	// @coderabbitai review comment/wait off. Then a change that passes its
 	// checks goes up unreviewed, as a draft for the owner, and the agent never
@@ -187,12 +194,47 @@ type Budget struct {
 	Model              string   `json:"model,omitempty"`                // DefaultModel when empty
 }
 
+// Supported automated review providers for Config.ReviewProvider.
+const (
+	ReviewProviderCodeRabbit = "coderabbit"
+	ReviewProviderAgy        = "agy"
+	ReviewProviderOff        = "off"
+)
+
+// ValidReviewProvider reports whether s is an empty or supported review provider.
+func ValidReviewProvider(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", ReviewProviderCodeRabbit, ReviewProviderAgy, ReviewProviderOff:
+		return true
+	}
+	return false
+}
+
+// EffectiveReviewProvider returns the resolved automated review provider for c:
+// explicit ReviewProvider when set, otherwise ReviewProviderOff when
+// CodeRabbitOff is true, else ReviewProviderCodeRabbit.
+func (c Config) EffectiveReviewProvider() string {
+	switch strings.ToLower(strings.TrimSpace(c.ReviewProvider)) {
+	case ReviewProviderCodeRabbit:
+		return ReviewProviderCodeRabbit
+	case ReviewProviderAgy:
+		return ReviewProviderAgy
+	case ReviewProviderOff:
+		return ReviewProviderOff
+	}
+	if c.CodeRabbitOff {
+		return ReviewProviderOff
+	}
+	return ReviewProviderCodeRabbit
+}
+
 // Defaults for a run's budget.
 const (
 	DefaultModel              = "gemini-helium-high"
 	DefaultRouteModel         = DefaultModel
 	DefaultTriageModel        = DefaultPlanModel
 	DefaultPlanModel          = "gemini-4-neon-high"
+	DefaultReviewModel        = DefaultPlanModel
 	DefaultHydratorModel      = "gemini-helium-high"
 	DefaultPRAuthorModel      = "gemini-helium-high"
 	DefaultMaxTokens          = 7_500_000
@@ -603,6 +645,11 @@ func (c Config) Validate() error {
 	if c.Spend.Tokens() < c.Budget.Tokens() {
 		errs = append(errs, fmt.Errorf("spend (%d tokens) must allow at least one run's budget (%d tokens)",
 			c.Spend.Tokens(), c.Budget.Tokens()))
+	}
+	if !ValidReviewProvider(c.ReviewProvider) {
+		errs = append(errs, fmt.Errorf("review_provider %q must be coderabbit, agy, or off", c.ReviewProvider))
+	} else if strings.EqualFold(strings.TrimSpace(c.ReviewProvider), ReviewProviderCodeRabbit) && c.CodeRabbitOff {
+		errs = append(errs, errors.New("review_provider \"coderabbit\" conflicts with coderabbit_off"))
 	}
 	if !ValidMinSeverity(c.CodeRabbitMinSeverity) {
 		errs = append(errs, fmt.Errorf("coderabbit_min_severity %q must be minor, major, or critical", c.CodeRabbitMinSeverity))
