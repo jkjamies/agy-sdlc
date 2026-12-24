@@ -180,6 +180,13 @@ func (w *Workspace) ValidateSandbox() error {
 	for _, ch := range w.Config.Checks {
 		commands = append(commands, ch.Command)
 	}
+	if uv := w.Config.UIVerify; uv != nil && uv.Enabled() {
+		commands = append(commands, uv.Build...)
+		commands = append(commands, uv.Install...)
+		commands = append(commands, uv.Start...)
+		commands = append(commands, uv.ReadyCheck...)
+		commands = append(commands, uv.Teardown...)
+	}
 	for _, argv := range commands {
 		if _, err := w.SandboxFn(argv); err != nil {
 			return fmt.Errorf("sandbox_checks: %w", err)

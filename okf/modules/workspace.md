@@ -76,7 +76,13 @@ verification ([validator](/modules/validator.md)).
 - **Setup execution and read-only log staging.** `ExecCommand` and
   `Workspace.Exec` run repo setup and check commands in a process group
   ([proc](/modules/proc.md)) with scrubbed environments and optional Seatbelt
-  wrapping ([seatbelt](/modules/seatbelt.md)). `StageLocalLog`,
+  wrapping ([seatbelt](/modules/seatbelt.md)), and `Workspace.ValidateSandbox`
+  pre-validates `Setup`, `Checks`, and enabled `UIVerify` target commands
+  (`Build`, `Install`, `Start`, `ReadyCheck`, `Teardown`) fail-closed before
+  anything executes. `ReadVerifyDiagnostics` reads `logs/browser-diagnostics.json`
+  and `logs/start-*.log` through `os.OpenRoot`, opening `verify/logs` via
+  `Lstat` + `O_RDONLY|O_DIRECTORY|O_NONBLOCK` + `SameFile` verification so a
+  FIFO placed there by an untrusted target process cannot block reads. `StageLocalLog`,
   `StageSeedCheckLog`, `PrepareResolveChecks`, and `StageLogFile` stream-scan
   unclipped logs with [secretscan](/modules/secretscan.md) up to
   `MaxLogScanBytes` (`64 MiB`, withholding logs that exceed the scan budget),

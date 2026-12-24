@@ -254,6 +254,26 @@ func TestCloneSetupSandboxScopedDirsAndCheckpointDirSwap(t *testing.T) {
 	if err := wOKSB.ValidateSandbox(); err != nil {
 		t.Fatalf("ValidateSandbox(ok) = %v", err)
 	}
+	wUIBadSB := &Workspace{
+		Config: repoconfig.Config{
+			SandboxChecks: true,
+			UIVerify: &repoconfig.UIVerifyConfig{
+				Provider: "playwright",
+				Platform: "web",
+				URL:      "http://127.0.0.1:3000",
+				Start:    []repoconfig.Command{{"npm", "start"}},
+			},
+		},
+		SandboxFn: func(argv []string) ([]string, error) {
+			if len(argv) > 0 && argv[0] == "npm" {
+				return nil, errors.New("ui target sandbox rejected")
+			}
+			return argv, nil
+		},
+	}
+	if err := wUIBadSB.ValidateSandbox(); err == nil || !strings.Contains(err.Error(), "ui target sandbox rejected") {
+		t.Fatalf("ValidateSandbox(ui_verify err) = %v", err)
+	}
 
 	// Clone timeout vs external cancellation
 	wClone := &Workspace{

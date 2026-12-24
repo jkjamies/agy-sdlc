@@ -65,11 +65,14 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
   `Close` **only when the harness booted it**.
 - **Argv-only target lifecycle (`PrepareTarget`, `TeardownTarget`, `server.go`):**
   runs per-repo `build`, `install`, `start`, `ready_check`, and `teardown`
-  commands through `proc.Group` and `proc.CleanEnv` (never a shell), expanding
+  commands through `proc.Group` and `proc.CleanEnv` (never a shell), optionally
+  wrapping each expanded command with `TargetConfig.Sandbox` (failing closed on
+  sandbox errors when repo `sandbox_checks` is enabled), expanding
   `$AGY_DEVICE_ID`, `$AGY_APP_ID`, `$AGY_TARGET_URL`, `$AGY_TARGET_PORT`,
   `$AGY_VIEWPORT`, `$AGY_PLATFORM`, `$AGY_VERIFY_DIR`, and `$AGY_CHECKOUT`
-  element-wise and writing [secretscan](/modules/secretscan.md)-scrubbed logs
-  under `<verifyDir>/logs/`. On `BackgroundStartPlatform` targets (`web`),
+  element-wise and writing multi-line-safe `secretscan.RedactLines`-scrubbed
+  logs (`driver.scrubLogText`, matching `verifier.scrubBlock` for prompts and
+  replay output) under `<verifyDir>/logs/`. On `BackgroundStartPlatform` targets (`web`),
   `PrepareTarget` stops prior background servers before rebuilding, launches
   `start` commands in the background under a session-owned context with bounded
   `stdout`/`stderr` capture flushed into `logs/start-N.log` (on exit, stop, and

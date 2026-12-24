@@ -91,14 +91,17 @@ gone bad, or the agent's own code.
   refused rather than read as its option.
 - **The worker** builds the sandbox for a run whose repo asks for it
   ([worker](/modules/worker.md)), and [run](/modules/run.md) wraps every
-  setup command and check with it. Where there is no `sandbox-exec`, as on
-  Linux, that run fails before anything runs, rather than run them bare. A
-  command it can't wrap fails it the same way, so neither reaches the agent
-  as a check it failed.
-- **What it covers:** the setup commands and checks the worker runs. The
-  clone and the CodeRabbit review are the worker's own, outside it. A check
-  the agent runs itself, under `agent_may_run`, is in `agy --sandbox`
-  instead ([repoconfig](/modules/repoconfig.md)).
+  setup command, check, and UI verification/reproduction target command
+  (`build`, `install`, `start`, `ready_check`, `teardown`) with it. Where there
+  is no `sandbox-exec`, as on Linux, that run fails before anything runs,
+  rather than run them bare. A command it can't wrap fails it the same way
+  (failing closed on both `ValidateSandbox` and `TargetConfig.Sandbox`), so
+  neither reaches the agent as a check it failed or runs unsandboxed.
+- **What it covers:** the setup commands, repo checks, and UI verification/repro
+  target commands (`build`, `install`, `start`, `ready_check`, `teardown`) the
+  worker runs. The clone and the CodeRabbit review are the worker's own,
+  outside it. A check the agent runs itself, under `agent_may_run`, is in
+  `agy --sandbox` instead ([repoconfig](/modules/repoconfig.md)).
 
 *Why the profile denies on top of `(allow default)`:* a rule that names a
 path overrides the default, which is how Apple's own profiles are built, a

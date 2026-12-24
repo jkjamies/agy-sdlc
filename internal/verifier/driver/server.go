@@ -227,8 +227,17 @@ func (s *Session) startTargetBackground(ctx context.Context, verifyDir, checkout
 			return errors.New("session is closed")
 		}
 		argv := expandArgv(raw, vars)
+		runArgv := argv
+		if target.Sandbox != nil {
+			var err error
+			runArgv, err = target.Sandbox(argv)
+			if err != nil {
+				cleanup()
+				return fmt.Errorf("target start command %d (%s): sandbox: %s", i+1, scrubLogText(firstArg(argv)), scrubLogText(err.Error()))
+			}
+		}
 		bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
-		proc, err := s.cfg.Start(bgCtx, checkoutDir, env, argv)
+		proc, err := s.cfg.Start(bgCtx, checkoutDir, env, runArgv)
 		if err != nil {
 			bgCancel()
 			if verifyDir != "" {

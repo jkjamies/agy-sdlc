@@ -45,6 +45,8 @@ type RepoOverride struct {
 	Reviewers             []string                   `json:"reviewers,omitempty"`
 	IgnoreChecks          []string                   `json:"ignore_checks,omitempty"`
 	SandboxChecks         bool                       `json:"sandbox_checks,omitempty"`
+	PRTemplate            string                     `json:"pr_template,omitempty"`
+	PRAuthor              string                     `json:"pr_author,omitempty"`
 	UIVerify              *repoconfig.UIVerifyConfig `json:"ui_verify,omitempty"`
 	// CustomBase records that base_branch was explicitly set by the owner
 	// rather than populated as a default shell by syncRepos.
@@ -100,7 +102,8 @@ func (g RepoOverride) HasBaseSettings() bool {
 		len(g.Checks) > 0 || len(g.InstructionFiles) > 0 || len(g.ProtectedPaths) > 0 ||
 		len(g.BlockingSeverities) > 0 || g.Model != "" ||
 		g.Budget != (repoconfig.Budget{}) || g.Spend != (repoconfig.Spend{}) ||
-		len(g.Reviewers) > 0 || len(g.IgnoreChecks) > 0 || g.SandboxChecks || g.UIVerify != nil
+		len(g.Reviewers) > 0 || len(g.IgnoreChecks) > 0 || g.SandboxChecks ||
+		g.PRTemplate != "" || g.PRAuthor != "" || g.UIVerify != nil
 }
 
 // IsSetUp reports whether g carries any setup, checks, or owner override beyond
@@ -214,6 +217,12 @@ func (g RepoOverride) ApplyTo(base repoconfig.Config) repoconfig.Config {
 		cfg.IgnoreChecks = g.IgnoreChecks
 	}
 	cfg.SandboxChecks = g.SandboxChecks
+	if g.PRTemplate != "" {
+		cfg.PRTemplate = g.PRTemplate
+	}
+	if g.PRAuthor != "" {
+		cfg.PRAuthor = g.PRAuthor
+	}
 	if g.UIVerify != nil {
 		cfg.UIVerify = g.UIVerify.Clone()
 	}

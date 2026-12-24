@@ -384,6 +384,12 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 			if err != nil {
 				return nil, false, err
 			}
+			var prevAllowRunScript bool
+			var prevUIPaths []string
+			if cur.UIVerify != nil {
+				prevAllowRunScript = cur.UIVerify.AllowRunScript
+				prevUIPaths = slices.Clone(cur.UIVerify.UIPaths)
+			}
 			uv := &repoconfig.UIVerifyConfig{
 				Provider:         strings.TrimSpace(f.Provider),
 				Platform:         strings.TrimSpace(f.Platform),
@@ -399,6 +405,8 @@ func (s *setup) RepoVerify(f page.RepoUIVerifyForm) (string, error) {
 				Start:            startCmds,
 				ReadyCheck:       readyCmds,
 				Teardown:         teardownCmds,
+				UIPaths:          prevUIPaths,
+				AllowRunScript:   prevAllowRunScript,
 				StrictDeviations: f.StrictDeviations,
 				ReproduceBugs:    f.ReproduceBugs,
 				Model:            strings.TrimSpace(f.Model),

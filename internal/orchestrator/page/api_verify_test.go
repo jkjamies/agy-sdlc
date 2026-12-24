@@ -1027,3 +1027,68 @@ func TestAPIPlaywrightMediaAndSetupActions(t *testing.T) {
 		t.Fatalf("POST /api/setup/repo/verify = %d form=%+v", postRepo.Code, gotRepoForm)
 	}
 }
+
+func TestDiskFallbackArtifactPathsScrubCredentials(t *testing.T) {
+	t.Parallel()
+	leakTok := "gh" + "p_" + strings.Repeat("z9K8", 9)
+	verifyDir := t.TempDir()
+	reproDir := t.TempDir()
+
+	verifyJSON := `{
+		"status": "passed",
+		"criteria": [{
+			"id": "V1",
+			"status": "passed",
+			"observed": "ok",
+			"evidence_files": ["clean.png", "` + leakTok + `.png"]
+		}],
+		"artifacts": {
+			"video": "` + leakTok + `.webm",
+			"screenshots": [
+				{"path": "clean.png", "label": "Clean"},
+				{"path": "` + leakTok + `.png", "label": "Leaked"}
+			],
+			"flows": ["clean.yaml", "` + leakTok + `.yaml"]
+		}
+	}`
+	reproJSON := `{
+		"status": "reproduced",
+		"flow_path": "` + leakTok + `.yaml",
+		"artifacts": {
+			"video": "` + leakTok + `.mp4",
+			"screenshots": [
+				{"path": "clean-repro.png", "label": "Clean"},
+				{"path": "` + leakTok + `-repro.png", "label": "Leaked"}
+			]
+		}
+	}`
+	writeVerifyFile(t, verifyDir, "verification.json", []byte(verifyJSON))
+	writeVerifyFile(t, verifyDir, leakTok+".png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	writeVerifyFile(t, reproDir, "repro.json", []byte(reproJSON))
+	writeVerifyFile(t, reproDir, leakTok+"-repro.png", []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+
+	f := newFixture()
+	f.recs = []store.Record{record("SEC-1", store.Published, "Scrub fallback paths", "ok")}
+	f.page.VerifyDir = func(string) string { return verifyDir }
+	f.page.ReproDir = func(string) string { return reproDir }
+
+	w := f.get(t, "/"+testKey+"/api/records/SEC-1")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/records/SEC-1 (disk-fallback-secret-paths fixture) = %d, want 200", w.Code)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, leakTok) {
+		t.Fatal("record API (disk-fallback-secret-paths fixture) leaked synthetic GitHub token from disk fallback")
+	}
+	if !strings.Contains(body, "clean.png") || !strings.Contains(body, "clean.yaml") || !strings.Contains(body, "clean-repro.png") {
+		t.Fatalf("record API (disk-fallback-secret-paths fixture) dropped clean artifacts (png=%v yaml=%v repro=%v)",
+			strings.Contains(body, "clean.png"), strings.Contains(body, "clean.yaml"), strings.Contains(body, "clean-repro.png"))
+	}
+	// Direct media endpoints also refuse credential-shaped paths.
+	if wMedia := f.get(t, "/"+testKey+"/api/records/SEC-1/verify-media/"+leakTok+".png"); wMedia.Code != http.StatusBadRequest {
+		t.Fatalf("GET verify-media(secret path) = %d, want 400", wMedia.Code)
+	}
+	if wRepro := f.get(t, "/"+testKey+"/api/records/SEC-1/repro-media/"+leakTok+"-repro.png"); wRepro.Code != http.StatusBadRequest {
+		t.Fatalf("GET repro-media(secret path) = %d, want 400", wRepro.Code)
+	}
+}

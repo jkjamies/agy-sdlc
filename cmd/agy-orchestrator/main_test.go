@@ -916,6 +916,21 @@ func TestRetryCmdThreeTierFlagsAndOfflineBehavior(t *testing.T) {
 	if err != nil || !ok || resetRec.State != store.Found || resetRec.Plan != "" || len(resetRec.Discussion) != 0 || resetRec.Task.ID != "" {
 		t.Fatalf("after offline Reset = %+v (%v, %v)", resetRec, ok, err)
 	}
+
+	// Offline retry/reset honors a configured --queue path outside --state.
+	customQueue := queue.Dir{Root: queueDir}
+	if err := customQueue.Push(seed.Task); err != nil {
+		t.Fatal(err)
+	}
+	if err := table.Put(seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, code, err := printed(t, retryCmd, append([]string{"--id", "KW-12", "--reset"}, flags...)...); code != 0 || err != nil {
+		t.Fatalf("retryCmd --reset with pending task in custom --queue = %d, %v", code, err)
+	}
+	if pending, err := customQueue.Pending(seed.Task.ID); err != nil || pending {
+		t.Fatalf("customQueue.Pending(%s) after offline --reset = %v, %v; want false, nil", seed.Task.ID, pending, err)
+	}
 }
 
 type poolTriagerFunc func(context.Context, planner.Input) (orchestrator.Triage, error)

@@ -1,13 +1,19 @@
 package orchestrator
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/orchestrator/store"
+	"github.com/jkjamies/agy-sdlc/internal/orchestrator/tickets"
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
+	"github.com/jkjamies/agy-sdlc/internal/platform/queue"
+	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 )
 
 func TestEnsureDiscussionContextMergesStaleCacheAndLegacy(t *testing.T) {
@@ -251,3 +257,90 @@ func TestAppendDiscussionRoundAndExtremeFitFallbacks(t *testing.T) {
 type contextCanceledErr struct{}
 
 func (contextCanceledErr) Error() string { return "disk full" }
+
+func TestStartAndStartReproFitOversizedContextBeforeValidation(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	nearCapCached := &ctxbundle.Bundle{
+		Version:  1,
+		RecordID: "KW-OVER",
+		Items: []ctxbundle.Item{
+			{ID: "c1", Kind: "comment", Source: "jira", Body: strings.Repeat("a", 31000)},
+			{ID: "c2", Kind: "comment", Source: "jira", Body: strings.Repeat("b", 31000)},
+		},
+	}
+	cfg := repoconfig.Config{
+		Name:       "demo",
+		CloneURL:   "git@github.com:o/demo.git",
+		BaseBranch: "main",
+		Checks:     []repoconfig.Check{{Name: "test", Command: repoconfig.Command{"true"}}},
+		UIVerify: &repoconfig.UIVerifyConfig{
+			Provider:      uiverify.ProviderPlaywright,
+			Platform:      uiverify.PlatformWeb,
+			URL:           "http://127.0.0.1:3000",
+			ReproduceBugs: true,
+		},
+	}
+	q := queue.Dir{Root: t.TempDir()}
+	o := &Orchestrator{
+		Queue: q,
+		Repos: func(string) (repoconfig.Config, error) { return cfg, nil },
+		LoadContext: func(string) (*ctxbundle.Bundle, error) {
+			cp := nearCapCached.Clone()
+			return &cp, nil
+		},
+		Now: func() time.Time { return now },
+	}
+
+	// 1. start() merges discussion previews that push the bundle over 64 KiB;
+	// fitting must run before rec.Task.Validate() so start() succeeds.
+	rec := store.Record{
+		ID:     "KW-OVER",
+		State:  store.Planned,
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-OVER", Repo: "demo", Title: "Fix", Body: "Body"},
+		Plan:   "1. Edit handler.go",
+		DiscussionRounds: []store.DiscussionRound{
+			{ID: "discussion-1", At: now, Reply: "KEEP_OWNER_DISCUSSION " + strings.Repeat("d", 4000)},
+		},
+	}
+	if err := o.start(context.Background(), &rec, "approved"); err != nil {
+		t.Fatalf("start(oversized merged discussion context) = %v, want nil", err)
+	}
+	if rec.Task.Context == nil {
+		t.Fatal("start() dropped entire Context instead of fitting")
+	}
+	raw, err := json.Marshal(rec.Task.Context)
+	if err != nil || len(raw) > ctxbundle.MaxInlineJSONBytes {
+		t.Fatalf("fitted start Context JSON = %d bytes (err=%v), want <= %d", len(raw), err, ctxbundle.MaxInlineJSONBytes)
+	}
+	hasDisc := false
+	for _, it := range rec.Task.Context.Items {
+		if ctxbundle.IsDiscussionItem(it) && strings.Contains(it.Body, "KEEP_OWNER_DISCUSSION") {
+			hasDisc = true
+		}
+	}
+	if !hasDisc {
+		t.Fatalf("start() did not preserve discussion item after fitting: %+v", rec.Task.Context.Items)
+	}
+
+	// 2. startRepro() merges triage context that pushes the bundle over 64 KiB;
+	// fitting must run before rec.Task.Validate() so startRepro() succeeds.
+	reproRec := store.Record{
+		ID:     "KW-OVER-REPRO",
+		State:  store.Triaged,
+		Ticket: tickets.Ticket{Source: "jira", Key: "KW-OVER-REPRO", Repo: "demo", Title: "Bug", Body: "Body"},
+		TriageContext: &store.TriageContext{
+			At:    now,
+			Notes: strings.Repeat("t", 4000),
+		},
+	}
+	if err := o.startRepro(context.Background(), &reproRec, now); err != nil {
+		t.Fatalf("startRepro(oversized merged triage context) = %v, want nil", err)
+	}
+	if reproRec.Task.Context != nil {
+		reproRaw, merr := json.Marshal(reproRec.Task.Context)
+		if merr != nil || len(reproRaw) > ctxbundle.MaxInlineJSONBytes {
+			t.Fatalf("fitted startRepro Context JSON = %d bytes (err=%v), want <= %d", len(reproRaw), merr, ctxbundle.MaxInlineJSONBytes)
+		}
+	}
+}

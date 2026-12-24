@@ -93,6 +93,7 @@ func (o *Orchestrator) startRepro(ctx context.Context, rec *store.Record, now ti
 	}
 	rec.Task.RepoConfig = full
 	rec.Task.ApplyDefaults()
+	fitTaskContext(&rec.Task)
 	if err := rec.Task.Validate(); err != nil {
 		return fmt.Errorf("repro task: %w", err)
 	}

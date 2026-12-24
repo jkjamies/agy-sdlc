@@ -161,8 +161,10 @@ otherwise inherit them from `github-app.json`.
   `ResolveOverride`, and `Session.ResolveRepoWith`, and
   ambiguous short names across unarchived installed repos), overlaying the
   owner's per-repo `RepoOverride` settings (`Budget`, including
-  `ResetContextTokens`, and `Spend` merged field-by-field so partial overrides
-  preserve unset defaults) from `orchestrator.json` when given. Each
+  `ResetContextTokens`, `Spend` merged field-by-field so partial overrides
+  preserve unset defaults, and `PRTemplate` / `PRAuthor`—each validated via
+  `ApplyTo(...).Validate()` and counted by `HasBaseSettings` / `IsSetUp`) from
+  `orchestrator.json` when given. Each
   `RepoOverride` also carries `account` (bound account ID), `full_name`
   (`OWNER/REPO`), and `ambiguous` (`true` with `account: ""` and `off: true`
   when newly discovered by 2+ accounts, failing closed until bound via

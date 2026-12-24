@@ -150,7 +150,16 @@ func TestSetupVerifierAndRepoVerifyStateAndErrors(t *testing.T) {
 		t.Fatalf("fillRepoUIVerifyState(true) = %+v", r.UIVerify)
 	}
 
-	// Update existing repo with RecordVideo="false", then disable with Off=true.
+	// Update existing repo with RecordVideo="false", preserving allow_run_script and ui_paths
+	// that are not exposed in the Setup form, then disable with Off=true.
+	err = e.editGitHubRepos(func(list []githubRepo) ([]githubRepo, bool, error) {
+		list[0].UIVerify.AllowRunScript = true
+		list[0].UIVerify.UIPaths = []string{"ios/", "**/*.swift"}
+		return list, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, err = s.RepoVerify(page.RepoUIVerifyForm{
 		Repo:        "mobile",
 		Provider:    "maestro",
@@ -160,6 +169,13 @@ func TestSetupVerifierAndRepoVerifyStateAndErrors(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("RepoVerify(update false) = %v", err)
+	}
+	c, err = loadConfig(e.orchPath)
+	if err != nil || len(c.GitHub) != 1 || c.GitHub[0].UIVerify == nil {
+		t.Fatalf("loadConfig after update = %+v, %v", c.GitHub, err)
+	}
+	if !c.GitHub[0].UIVerify.AllowRunScript || !reflect.DeepEqual(c.GitHub[0].UIVerify.UIPaths, []string{"ios/", "**/*.swift"}) {
+		t.Fatalf("RepoVerify clobbered AllowRunScript or UIPaths: %+v", c.GitHub[0].UIVerify)
 	}
 	msg, err = s.RepoVerify(page.RepoUIVerifyForm{Repo: "mobile", Off: true})
 	if err != nil || !strings.Contains(msg, "Disabled") {

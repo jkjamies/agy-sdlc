@@ -1059,3 +1059,51 @@ func TestSecretGuardsHelpersAndOverrideEdgeCases(t *testing.T) {
 		t.Fatalf("ResolveOverride(changed clone_url) = (%v, %v), want (false, nil)", ok, err)
 	}
 }
+
+func TestRepoOverridePRAuthorAndTemplateStrictDecoding(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	orchPath := filepath.Join(dir, "orchestrator.json")
+	validJSON := `{
+		"github": [{
+			"repo": "demo",
+			"pr_template": "bug_fix.md",
+			"pr_author": "gemini-helium-high"
+		}]
+	}`
+	if err := os.WriteFile(orchPath, []byte(validJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ovs, err := ReadRepoOverrides(orchPath)
+	if err != nil {
+		t.Fatalf("ReadRepoOverrides(pr_template/pr_author) = %v", err)
+	}
+	if len(ovs) != 1 || ovs[0].PRTemplate != "bug_fix.md" || ovs[0].PRAuthor != "gemini-helium-high" {
+		t.Fatalf("ReadRepoOverrides = %+v", ovs)
+	}
+	if !ovs[0].HasBaseSettings() || !ovs[0].IsSetUp() {
+		t.Fatalf("override with pr_template/pr_author should report HasBaseSettings=true and IsSetUp=true")
+	}
+	base := repoconfig.Config{
+		Name:       "demo",
+		CloneURL:   "git@github.com:o/demo.git",
+		BaseBranch: "main",
+	}
+	applied := ovs[0].ApplyTo(base)
+	if applied.PRTemplate != "bug_fix.md" || applied.PRAuthor != "gemini-helium-high" {
+		t.Fatalf("ApplyTo() = (pr_template=%q, pr_author=%q), want (bug_fix.md, gemini-helium-high)", applied.PRTemplate, applied.PRAuthor)
+	}
+
+	for name, body := range map[string]string{
+		"bad pr_template": `{"github":[{"repo":"demo","pr_template":"../escape.md"}]}`,
+		"bad pr_author":   `{"github":[{"repo":"demo","pr_author":"--bad-flag"}]}`,
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadRepoOverrides(p); err == nil {
+			t.Errorf("ReadRepoOverrides(%s) succeeded; want validation error", name)
+		}
+	}
+}

@@ -584,3 +584,32 @@ func TestVerifyFastPathSingleBugReproReplay(t *testing.T) {
 		t.Fatal("must not fast-path when review deltas are present")
 	}
 }
+
+func TestScrubBlockRedactsMultilinePEMAndPreservesContext(t *testing.T) {
+	t.Parallel()
+	raw := "before line\n" +
+		"-----BEGIN " + "RSA PRIVATE KEY-----\n" +
+		"SECRET_MIDDLE_LINE_1\n" +
+		"SECRET_MIDDLE_LINE_2\n" +
+		"-----END " + "RSA PRIVATE KEY-----\n" +
+		"after line\n"
+	got := scrubBlock(raw)
+	for _, check := range []struct{ label, needle string }{
+		{"pem-header", "PRIVATE KEY"},
+		{"pem-body-1", "SECRET_MIDDLE_LINE_1"},
+		{"pem-body-2", "SECRET_MIDDLE_LINE_2"},
+	} {
+		if strings.Contains(got, check.needle) {
+			t.Fatalf("scrubBlock (multiline-pem fixture) leaked %s", check.label)
+		}
+	}
+	for _, check := range []struct{ label, needle string }{
+		{"before-line", "before line\n"},
+		{"redacted-marker", "[REDACTED: private key]"},
+		{"after-line", "\nafter line\n"},
+	} {
+		if !strings.Contains(got, check.needle) {
+			t.Fatalf("scrubBlock (multiline-pem fixture) missing %s", check.label)
+		}
+	}
+}

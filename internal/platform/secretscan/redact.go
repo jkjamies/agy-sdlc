@@ -32,16 +32,29 @@ func RedactLines(s string) (string, []string) {
 	b := []byte(s)
 	var spans []byteSpan
 	for _, r := range rules {
-		for _, idx := range r.re.FindAllIndex(b, -1) {
-			start, end := expandToLineBounds(s, idx[0], idx[1])
-			spans = append(spans, byteSpan{start: start, end: end, rules: []string{r.name}})
-		}
+		spans = addRuleSpans(s, b, r.re, r.name, spans)
 	}
-	for _, idx := range pemBlockRE.FindAllIndex(b, -1) {
-		start, end := expandToLineBounds(s, idx[0], idx[1])
-		spans = append(spans, byteSpan{start: start, end: end, rules: []string{privateKey}})
-	}
+	spans = addRuleSpans(s, b, pemBlockRE, privateKey, spans)
 	return redactSpans(s, allRules, spans)
+}
+
+func addRuleSpans(s string, b []byte, re *regexp.Regexp, ruleName string, spans []byteSpan) []byteSpan {
+	lastStart, lastEnd := -1, -1
+	for _, idx := range re.FindAllIndex(b, -1) {
+		if idx[1] <= lastEnd {
+			continue
+		}
+		if idx[0] <= lastEnd {
+			lastEnd = lineEndFrom(s, lastStart, idx[1])
+			spans[len(spans)-1].end = lastEnd
+			continue
+		}
+		start := lineStartFrom(s, max(lastEnd, 0), idx[0])
+		end := lineEndFrom(s, start, idx[1])
+		spans = append(spans, byteSpan{start: start, end: end, rules: []string{ruleName}})
+		lastStart, lastEnd = start, end
+	}
+	return spans
 }
 
 func redactSpans(s string, allRules []string, spans []byteSpan) (string, []string) {
@@ -88,14 +101,14 @@ func redactSpans(s string, allRules []string, spans []byteSpan) (string, []strin
 	return res, names(append(matched, allRules...))
 }
 
-func expandToLineBounds(s string, start, end int) (int, int) {
-	if start > 0 {
-		if nl := strings.LastIndexByte(s[:start], '\n'); nl >= 0 {
-			start = nl + 1
-		} else {
-			start = 0
-		}
+func lineStartFrom(s string, floor, pos int) int {
+	if nl := strings.LastIndexByte(s[floor:pos], '\n'); nl >= 0 {
+		return floor + nl + 1
 	}
+	return floor
+}
+
+func lineEndFrom(s string, start, end int) int {
 	for end > start && (s[end-1] == '\n' || s[end-1] == '\r') {
 		end--
 	}
@@ -106,5 +119,5 @@ func expandToLineBounds(s string, start, end int) (int, int) {
 			end = len(s)
 		}
 	}
-	return start, end
+	return end
 }

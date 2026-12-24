@@ -693,6 +693,7 @@ func (o *Orchestrator) start(ctx context.Context, rec *store.Record, why string)
 	}
 	rec.Task.RepoConfig = full
 	rec.Task.ApplyDefaults()
+	fitTaskContext(&rec.Task)
 	if err := rec.Task.Validate(); err != nil {
 		return fmt.Errorf("task: %w", err)
 	}

@@ -166,9 +166,11 @@ without re-running MCP hydration, and are cleared on ticket edits, unworkable
 triage, repo changes, cancel, reset, or retry), and retries any remaining
 unhydrated links when the ticket or discussion changes. Subsequent `Continue`,
 `Retry`, worker execution, and PR `resolve` rounds recycle the cached
-`bundle.json` and attachments (trimmed via `fitTaskContext` when needed to stay
-within `queue.MaxItem`) without re-polling Jira or GitHub or re-calling MCP
-tools.
+`bundle.json` and attachments (trimmed via `fitTaskContext` before
+`rec.Task.Validate()` in both `Orchestrator.start` and `startRepro` so merged
+discussion or triage previews fit within `ctxbundle.MaxInlineJSONBytes`
+(`64 KiB`) and `queue.MaxItem` before validation and queueing) without
+re-polling Jira or GitHub or re-calling MCP tools.
 
 **When passes run:** `serve` runs one every interval, two minutes by
 default. With `webhooks` in the config it also listens, and a signed event

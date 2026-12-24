@@ -258,11 +258,8 @@ func formatBugReproSection(summary, flow string, stagedShots []string) string {
 }
 
 func scrubBlock(s string) string {
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		lines[i] = scrubText(line)
-	}
-	return strings.Join(lines, "\n")
+	out, _ := secretscan.RedactLines(s)
+	return out
 }
 
 // ResumeBrief appends the previous run's checkpoint context to brief so a
