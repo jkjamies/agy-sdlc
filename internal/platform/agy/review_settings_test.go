@@ -100,3 +100,54 @@ func TestReadOnlySlotSettingsAndReviewSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlySlotSettingsResolvesSymlinkedWorkRootBeforeCheckoutExists(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	realWork := filepath.Join(tmp, "real-work")
+	linkWork := filepath.Join(tmp, "link-work")
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(realWork, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realWork, linkWork); err != nil {
+		t.Fatal(err)
+	}
+	resolvedWork, err := filepath.EvalSymlinks(realWork)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := ReadOnlySlotSettings(linkWork, stateDir, "KW-42", 1, 2)
+	if err != nil {
+		t.Fatalf("ReadOnlySlotSettings error = %v", err)
+	}
+	var parsed struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, wantAllow := range []string{
+		"read_file(" + filepath.Join(linkWork, "slot-1", "kw-42") + ")",
+		"read_file(" + filepath.Join(resolvedWork, "slot-1", "kw-42") + ")",
+	} {
+		if !slices.Contains(parsed.Permissions.Allow, wantAllow) {
+			t.Fatalf("allow = %q, missing %q", parsed.Permissions.Allow, wantAllow)
+		}
+	}
+	for _, wantDeny := range []string{
+		"read_file(" + filepath.Join(linkWork, "slot-2") + ")",
+		"read_file(" + filepath.Join(resolvedWork, "slot-2") + ")",
+	} {
+		if !slices.Contains(parsed.Permissions.Deny, wantDeny) {
+			t.Fatalf("deny = %q, missing %q", parsed.Permissions.Deny, wantDeny)
+		}
+	}
+}

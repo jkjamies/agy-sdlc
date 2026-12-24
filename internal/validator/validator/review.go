@@ -35,6 +35,10 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		if len(v.reviewedPatch) > 0 && bytes.Equal(patch, v.reviewedPatch) {
 			v.fixedFindings = nil
 			if v.pendingSettled(v.reviewedFindings) {
+				if provider == repoconfig.ReviewProviderAgy && !v.postFixAudited && v.hasDeclinedPending(v.reviewedFindings) {
+					v.postFixAudited = true
+					return v.runPostFixAudit(ctx, round, patch, files, treeSHA)
+				}
 				return v.finishVerified(ctx, round, patch, files, true)
 			}
 			round.Verdict = "findings left unaddressed"
@@ -64,7 +68,13 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 			if ctx.Err() != nil {
 				return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 			}
-			if serr == nil && len(stagedDiff.Chunks) > 0 {
+			if serr != nil {
+				round.Verdict = "review diff staging failed"
+				reason := "every check passed, but staging the diff for adversarial agy review failed: " + serr.Error()
+				v.unreviewedReason = reason
+				return unreviewed(reason, patch, files)
+			}
+			if len(stagedDiff.Chunks) > 0 {
 				preStagedDiff = &stagedDiff
 			}
 		}
@@ -87,7 +97,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 	if err != nil && ctx.Err() != nil {
 		return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 	}
-	if _, refused := review.RateLimited(); !refused && !review.TransientError() {
+	if _, refused := review.RateLimited(); !refused && !review.TransientError() && !errors.Is(err, errReviewNotStarted) {
 		v.reviewsUsed++
 	}
 
@@ -128,6 +138,7 @@ func (v *Validator) runReviewGate(ctx context.Context, round *task.Round, patch 
 		round.Verdict = "tree changed during review"
 		return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: reviewMoved}
 	}
+	v.reviewedTreeSHA = treeSHA
 	if !shouldFix {
 		return v.finishVerified(ctx, round, patch, files, false)
 	}

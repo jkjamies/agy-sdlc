@@ -612,11 +612,6 @@ func ReadOnlySlotSettings(workRoot, stateRoot, taskID string, slot, maxSlots int
 	if maxSlots < 1 || slot < 1 || slot > maxSlots {
 		return "", fmt.Errorf("slot %d out of range 1..%d", slot, maxSlots)
 	}
-	own := filepath.Join(work, fmt.Sprintf("slot-%d", slot))
-	checkout := own
-	if taskID != "" {
-		checkout = filepath.Join(own, strings.ToLower(taskID))
-	}
 	states := resolveAlso(state)
 	works := resolveAlso(work)
 	roDirs, err := validateReadOnlyDirs(readOnlyDirs, states, works)
@@ -624,17 +619,24 @@ func ReadOnlySlotSettings(workRoot, stateRoot, taskID string, slot, maxSlots int
 		return "", err
 	}
 
-	allow := make([]string, 0, 2+len(roDirs))
-	seenAllow := make(map[string]bool, 2+len(roDirs))
-	for _, co := range resolveAlso(checkout) {
-		allow = appendUniqueRules(allow, seenAllow, "read_file("+co+")")
+	allow := make([]string, 0, 2*len(works)+len(roDirs))
+	seenAllow := make(map[string]bool, 2*len(works)+len(roDirs))
+	slotName := fmt.Sprintf("slot-%d", slot)
+	for _, w := range works {
+		checkout := filepath.Join(w, slotName)
+		if taskID != "" {
+			checkout = filepath.Join(checkout, strings.ToLower(taskID))
+		}
+		for _, co := range resolveAlso(checkout) {
+			allow = appendUniqueRules(allow, seenAllow, "read_file("+co+")")
+		}
 	}
 	for _, dir := range roDirs {
 		allow = appendUniqueRules(allow, seenAllow, "read_file("+dir+")")
 	}
 
-	deny := make([]string, 0, 16+2*(maxSlots-1)+2*len(states)+len(roDirs))
-	seenDeny := make(map[string]bool, 16+2*(maxSlots-1)+2*len(states)+len(roDirs))
+	deny := make([]string, 0, 16+2*(maxSlots-1)*len(works)+2*len(states)+len(roDirs))
+	seenDeny := make(map[string]bool, 16+2*(maxSlots-1)*len(works)+2*len(states)+len(roDirs))
 	deny = appendUniqueRules(deny, seenDeny,
 		"write_file(*)",
 		"bash(*)",
@@ -653,9 +655,12 @@ func ReadOnlySlotSettings(workRoot, stateRoot, taskID string, slot, maxSlots int
 		if j == slot {
 			continue
 		}
-		sibling := filepath.Join(work, fmt.Sprintf("slot-%d", j))
-		for _, sib := range resolveAlso(sibling) {
-			deny = appendUniqueRules(deny, seenDeny, "write_file("+sib+")", "read_file("+sib+")")
+		sibName := fmt.Sprintf("slot-%d", j)
+		for _, w := range works {
+			sibling := filepath.Join(w, sibName)
+			for _, sib := range resolveAlso(sibling) {
+				deny = appendUniqueRules(deny, seenDeny, "write_file("+sib+")", "read_file("+sib+")")
+			}
 		}
 	}
 	for _, st := range states {

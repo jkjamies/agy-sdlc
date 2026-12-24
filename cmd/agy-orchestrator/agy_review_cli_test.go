@@ -54,8 +54,8 @@ func TestModelReviewAndRepoReviewProviderCLIAndDoctor(t *testing.T) {
 		t.Fatalf("github[0] after coderabbit = %+v, want default cleared", c.GitHub[0])
 	}
 
-	if code, err := repoCmd(append([]string{"set", "demo", "--review-provider", "agy", "--coderabbit", "off"}, flags...)); code == 0 || err == nil {
-		t.Fatalf("mutually exclusive flags succeeded: %d, %v", code, err)
+	if code, err := repoCmd(append([]string{"set", "demo", "--review-provider", "agy", "--coderabbit=false"}, flags...)); code == 0 || err == nil || !strings.Contains(err.Error(), "say two things") {
+		t.Fatalf("mutually exclusive flags = %d, %v; want say two things error", code, err)
 	}
 	if code, err := repoCmd(append([]string{"set", "demo", "--review-provider", "bogus"}, flags...)); code == 0 || err == nil {
 		t.Fatalf("invalid review-provider succeeded: %d, %v", code, err)

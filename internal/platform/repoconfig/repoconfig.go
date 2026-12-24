@@ -179,6 +179,7 @@ func (c Config) WithDefaults() Config {
 	if len(c.BlockingSeverities) == 0 {
 		c.BlockingSeverities = slices.Clone(DefaultBlockingSeverities)
 	}
+	c.ReviewProvider = strings.ToLower(strings.TrimSpace(c.ReviewProvider))
 	return c
 }
 

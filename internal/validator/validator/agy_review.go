@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/agy"
 	"github.com/jkjamies/agy-sdlc/internal/platform/coderabbit"
@@ -20,6 +21,10 @@ import (
 // DefaultReviewMaxTokens bounds a single read-only adversarial agy review pass.
 const DefaultReviewMaxTokens int64 = 1_000_000
 
+// errReviewNotStarted marks pre-turn rejections (misconfiguration or exhausted
+// task budget) so the validator does not consume a review attempt slot.
+var errReviewNotStarted = errors.New("adversarial review did not start")
+
 // ReviewAgent runs one headless read-only agy review turn.
 type ReviewAgent interface {
 	RunTurnOpts(ctx context.Context, dir, prompt, conversationID string, opts agy.TurnOpts) (agy.Run, error)
@@ -27,13 +32,14 @@ type ReviewAgent interface {
 
 // AgyReviewer adapts a read-only agy ReviewAgent behind validator.Reviewer.
 type AgyReviewer struct {
-	Agent     ReviewAgent
-	Repo      gitx.Repo
-	Task      task.Task
-	Config    repoconfig.Config
-	Fence     func(label string) string
-	MaxTokens func() int64
-	OnUsage   func(u agy.Usage)
+	Agent       ReviewAgent
+	Repo        gitx.Repo
+	Task        task.Task
+	Config      repoconfig.Config
+	Fence       func(label string) string
+	MaxTokens   func() int64
+	MaxDuration func() time.Duration
+	OnUsage     func(u agy.Usage)
 }
 
 type agyReviewReport struct {
@@ -81,14 +87,14 @@ func (r *AgyReviewer) ReviewWith(ctx context.Context, dir string, opts coderabbi
 // verdict into a coderabbit.Result + NDJSON event stream.
 func (r *AgyReviewer) ReviewPass(ctx context.Context, dir string, opts coderabbit.ReviewOpts, pass AgyReviewPass) (coderabbit.Result, error) {
 	if r == nil || r.Agent == nil {
-		return coderabbit.Result{}, errors.New("adversarial agy reviewer is not configured")
+		return coderabbit.Result{}, fmt.Errorf("%w: adversarial agy reviewer is not configured", errReviewNotStarted)
 	}
 	baseSHA := strings.TrimSpace(pass.BaseSHA)
 	if baseSHA == "" {
 		baseSHA = strings.TrimSpace(opts.BaseSHA)
 	}
 	if baseSHA == "" {
-		return coderabbit.Result{}, errors.New("adversarial agy review requires a base commit SHA")
+		return coderabbit.Result{}, fmt.Errorf("%w: adversarial agy review requires a base commit SHA", errReviewNotStarted)
 	}
 	pass.BaseSHA = baseSHA
 
@@ -96,11 +102,20 @@ func (r *AgyReviewer) ReviewPass(ctx context.Context, dir string, opts coderabbi
 	if r.MaxTokens != nil {
 		rem := r.MaxTokens()
 		if rem <= 0 {
-			return coderabbit.Result{}, errors.New("task token budget exhausted before adversarial review")
+			return coderabbit.Result{}, fmt.Errorf("%w: task token budget exhausted before adversarial review", errReviewNotStarted)
 		}
 		if rem < maxTok {
 			maxTok = rem
 		}
+	}
+
+	var maxDur time.Duration
+	if r.MaxDuration != nil {
+		remDur := r.MaxDuration()
+		if remDur <= 0 {
+			return coderabbit.Result{}, fmt.Errorf("%w: task duration budget exhausted before adversarial review", errReviewNotStarted)
+		}
+		maxDur = remDur
 	}
 
 	pinned := loadPinnedInstructions(ctx, r.Repo, baseSHA, r.Config.InstructionFiles)
@@ -109,7 +124,8 @@ func (r *AgyReviewer) ReviewPass(ctx context.Context, dir string, opts coderabbi
 	// Always pass an empty conversationID so the adversarial reviewer never
 	// shares session history with the coding agent.
 	run, err := r.Agent.RunTurnOpts(ctx, dir, prompt, "", agy.TurnOpts{
-		MaxTokens: maxTok,
+		MaxTokens:   maxTok,
+		MaxDuration: maxDur,
 	})
 	if r.OnUsage != nil && run.Envelope.Usage != nil {
 		r.OnUsage(*run.Envelope.Usage)
@@ -156,6 +172,10 @@ func reviewRunProblem(run agy.Run) string {
 	return ""
 }
 
+func scrubEnumValue(raw string) string {
+	return Clip(ScrubFindingText(raw), 64)
+}
+
 func parseAgyReview(raw string) (agyReviewReport, error) {
 	body := extractJSONObject(raw)
 	if body == "" {
@@ -181,25 +201,25 @@ func parseAgyReview(raw string) (agyReviewReport, error) {
 	}
 	for i, f := range report.Findings {
 		if _, ok := normalizeAgySeverity(f.Severity); !ok {
-			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid severity %q", i, f.Severity)
+			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid severity %q", i, scrubEnumValue(f.Severity))
 		}
 		origin := strings.ToLower(strings.TrimSpace(f.DiffOrigin))
 		if origin != "introduced" && origin != "pre_existing" {
-			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid diff_origin %q", i, f.DiffOrigin)
+			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid diff_origin %q", i, scrubEnumValue(f.DiffOrigin))
 		}
 		conf := strings.ToLower(strings.TrimSpace(f.Confidence))
 		if conf != "high" && conf != "medium" && conf != "low" {
-			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid confidence %q", i, f.Confidence)
+			return agyReviewReport{}, fmt.Errorf("adversarial review findings[%d] has invalid confidence %q", i, scrubEnumValue(f.Confidence))
 		}
 	}
 	for i, g := range report.SpecGaps {
 		if _, ok := normalizeAgySeverity(g.Severity); !ok {
-			return agyReviewReport{}, fmt.Errorf("adversarial review spec_gaps[%d] has invalid severity %q", i, g.Severity)
+			return agyReviewReport{}, fmt.Errorf("adversarial review spec_gaps[%d] has invalid severity %q", i, scrubEnumValue(g.Severity))
 		}
 	}
 	for i, g := range report.TestGaps {
 		if _, ok := normalizeAgySeverity(g.Severity); !ok {
-			return agyReviewReport{}, fmt.Errorf("adversarial review test_gaps[%d] has invalid severity %q", i, g.Severity)
+			return agyReviewReport{}, fmt.Errorf("adversarial review test_gaps[%d] has invalid severity %q", i, scrubEnumValue(g.Severity))
 		}
 	}
 	return report, nil
@@ -412,6 +432,18 @@ func (v *Validator) reviewProviderLabel() string {
 	return "CodeRabbit"
 }
 
+func (v *Validator) hasDeclinedPending(pending []NumberedFinding) bool {
+	for _, nf := range pending {
+		if nf.Finding.IsQuestion() {
+			continue
+		}
+		if _, declined := v.declinedFindings[nf.Finding.Fingerprint()]; declined {
+			return true
+		}
+	}
+	return false
+}
+
 // runPostFixAudit performs the single bounded post-fix delta audit under
 // ReviewProviderAgy. Since agy-reviewed repos do not run GitHub PR
 // @coderabbitai review, this independent read-only session inspects both the
@@ -427,7 +459,13 @@ func (v *Validator) runPostFixAudit(ctx context.Context, round *task.Round, patc
 		if ctx.Err() != nil {
 			return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 		}
-		if serr == nil && len(staged.Chunks) > 0 {
+		if serr != nil {
+			round.Verdict = "post-fix audit diff staging failed"
+			reason := "every check passed, but staging the full diff for the adversarial agy post-fix audit failed: " + serr.Error()
+			v.unreviewedReason = reason
+			return unreviewed(reason, patch, files)
+		}
+		if len(staged.Chunks) > 0 {
 			fullDiff = &staged
 		}
 	}
@@ -436,7 +474,13 @@ func (v *Validator) runPostFixAudit(ctx context.Context, round *task.Round, patc
 		if ctx.Err() != nil {
 			return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 		}
-		if serr == nil && len(staged.Chunks) > 0 {
+		if serr != nil {
+			round.Verdict = "post-fix audit delta diff staging failed"
+			reason := "every check passed, but staging the fix-round delta diff for the adversarial agy post-fix audit failed: " + serr.Error()
+			v.unreviewedReason = reason
+			return unreviewed(reason, patch, files)
+		}
+		if len(staged.Chunks) > 0 {
 			deltaDiff = &staged
 		}
 	}
@@ -463,7 +507,7 @@ func (v *Validator) runPostFixAudit(ctx context.Context, round *task.Round, patc
 	if err != nil && ctx.Err() != nil {
 		return Outcome{Kind: KindFailed, TaskOutcome: task.Failed, Canceled: true}
 	}
-	if _, refused := review.RateLimited(); !refused && !review.TransientError() {
+	if _, refused := review.RateLimited(); !refused && !review.TransientError() && !errors.Is(err, errReviewNotStarted) {
 		v.reviewsUsed++
 	}
 
@@ -539,6 +583,7 @@ func (v *Validator) classifyPostFixAudit(review coderabbit.Result) []coderabbit.
 			continue
 		}
 		if f.IsBlocking(v.Config.Blocking) {
+			delete(v.declinedFindings, fp)
 			blocking = append(blocking, f)
 		}
 	}

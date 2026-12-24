@@ -274,13 +274,14 @@ func newRunner(t task.Task, cfg repoconfig.Config, p layout.Paths, d Deps) *runn
 	reviewer := d.Reviewer
 	if reviewer == nil && cfg.EffectiveReviewProvider() == repoconfig.ReviewProviderAgy && d.ReviewAgent != nil {
 		reviewer = &validator.AgyReviewer{
-			Agent:     d.ReviewAgent,
-			Repo:      repo,
-			Task:      t,
-			Config:    cfg,
-			Fence:     d.Fence,
-			MaxTokens: r.remainingReviewTokens,
-			OnUsage:   r.recordReviewUsage,
+			Agent:       d.ReviewAgent,
+			Repo:        repo,
+			Task:        t,
+			Config:      cfg,
+			Fence:       d.Fence,
+			MaxTokens:   r.remainingReviewTokens,
+			MaxDuration: r.remainingReviewDuration,
+			OnUsage:     r.recordReviewUsage,
 		}
 	}
 	r.val = &validator.Validator{
@@ -738,8 +739,16 @@ func (r *runner) sleep(ctx context.Context, d time.Duration) error {
 }
 
 func (r *runner) recordReviewUsage(u agy.Usage) {
-	cu := turn.TaskUsageFromAgy(turn.ClampUsage(u))
+	clamped := turn.ClampUsage(u)
+	cu := turn.TaskUsageFromAgy(clamped)
 	if cu == (task.Usage{}) {
+		if clamped.TotalTokens <= 0 {
+			return
+		}
+		r.progMu.Lock()
+		r.res.TotalTokens += clamped.TotalTokens
+		r.totalOnlyTokens += clamped.TotalTokens
+		r.progMu.Unlock()
 		return
 	}
 	r.progMu.Lock()
@@ -750,6 +759,10 @@ func (r *runner) recordReviewUsage(u agy.Usage) {
 
 func (r *runner) remainingReviewTokens() int64 {
 	return r.t.Budget.Tokens() - r.budgetTokens()
+}
+
+func (r *runner) remainingReviewDuration() time.Duration {
+	return r.t.Budget.Duration() - r.d.Now().Sub(r.res.StartedAt)
 }
 
 func (r *runner) budgetTokens() int64 {

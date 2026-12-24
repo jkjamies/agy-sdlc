@@ -306,9 +306,10 @@ func buildResolvePolicy(ac app.Config, cfg repoconfig.Config, pr resolve.PR, rec
 	// CodeRabbit Verify is opt-in per repository and never posts when
 	// review_provider is explicitly "agy" or "off" (legacy coderabbit_off +
 	// coderabbit_verify continues to allow opt-in verify).
+	rawProvider := strings.ToLower(strings.TrimSpace(cfg.ReviewProvider))
 	policy.AskVerify = policy.ReviewBot != "" && cfg.CodeRabbitVerify &&
-		cfg.ReviewProvider != repoconfig.ReviewProviderAgy &&
-		cfg.ReviewProvider != repoconfig.ReviewProviderOff
+		rawProvider != repoconfig.ReviewProviderAgy &&
+		rawProvider != repoconfig.ReviewProviderOff
 	// A pull request that holds a change no automated review covers stays
 	// a draft until the owner makes it ready.
 	policy.Held = rec.Unreviewed

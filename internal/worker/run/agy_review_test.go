@@ -101,3 +101,46 @@ func TestExecuteAgyReviewerPass1FixPass2DeltaAuditAndUsage(t *testing.T) {
 		t.Fatalf("Result.Usage() = %+v, missing ReviewUsage", u)
 	}
 }
+
+func TestExecuteAgyReviewerAllowsCodeRabbitConfigEditAndTotalOnlyUsage(t *testing.T) {
+	t.Parallel()
+	tk := newTask()
+	tk.Risk = task.RiskMedium
+	tk.ReviewModel = "gemini-4-neon-high"
+
+	agent := &fakeAgent{
+		t: t,
+		steps: []step{
+			{edit: write(".coderabbit.yaml", "reviews:\n  profile: assertive\n"), outcome: "done"},
+		},
+	}
+	revAgent := &stubReviewAgent{
+		runs: []agy.Run{
+			{
+				Envelope: agy.Envelope{
+					Status:           "SUCCESS",
+					StructuredOutput: json.RawMessage(`{"summary":"clean","findings":[]}`),
+					Usage:            &agy.Usage{TotalTokens: 4321},
+				},
+			},
+		},
+	}
+
+	cfg := config()
+	cfg.ReviewProvider = repoconfig.ReviewProviderAgy
+	ly := layout.Layout{Work: t.TempDir(), State: t.TempDir()}
+	d := newDeps(t, agent, nil, checkScript{})
+	d.Reviewer = nil
+	d.ReviewAgent = revAgent
+
+	res, err := Execute(t.Context(), tk, cfg, ly, d)
+	if err != nil {
+		t.Fatalf("Execute = %v", err)
+	}
+	if res.Outcome != task.ReadyForPR {
+		t.Fatalf("outcome = %q (%s), want ready_for_pr (CodeRabbit config edit should not downgrade agy review)", res.Outcome, res.Reason)
+	}
+	if res.TotalTokens < 4321 {
+		t.Fatalf("TotalTokens = %d, want >= 4321 from total-only review usage", res.TotalTokens)
+	}
+}

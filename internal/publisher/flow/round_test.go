@@ -3117,4 +3117,19 @@ func TestCodeRabbitPROffAndMinSeverityInPlanRound(t *testing.T) {
 	if p, err := PlanRound(context.Background(), acF, cfgF, dirsF, 7); err != nil || p.Task == nil || len(p.Decision.Threads) != 1 || p.Decision.Threads[0].ID != "PRRT_maj" {
 		t.Fatalf("PlanRound(min_severity=major, with major thread) = %+v, %v; want only PRRT_maj", p, err)
 	}
+
+	// 3. Case-insensitive review_provider="AGY" suppresses both @coderabbitai review
+	//    and @coderabbitai verify even when coderabbit_verify=true.
+	fAgy := &fakeGitHub{t: t, pr: readyOnGitHub()}
+	acA, cfgA, dirsA := appOn(t, fAgy)
+	cfgA.ReviewProvider = "  AGY  "
+	cfgA.CodeRabbitVerify = true
+	if p, err := PlanRoundWith(context.Background(), acA, cfgA, dirsA, 7, RoundOptions{Risk: "medium"}); err != nil || p.Asked || !p.Promoted || p.Decision.Ask || p.Decision.AskVerify {
+		t.Fatalf("Ready (review_provider=AGY, verify=true) = %+v, %v; want immediate promotion with no CodeRabbit asks", p, err)
+	}
+	for _, body := range fAgy.commentBodies() {
+		if strings.Contains(body, "@coderabbitai") {
+			t.Fatalf("Ready (review_provider=AGY) posted unexpected @coderabbitai comment = %q", body)
+		}
+	}
 }

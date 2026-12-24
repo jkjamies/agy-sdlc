@@ -41,24 +41,40 @@ type pinnedInstruction struct {
 }
 
 // loadPinnedInstructions reads each configured instruction file directly from
-// baseSHA via gitx.Repo.Blob (never from the coding agent's working tree) so
-// edits made during a coding turn cannot alter reviewer instructions.
+// baseSHA via gitx.Repo.TargetBlobs + Blob (never from the coding agent's
+// working tree and never symlink blobs) so edits made during a coding turn
+// cannot alter reviewer instructions.
 func loadPinnedInstructions(ctx context.Context, repo gitx.Repo, baseSHA string, paths []string) []pinnedInstruction {
 	if strings.TrimSpace(baseSHA) == "" || len(paths) == 0 || (repo.GitDir == "" && repo.WorkTree == "") {
 		return nil
 	}
-	var out []pinnedInstruction
 	seen := make(map[string]bool, len(paths))
-	total := 0
+	cleanPaths := make([]string, 0, len(paths))
 	for _, raw := range paths {
-		if ctx.Err() != nil {
-			break
-		}
 		clean := cleanPinnedRelPath(raw)
 		if clean == "" || seen[clean] {
 			continue
 		}
 		seen[clean] = true
+		cleanPaths = append(cleanPaths, clean)
+	}
+	if len(cleanPaths) == 0 {
+		return nil
+	}
+	entries, err := repo.TargetBlobs(ctx, baseSHA, cleanPaths)
+	if err != nil {
+		return nil
+	}
+	var out []pinnedInstruction
+	total := 0
+	for _, clean := range cleanPaths {
+		if ctx.Err() != nil {
+			break
+		}
+		entry, ok := entries[clean]
+		if !ok || entry.Kind != gitx.TargetBlob {
+			continue
+		}
 		blob, err := repo.Blob(ctx, baseSHA, clean)
 		if err != nil || len(blob) == 0 || !utf8.Valid(blob) {
 			continue
@@ -108,11 +124,16 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 func buildAgyReviewPrompt(t task.Task, cfg repoconfig.Config, pinned []pinnedInstruction, pass AgyReviewPass, fenceFn func(string) string) string {
 	fb := Feedback{Fence: fenceFn}
 	var b strings.Builder
-	if pass.PostFix {
+	switch {
+	case pass.PostFix && len(pass.PriorFindings) > 0:
 		b.WriteString("You are an independent, read-only adversarial code reviewer performing a POST-FIX DELTA AUDIT.\n")
-		b.WriteString("A coding agent attempted to fix blocking findings from your earlier review.\n")
-		b.WriteString("Verify whether every prior blocking finding is genuinely fixed AND whether the fix introduced any new blocking bug, security flaw, or regression.\n\n")
-	} else {
+		b.WriteString("A coding agent attempted to address blocking findings from your earlier review.\n")
+		b.WriteString("Verify whether every prior blocking finding is genuinely fixed (or legitimately invalid) AND whether the fix introduced any new blocking bug, security flaw, or regression.\n\n")
+	case pass.PostFix:
+		b.WriteString("You are an independent, read-only adversarial code reviewer performing a POST-FIX DELTA AUDIT.\n")
+		b.WriteString("The working tree changed after an earlier clean review (for example, during a post-review verification fix round).\n")
+		b.WriteString("Inspect the delta diff since the earlier review and verify the updated change introduced no blocking bug, security flaw, or regression.\n\n")
+	default:
 		b.WriteString("You are an independent, read-only adversarial code reviewer.\n")
 		b.WriteString("Your job is to find genuine bugs, security vulnerabilities, broken invariants, edge-case failures, spec/plan gaps, and missing tests introduced by the change.\n\n")
 	}
@@ -203,20 +224,26 @@ func buildAgyReviewPrompt(t task.Task, cfg repoconfig.Config, pinned []pinnedIns
 		fmt.Fprintf(&b, "Changed files in this change (base %s):\n%s\n", pass.BaseSHA, fenced)
 	}
 
-	if pass.PostFix && pass.DeltaDiff != nil && len(pass.DeltaDiff.Chunks) > 0 {
+	if pass.DeltaDiff != nil && len(pass.DeltaDiff.Chunks) > 0 {
 		writeStagedDiffSection(&b, fb, "DELTA-DIFF-MANIFEST", "Fix-round delta diff chunks (inspect with read_file to verify what changed since Review #1):", pass.DeltaDiff)
 	}
 	if pass.StageDiff != nil && len(pass.StageDiff.Chunks) > 0 {
 		writeStagedDiffSection(&b, fb, "DIFF-MANIFEST", "Full change diff chunks from base_sha (inspect with read_file):", pass.StageDiff)
 	}
 
-	if pass.PostFix {
+	switch {
+	case pass.PostFix && len(pass.PriorFindings) > 0:
 		b.WriteString("Audit instructions:\n")
-		b.WriteString("1. Read the fix-round delta diff chunks and the affected files in the checkout.\n")
+		b.WriteString("1. Read any fix-round delta diff chunks, the full diff chunks, and the affected files in the checkout.\n")
 		b.WriteString("2. If any prior blocking finding remains unfixed, was falsely dismissed as invalid, or was only partially addressed, report it as a finding with severity matching its impact.\n")
 		b.WriteString("3. If the fix introduced any new bug, security issue, or broken invariant, report it with diff_origin=\"introduced\".\n")
-		b.WriteString("4. If every prior blocking finding is resolved cleanly and no new blocking issue exists, return findings: [].\n")
-	} else {
+		b.WriteString("4. If every prior blocking finding is resolved cleanly (or genuinely invalid) and no new blocking issue exists, return findings: [].\n")
+	case pass.PostFix:
+		b.WriteString("Audit instructions:\n")
+		b.WriteString("1. Read the post-review delta diff chunks, the full diff chunks, and the affected files in the checkout.\n")
+		b.WriteString("2. If the post-review changes introduced any blocking bug, security issue, or broken invariant, report it with diff_origin=\"introduced\".\n")
+		b.WriteString("3. If no blocking issue exists, return findings: [].\n")
+	default:
 		b.WriteString("Review instructions:\n")
 		b.WriteString("1. Inspect the staged diff chunks with read_file and read surrounding context in the checkout files as needed.\n")
 		b.WriteString("2. Check correctness, edge cases, error handling, concurrency/resource leaks, security invariants, spec/plan conformance (spec_gaps), and test coverage/quality (test_gaps).\n")

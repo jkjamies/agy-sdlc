@@ -385,7 +385,13 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 		if sameTree {
 			v.fixedFindings = nil
 			if v.pendingSettled(pending) {
-				out := v.finishVerified(ctx, round, verifiedPatch, verifiedFiles, true)
+				var out Outcome
+				if v.Config.EffectiveReviewProvider() == repoconfig.ReviewProviderAgy && !v.postFixAudited && v.hasDeclinedPending(pending) {
+					v.postFixAudited = true
+					out = v.runPostFixAudit(ctx, round, verifiedPatch, verifiedFiles, v.reviewedTreeSHA)
+				} else {
+					out = v.finishVerified(ctx, round, verifiedPatch, verifiedFiles, true)
+				}
 				if out.Kind != KindPass {
 					return out
 				}
@@ -406,7 +412,7 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 				}
 			}
 			round.Verdict = "findings left unaddressed"
-			return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: "the agent left CodeRabbit findings unaddressed without changing the working tree"}
+			return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: "the agent left " + v.reviewProviderLabel() + " findings unaddressed without changing the working tree"}
 		}
 		v.escalateUnansweredFindings(pending)
 	}
