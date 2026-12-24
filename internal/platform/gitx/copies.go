@@ -285,6 +285,9 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 			}
 			sizeOut, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "-s", m.sha)
 			if err != nil {
+				if ctx.Err() != nil {
+					return RepoMetadata{}, false
+				}
 				continue
 			}
 			sz, err := strconv.ParseInt(strings.TrimSpace(string(sizeOut)), 10, 64)
@@ -292,7 +295,13 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 				continue
 			}
 			data, err := run(ctx, env, "-c", "protocol.allow=never", "--git-dir="+dir, "cat-file", "blob", m.sha)
-			if err != nil || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			if err != nil {
+				if ctx.Err() != nil {
+					return RepoMetadata{}, false
+				}
+				continue
+			}
+			if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 				continue
 			}
 			snippets = append(snippets, RepoSnippet{
@@ -300,6 +309,9 @@ func (c Copies) RepoMetadata(ctx context.Context, cloneURL, branch string, snipp
 				Content: clipUTF8Bytes(string(data), maxSnippetBytes),
 			})
 		}
+	}
+	if ctx.Err() != nil {
+		return RepoMetadata{}, false
 	}
 	return RepoMetadata{Files: files, Snippets: snippets}, true
 }
