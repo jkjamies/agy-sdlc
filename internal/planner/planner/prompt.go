@@ -3,7 +3,6 @@ package planner
 import (
 	"crypto/rand"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jkjamies/agy-sdlc/internal/platform/ctxbundle"
@@ -25,6 +24,8 @@ var (
 	priorTicketSectionTemplate string
 	//go:embed prompts/repo_files_section.md
 	repoFilesSectionTemplate string
+	//go:embed prompts/repo_files_staged_section.md
+	repoFilesStagedSectionTemplate string
 	//go:embed prompts/route_summaries_section.md
 	routeSummariesSectionTemplate string
 )
@@ -129,140 +130,26 @@ func fencedMessage(in Input, step, id string) string {
 		if maxB <= 0 {
 			maxB = maxRepoFileTreeBytes
 		}
-		if formatted := formatTrackedFiles(in.repoFiles, maxRepoFileTreeEntries, maxB); formatted != "" {
+		stagedPath := in.repoFilesPath
+		if in.routeNoTools {
+			stagedPath = ""
+		}
+		if formatted, usedStage := formatTrackedFilesWithStage(in.repoFiles, maxRepoFileTreeEntries, maxB, stagedPath); formatted != "" {
 			rfence := "REPO-FILES-" + fenceID()
 			repoBody := strings.ReplaceAll(formatted, rfence, "")
-			if in.routeNoTools {
+			switch {
+			case in.routeNoTools:
 				fmt.Fprintf(&b, "The configured repositories' tracked file trees are listed between the lines <<<%s and %s>>> below.\n<<<%s\n%s\n%s>>>\n", rfence, rfence, rfence, repoBody, rfence)
-			} else {
+			case usedStage:
+				cleanStaged := strings.TrimSpace(stagedPath)
+				fmt.Fprintf(&b, strings.TrimSpace(repoFilesStagedSectionTemplate)+"\n", rfence, rfence, cleanStaged, cleanStaged, rfence, repoBody, rfence)
+			default:
 				fmt.Fprintf(&b, strings.TrimSpace(repoFilesSectionTemplate)+"\n", rfence, rfence, rfence, repoBody, rfence)
 			}
 		}
 	}
 	fmt.Fprintf(&b, "That was the ticket, as data. Now %s it as your instruction says, and answer with the JSON object the schema describes.\n", step)
 	return b.String()
-}
-
-func formatTrackedFiles(files []string, maxEntries, maxBytes int) string {
-	if len(files) == 0 || maxEntries <= 0 || maxBytes <= 0 {
-		return ""
-	}
-	clean := make([]string, 0, len(files))
-	withheld := 0
-	for _, raw := range files {
-		if len(secretscan.Found(raw)) > 0 {
-			withheld++
-			continue
-		}
-		escaped := gitx.EscapePath(raw)
-		if escaped == "" {
-			continue
-		}
-		if len(secretscan.Found(escaped)) > 0 {
-			withheld++
-			continue
-		}
-		clean = append(clean, escaped)
-	}
-	if len(clean) == 0 {
-		if withheld == 0 {
-			return ""
-		}
-		return clip(fmt.Sprintf("... (%d credential-shaped tracked path(s) withheld)", withheld), maxBytes)
-	}
-	withheldNote := ""
-	if withheld > 0 {
-		withheldNote = fmt.Sprintf("; %d credential-shaped path(s) withheld", withheld)
-	}
-	rawBody := strings.Join(clean, "\n")
-	if withheld > 0 {
-		rawBody += fmt.Sprintf("\n... (%d tracked files shown%s)", len(clean), withheldNote)
-	}
-	if len(clean) <= maxEntries && len(rawBody) <= maxBytes {
-		return rawBody
-	}
-
-	footerReserve := min(512, maxBytes/2)
-	entryBudget := maxBytes - footerReserve
-	var shown strings.Builder
-	shownCount := 0
-	for _, p := range clean {
-		if shownCount >= maxEntries {
-			break
-		}
-		need := len(p)
-		if shownCount > 0 {
-			need++
-		}
-		if shown.Len()+need > entryBudget {
-			break
-		}
-		if shownCount > 0 {
-			shown.WriteByte('\n')
-		}
-		shown.WriteString(p)
-		shownCount++
-	}
-
-	dirCounts := map[string]int{}
-	for _, p := range clean[shownCount:] {
-		dirCounts[topTrackedDir(p)]++
-	}
-	type dirStat struct {
-		dir   string
-		count int
-	}
-	dirs := make([]dirStat, 0, len(dirCounts))
-	for d, c := range dirCounts {
-		dirs = append(dirs, dirStat{dir: d, count: c})
-	}
-	slices.SortFunc(dirs, func(a, b dirStat) int {
-		if a.count != b.count {
-			return b.count - a.count
-		}
-		return strings.Compare(a.dir, b.dir)
-	})
-	var dirSummary strings.Builder
-	const maxRemainingDirs = 8
-	for i, d := range dirs {
-		if i >= maxRemainingDirs {
-			break
-		}
-		entry := fmt.Sprintf("%s (%d)", d.dir, d.count)
-		sep := ""
-		if dirSummary.Len() > 0 {
-			sep = ", "
-		}
-		if dirSummary.Len()+len(sep)+len(entry) > 320 {
-			break
-		}
-		dirSummary.WriteString(sep)
-		dirSummary.WriteString(entry)
-	}
-	footer := fmt.Sprintf("... (%d of %d tracked files shown%s; remaining directories: %s)",
-		shownCount, len(clean), withheldNote, dirSummary.String())
-	if dirSummary.Len() == 0 {
-		footer = fmt.Sprintf("... (%d of %d tracked files shown%s)", shownCount, len(clean), withheldNote)
-	}
-	if shown.Len() == 0 {
-		return clip(footer, maxBytes)
-	}
-	rem := maxBytes - shown.Len() - 1
-	if rem <= 0 {
-		return shown.String()
-	}
-	return shown.String() + "\n" + clip(footer, rem)
-}
-
-func topTrackedDir(p string) string {
-	first, rest, ok := strings.Cut(p, "/")
-	if !ok {
-		return "."
-	}
-	if second, _, ok2 := strings.Cut(rest, "/"); ok2 {
-		return first + "/" + second
-	}
-	return first
 }
 
 func formatPriorTargets(targets []task.PlanTarget) string {

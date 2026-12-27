@@ -188,7 +188,11 @@ fails, and never staging when MCP is disabled or fingerprint-skipped):
   hydrated; do not re-fetch):` index (`[tool] title (ref)`) so follow-up passes
   do not repeat completed MCP lookups; passes trusted target/candidate
   repository names (`Ticket.Repo`, `Ticket.Repos`, `Ticket.CandidateRepos`),
-  optional tracked `REPO-FILES`, and short scrubbed descriptions from
+  optional tracked `REPO-FILES` (kept inline when within `1,500` entries and
+  `16 KiB`, or spilled losslessly into a randomly fenced `0400`
+  `repo-tracked-files.txt` inside the unified `/tmp/agy-ctx-*` read-only
+  context directory with a complete inline directory overview and `read_file`
+  pointer via `AgyMCPRunner.prepareTurn`), and short scrubbed descriptions from
   `Hydrator.MCPCatalog` (`hydrator-mcp.json`) inside a separate randomized
   `TOOL-DESCRIPTIONS` untrusted-data fence so the model can skip all tool calls
   and return `items: []` immediately when no enabled tool applies.

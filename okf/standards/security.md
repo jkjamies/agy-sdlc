@@ -208,12 +208,16 @@ more work ([intake](/modules/intake.md)).
   in `settings.json`) ([agy](/modules/agy.md)). Read-only `planner.Agy` passes run
   outside `<work>` under `<state>/plans/<tmp>/work` (or `plans/route-<tmp>/work/<repo>`
   for routing) with `ReadOnlySettings()`—or `ReadOnlySettingsWithDirs(...)`
-  when staged hydrated attachments exist, adding surgical read-only access to
-  the `/tmp/agy-ctx-*` directory while explicitly denying `write_file` on
-  it—denying `write_file(*)`, `command(*)` and `mcp(*)`, supplying the checkout's
-  tracked path index as control-escaped, [secretscan](/modules/secretscan.md)-filtered,
-  randomly fenced untrusted `REPO-FILES` metadata (`1,500` entries / `32 KiB`
-  cap) rather than loosening `command(*)` ([planner](/modules/planner.md)).
+  when staged hydrated attachments or spilled tracked file trees exist, adding
+  surgical read-only access to the `/tmp/agy-ctx-*` directory while explicitly
+  denying `write_file` on it—denying `write_file(*)`, `command(*)` and `mcp(*)`,
+  supplying the checkout's tracked path index as control-escaped,
+  [secretscan](/modules/secretscan.md)-filtered, randomly fenced untrusted
+  `REPO-FILES` metadata (inline when within `1,500` entries / `32 KiB`, or
+  spilled losslessly to a `0400` `O_EXCL` randomly fenced
+  `repo-tracked-files.txt` in `/tmp/agy-ctx-*` with a directory overview and
+  `read_file` pointer on tool-enabled turns, rather than loosening
+  `command(*)`) ([planner](/modules/planner.md)).
   When `sandbox_checks` is enabled, Seatbelt also denies `<state>/plans` and
   every sibling `<work>/slot-<j>` to setup and checks while keeping
   `<state>/<task-id>/git` readable ([seatbelt](/modules/seatbelt.md)).

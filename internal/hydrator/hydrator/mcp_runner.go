@@ -144,9 +144,16 @@ func (r AgyMCPRunner) HydrateLinks(ctx context.Context, in MCPPassInput) (MCPPas
 }
 
 func (r AgyMCPRunner) prepareTurn(in MCPPassInput, activeTools []MCPToolInfo, allowedSpecs []string) (mcpTurnSetup, func(), error) {
+	var cleanups []func()
+	cleanupAll := func() {
+		for _, fn := range cleanups {
+			fn()
+		}
+	}
 	var readOnlyDirs []string
-	if ctxDir := strings.TrimSpace(in.ContextDir); ctxDir != "" {
-		readOnlyDirs = []string{ctxDir}
+	ctxDir := strings.TrimSpace(in.ContextDir)
+	if ctxDir != "" {
+		readOnlyDirs = append(readOnlyDirs, ctxDir)
 	}
 	checkout := strings.TrimSpace(in.Checkout)
 	settings, err := agy.HydratorSettingsWithScope(allowedSpecs, agy.HydratorReadScope{
@@ -159,30 +166,59 @@ func (r AgyMCPRunner) prepareTurn(in MCPPassInput, activeTools []MCPToolInfo, al
 	if err != nil {
 		return mcpTurnSetup{}, nil, err
 	}
+	var stagedRepoFilesPath string
+	if len(in.RepoFiles) > 0 {
+		stagedPath, createdDir, serr := stageMCPRepoFiles(ctxDir, in.RepoFiles)
+		if serr != nil {
+			return mcpTurnSetup{}, nil, serr
+		}
+		if stagedPath != "" {
+			stagedRepoFilesPath = stagedPath
+			if createdDir != "" {
+				readOnlyDirs = append(readOnlyDirs, createdDir)
+				cleanups = append(cleanups, func() { _ = os.RemoveAll(createdDir) })
+				settings, err = agy.HydratorSettingsWithScope(allowedSpecs, agy.HydratorReadScope{
+					Checkout:     checkout,
+					ReadOnlyDirs: readOnlyDirs,
+					StateRoot:    r.StateRoot,
+					WorkRoot:     r.WorkRoot,
+					OwnRoot:      r.OwnRoot,
+				})
+				if err != nil {
+					cleanupAll()
+					return mcpTurnSetup{}, nil, err
+				}
+			} else {
+				cleanups = append(cleanups, func() { _ = os.Remove(stagedPath) })
+			}
+		}
+	}
 	model, why, err := r.resolveModel(in)
 	if err != nil {
+		cleanupAll()
 		return mcpTurnSetup{}, nil, err
 	}
 	tmpDir, err := os.MkdirTemp("", "agy-mcp-hydrate-*")
 	if err != nil {
+		cleanupAll()
 		return mcpTurnSetup{}, nil, fmt.Errorf("create mcp hydration temp dir: %w", err)
 	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
+	cleanups = append(cleanups, func() { _ = os.RemoveAll(tmpDir) })
 	if err := os.Chmod(tmpDir, layout.DirMode); err != nil {
-		cleanup()
+		cleanupAll()
 		return mcpTurnSetup{}, nil, err
 	}
 	workDir := checkout
 	if workDir == "" {
 		workDir = filepath.Join(tmpDir, "work")
 		if err := os.MkdirAll(workDir, layout.DirMode); err != nil {
-			cleanup()
+			cleanupAll()
 			return mcpTurnSetup{}, nil, err
 		}
 	}
 	schemaPath := filepath.Join(tmpDir, "schema.json")
 	if err := os.WriteFile(schemaPath, []byte(mcpHydrateSchema), layout.FileMode); err != nil {
-		cleanup()
+		cleanupAll()
 		return mcpTurnSetup{}, nil, fmt.Errorf("write mcp hydration schema: %w", err)
 	}
 	timeout := r.Timeout
@@ -213,6 +249,7 @@ func (r AgyMCPRunner) prepareTurn(in MCPPassInput, activeTools []MCPToolInfo, al
 	promptInput := in
 	promptInput.Tools = activeTools
 	promptInput.EnabledTools = allowedSpecs
+	promptInput.repoFilesPath = stagedRepoFilesPath
 	prompt := buildMCPHydratePrompt(promptInput, r.fence)
 	return mcpTurnSetup{
 		runner:    runner,
@@ -221,7 +258,7 @@ func (r AgyMCPRunner) prepareTurn(in MCPPassInput, activeTools []MCPToolInfo, al
 		model:     model,
 		why:       why,
 		maxTokens: maxTokens,
-	}, cleanup, nil
+	}, cleanupAll, nil
 }
 
 func (r AgyMCPRunner) executeTurn(ctx context.Context, setup mcpTurnSetup, recordID string) mcpTurnResult {

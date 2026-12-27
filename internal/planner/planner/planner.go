@@ -140,6 +140,7 @@ type Input struct {
 	ReproScreenshots      []string
 	stagedReproShots      []string
 	repoFiles             []string
+	repoFilesPath         string
 	repoFilesMaxBytes     int
 	routeSummaries        string
 	routeNoTools          bool
