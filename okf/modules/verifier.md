@@ -44,11 +44,16 @@ current mobile platforms and future web (Playwright), BFF/API, or cloud stacks:
     implementations (`LookupProvider`) cover `maestro` (iOS/Android warmup,
     tool detection, YAML validation/replay, and prompt hints) and `playwright`
     (`playwrightProvider`: web-only, `browser_*` action detection, `.pw.json` /
-    `repro.pw.json` flows, session-scoped `ValidatePlaywrightFlowWithOrigins`
+    `repro.pw.json` flows with optional `setup_steps` relativized alongside
+    `steps`, session-scoped `ValidatePlaywrightFlowWithOrigins`
     origin confinement, embedded `playwright_replay.mjs` Node runner with
-    `context.route("**/*", ...)` SSRF origin blocking and exit-code `2`
-    `ErrReplayInfra` classification, `secretscan` + URL query/userinfo-scrubbed
-    `logs/browser-diagnostics.json`, and `@playwright/mcp` prompt hints noting that `browser_take_screenshot`
+    `context.route("**/*", ...)` SSRF origin blocking, exit-code `2`
+    `ErrReplayInfra` classification, and exit-code `3` `ErrReplaySetupFailed`
+    classification when `setup_steps` fail before bug assertions, `secretscan` +
+    URL query/userinfo-scrubbed `logs/browser-diagnostics.json` capturing
+    `console_errors`, `page_errors`, `failed_requests`, `blocked_requests`,
+    `auth_errors` (401/403), and `not_found_navigations` (document 404), and
+    `@playwright/mcp` prompt hints noting that `browser_take_screenshot`
     returns images inline without duplicate `read_file` calls).
     `SessionConfig` also accepts optional `ProviderImpl` and `PlatformImpl`
     overrides for custom or future stacks without changing `Session` or
@@ -130,14 +135,19 @@ and target instructions from `Session.PromptHints()`, and skipping
   `0400` staged ticket attachments. When the model reports `reproduced` and
   `Session.DefaultReproFlowFile()` is non-empty (`repro.yaml` for Maestro,
   `repro.pw.json` for Playwright), Go validates `flow_yaml` via
-  `Session.ValidateFlow`, writes the provider's repro flow file into
-  `<reproDir>`, and runs a deterministic plain-Go `Session.ReplayFlow` that
-  **must fail (Red)** to set `ReplayConfirmedRed: true` (retrying at most once
-  while preserving `ConversationID` and sending a concise flow-repair prompt
-  when Attempt 1 returned one, downgrading to `not_reproduced` if still
-  Green/invalid, downgrading to `unverifiable` on `driver.ErrReplayInfra` or
-  context cancellation, and keeping `ReplayConfirmedRed: false` with a warning
-  when `driver.ErrUnsupported` is returned). Providers with an empty
+  `Session.ValidateFlow`, requires at least one explicit assertion on built-in
+  providers (`uiverify.FlowHasAssertion`) so broken navigation cannot masquerade
+  as Red, validates and replays any optional `setup_flow_yaml` (requiring exit
+  `0` on `base_branch` before cleaning up the temporary setup file), writes the
+  provider's repro flow file into `<reproDir>`, and runs a deterministic
+  plain-Go `Session.ReplayFlow` that **must fail (Red)** without hitting
+  `driver.ErrReplaySetupFailed` to set `ReplayConfirmedRed: true` (retrying at
+  most once while preserving `ConversationID` and sending a concise flow-repair
+  prompt when Attempt 1 returned one, downgrading to `not_reproduced` if still
+  Green/invalid/setup-failed, downgrading to `unverifiable` on
+  `driver.ErrReplayInfra` or context cancellation, and keeping
+  `ReplayConfirmedRed: false` with a warning when `driver.ErrUnsupported` is
+  returned). Providers with an empty
   `DefaultReproFlowFile()` record `reproduced` without deterministic flow
   replay (`ReplayConfirmedRed: false`). Target metadata (`AppID`, `URL`,
   `Device.ID`) is [secretscan](/modules/secretscan.md)-scrubbed before prompt
@@ -148,11 +158,16 @@ and target instructions from `Session.PromptHints()`, and skipping
   ceiling.
 - **Post-edit blind UI verification (`Verifier.Verify`, `phase: "verify"`):**
   builds a blind prompt fencing only sanitized ticket metadata, the frozen
-  upfront `uiverify.Plan`, optional PR fix-round `ReviewDeltas`, and—when a
+  upfront `uiverify.Plan`, optional PR fix-round `ReviewDeltas`, optional
+  bounded/scrubbed `REACHABILITY-HINTS` (`Request.ReachabilityNotes`, up to 12
+  untrusted navigation/auth hints collected from the coding agent's report that
+  may help locate routes or controls without ever weakening or overriding frozen
+  `VerificationPlan` expected outcomes), and—when a
   confirmed `ReproFlow` exists—the deterministic `REPRO-REPLAY` result of
   replaying the provider's repro flow on the patched target in the same session
   (never git diffs, `agent_summary`, or repo code paths). When the plan has a
-  single `bug_repro` scenario, `len(ReviewDeltas) == 0`, and deterministic
+  single `bug_repro` scenario, `len(ReviewDeltas) == 0`, the repro flow
+  satisfies `FlowHasAssertion` (for built-in providers), and deterministic
   replay passes (Red → Green), `canFastPathReplay` skips the LLM MCP turn and
   records `StatusPassed` directly with zero `agy.Usage`; for multi-scenario
   plans or review deltas, the prompt instructs the verifier to focus MCP

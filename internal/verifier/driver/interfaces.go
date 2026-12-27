@@ -21,6 +21,12 @@ var ErrUnsupported = errors.New("operation unsupported by platform or provider")
 // bug reproduction.
 var ErrReplayInfra = errors.New("replay infrastructure error")
 
+// ErrReplaySetupFailed signals that a repro flow's setup/navigation steps
+// failed before reaching its bug assertions. Verifier.Reproduce treats
+// ErrReplaySetupFailed as a retryable setup failure rather than a confirmed
+// Red bug reproduction.
+var ErrReplaySetupFailed = errors.New("replay setup steps failed")
+
 // Recording represents an active harness-owned recording session (such as an
 // iOS Simulator H.264 stream, segmented Android screenrecord capture, or future
 // browser/trace recorder) that can be finalized cleanly via Stop.

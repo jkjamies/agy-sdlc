@@ -501,7 +501,7 @@ func TestReproduceEdgeCasesAndHelpers(t *testing.T) {
 	}
 	// Canceled context during ReplayFlow returns unverifiable immediately.
 	ctxCancel, cancel := context.WithCancel(t.Context())
-	scfgCancel := makeSessionConfig(t, `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- launchApp\n"}`, nil, "")
+	scfgCancel := makeSessionConfig(t, `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- launchApp\n- assertVisible: Fixed\n"}`, nil, "")
 	origExecCancel := scfgCancel.Exec
 	scfgCancel.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
 		if len(argv) >= 2 && argv[0] == "maestro" && slices.Contains(argv, "test") {
@@ -536,7 +536,7 @@ func TestReproduceEdgeCasesAndHelpers(t *testing.T) {
 	} {
 		t.Run("replay_infra_"+tc.name, func(t *testing.T) {
 			rdir := t.TempDir()
-			scfgInfra := makeSessionConfig(t, `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- launchApp\n"}`, nil, "")
+			scfgInfra := makeSessionConfig(t, `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"flow_yaml":"appId: com.x\n---\n- launchApp\n- assertVisible: Fixed\n"}`, nil, "")
 			origExecInfra := scfgInfra.Exec
 			scfgInfra.Exec = func(ctx context.Context, dir string, env, argv []string) ([]byte, []byte, error) {
 				if len(argv) >= 2 && argv[0] == "maestro" && slices.Contains(argv, "test") {
@@ -665,3 +665,272 @@ func TestReproducePreservesConversationIDForRepairPrompt(t *testing.T) {
 		t.Fatalf("expected concise repair prompt on attempt 2, got:\n%s", rec.prompts[1])
 	}
 }
+
+type setupReplaySession struct {
+	Session
+	turns       []string
+	replays     map[string]error
+	replayCalls []string
+	prompts     []string
+	turnIdx     int
+}
+
+func (s *setupReplaySession) RunMCPTurn(_ context.Context, req driver.TurnRequest) (driver.TurnResult, error) {
+	s.prompts = append(s.prompts, req.Prompt)
+	out := s.turns[min(s.turnIdx, len(s.turns)-1)]
+	s.turnIdx++
+	return driver.TurnResult{
+		Run: agy.Run{
+			Envelope: agy.Envelope{
+				ConversationID:   "conv-setup",
+				StructuredOutput: json.RawMessage(out),
+			},
+		},
+	}, nil
+}
+
+func (s *setupReplaySession) ReplayFlow(_ context.Context, _, flowRelPath string, _ bool) ([]byte, error) {
+	s.replayCalls = append(s.replayCalls, flowRelPath)
+	if err, ok := s.replays[flowRelPath]; ok {
+		return []byte("replay output for " + flowRelPath), err
+	}
+	return nil, nil
+}
+
+func TestReproduceRejectsNoAssertionSetupFlowFailureAndErrReplaySetupFailed(t *testing.T) {
+	baseCfg := makeSessionConfig(t, `{}`, nil, "")
+	baseCfg.Provider = uiverify.ProviderMaestro
+	baseCfg.Platform = uiverify.PlatformIOS
+	sess, err := driver.OpenSession(t.Context(), baseCfg)
+	if err != nil {
+		t.Fatalf("OpenSession = %v", err)
+	}
+	defer sess.Close(t.Context())
+
+	// 1. Flow without explicit assertion triggers repair retry; attempt 2 with setup_flow_yaml (exit 0) + assertion (exit 1) succeeds.
+	noAssertReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["open"],"flow_yaml":"appId: com.example.app\n---\n- launchApp\n- tapOn: Save\n"}`
+	goodReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["open"],"setup_flow_yaml":"appId: com.example.app\n---\n- launchApp\n- tapOn: Settings\n","flow_yaml":"appId: com.example.app\n---\n- launchApp\n- tapOn: Settings\n- assertVisible: Export\n"}`
+	s1 := &setupReplaySession{
+		Session: sess,
+		turns:   []string{noAssertReply, goodReply},
+		replays: map[string]error{
+			"repro-setup.yaml": nil,
+			"repro.yaml":       errors.New("exit status 1"),
+		},
+	}
+	rDir := t.TempDir()
+	resp1, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-101",
+		TicketTitle: "Missing Export",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    rDir,
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     s1,
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(1) = %v", err)
+	}
+	if resp1.Result.Status != uiverify.ReproStatusReproduced || !resp1.Result.ReplayConfirmedRed || resp1.Result.Attempts != 2 {
+		t.Fatalf("resp1 = %+v, want reproduced+ReplayConfirmedRed after 2 attempts", resp1.Result)
+	}
+	if !strings.Contains(s1.prompts[1], "at least one explicit assertion") {
+		t.Fatalf("attempt 2 prompt missing assertion feedback:\n%s", s1.prompts[1])
+	}
+	if !slices.Equal(s1.replayCalls, []string{"repro-setup.yaml", "repro.yaml"}) {
+		t.Fatalf("replayCalls = %v, want [repro-setup.yaml repro.yaml]", s1.replayCalls)
+	}
+	if _, err := os.Stat(filepath.Join(rDir, "repro-setup.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected temporary repro-setup.yaml to be cleaned up, stat err=%v", err)
+	}
+
+	// 2. Failing setup_flow_yaml is NEVER accepted as Red; downgrades to not_reproduced after retries.
+	s2 := &setupReplaySession{
+		Session: sess,
+		turns:   []string{goodReply, goodReply},
+		replays: map[string]error{
+			"repro-setup.yaml": errors.New("exit status 1"),
+		},
+	}
+	resp2, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-102",
+		TicketTitle: "Setup fails",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     s2,
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(2) = %v", err)
+	}
+	if resp2.Result.Status != uiverify.ReproStatusNotReproduced || resp2.Result.ReplayConfirmedRed {
+		t.Fatalf("resp2 = %+v, want not_reproduced when setup_flow_yaml fails", resp2.Result)
+	}
+	if !strings.Contains(s2.prompts[1], "setup_flow_yaml failed") {
+		t.Fatalf("attempt 2 prompt missing setup_flow_yaml feedback:\n%s", s2.prompts[1])
+	}
+
+	// 3. Playwright ErrReplaySetupFailed (exit 3) triggers retry and never counts as Red.
+	s3 := &setupReplaySession{
+		Session: sess,
+		turns:   []string{goodReply, goodReply},
+		replays: map[string]error{
+			"repro-setup.yaml": nil,
+			"repro.yaml":       driver.ErrReplaySetupFailed,
+		},
+	}
+	resp3, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-103",
+		TicketTitle: "Setup steps exit 3",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     s3,
+	})
+	if err != nil {
+		t.Fatalf("Reproduce(3) = %v", err)
+	}
+	if resp3.Result.Status != uiverify.ReproStatusNotReproduced || resp3.Result.ReplayConfirmedRed {
+		t.Fatalf("resp3 = %+v, want not_reproduced on ErrReplaySetupFailed", resp3.Result)
+	}
+	if !strings.Contains(s3.prompts[1], "setup_steps failed") {
+		t.Fatalf("attempt 2 prompt missing setup_steps feedback:\n%s", s3.prompts[1])
+	}
+
+	// 4. Passing setup_flow_yaml followed by Red repro.yaml confirms Red and removes temp setup file.
+	rdir4 := t.TempDir()
+	s4 := &setupReplaySession{
+		Session: sess,
+		turns:   []string{goodReply},
+		replays: map[string]error{
+			"repro-setup.yaml": nil,
+			"repro.yaml":       errors.New("assertion failed"),
+		},
+	}
+	resp4, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-104",
+		TicketTitle: "Setup passes then bug fails Red",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    rdir4,
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     s4,
+	})
+	if err != nil || resp4.Result.Status != uiverify.ReproStatusReproduced || !resp4.Result.ReplayConfirmedRed {
+		t.Fatalf("resp4 = %+v, %v; want reproduced red=true", resp4.Result, err)
+	}
+	if _, statErr := os.Stat(filepath.Join(rdir4, "repro-setup.yaml")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected temp repro-setup.yaml removed, statErr=%v", statErr)
+	}
+
+	// 5. Unsafe setup_flow_yaml is rejected before replay.
+	unsafeSetupReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"setup_flow_yaml":"appId: com.example.app\n---\n- runScript: evil.js\n","flow_yaml":"appId: com.example.app\n---\n- launchApp\n- assertVisible: Fixed\n"}`
+	s5 := &setupReplaySession{Session: sess, turns: []string{unsafeSetupReply, unsafeSetupReply}}
+	resp5, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-105",
+		TicketTitle: "Unsafe setup_flow_yaml",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     s5,
+	})
+	if err != nil || resp5.Result.Status != uiverify.ReproStatusNotReproduced {
+		t.Fatalf("resp5 = %+v, %v; want not_reproduced", resp5.Result, err)
+	}
+
+	// 6. Infra error, timeout, or context cancellation during setup_flow_yaml returns unverifiable immediately.
+	for _, tc := range []struct {
+		name   string
+		err    error
+		cancel bool
+	}{
+		{"infra", driver.ErrReplayInfra, false},
+		{"timeout", context.DeadlineExceeded, false},
+		{"canceled", context.Canceled, true},
+	} {
+		ctx6 := t.Context()
+		if tc.cancel {
+			var cancelFn context.CancelFunc
+			ctx6, cancelFn = context.WithCancel(ctx6)
+			cancelFn()
+		}
+		s6 := &setupReplaySession{
+			Session: sess,
+			turns:   []string{goodReply},
+			replays: map[string]error{"repro-setup.yaml": tc.err},
+		}
+		resp6, err := (Verifier{}).Reproduce(ctx6, ReproRequest{
+			TicketKey:   "BUG-106-" + tc.name,
+			TicketTitle: "Setup " + tc.name,
+			CheckoutDir: t.TempDir(),
+			ReproDir:    t.TempDir(),
+			Platform:    uiverify.PlatformIOS,
+			Target:      driver.TargetConfig{AppID: "com.example.app"},
+			Session:     s6,
+		})
+		if err != nil || resp6.Result.Status != uiverify.ReproStatusUnverifiable {
+			t.Fatalf("resp6(%s) = %+v, %v; want unverifiable", tc.name, resp6.Result, err)
+		}
+	}
+
+	// 6b. Secret-bearing or oversized setup_flow_yaml is rejected before replay.
+	fakeTok := "ghp_" + strings.Repeat("d", 36)
+	secretSetupReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"setup_flow_yaml":"appId: com.example.app\n---\n- inputText: ` + fakeTok + `\n","flow_yaml":"appId: com.example.app\n---\n- launchApp\n- assertVisible: Fixed\n"}`
+	sSecret := &setupReplaySession{Session: sess, turns: []string{secretSetupReply, secretSetupReply}}
+	respSecret, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-107",
+		TicketTitle: "Secret setup",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     sSecret,
+	})
+	if err != nil || respSecret.Result.Status != uiverify.ReproStatusNotReproduced {
+		t.Fatalf("respSecret = %+v, %v; want not_reproduced", respSecret.Result, err)
+	}
+
+	oversizedSetup := "appId: com.example.app\\n---\\n- tapOn: " + strings.Repeat("a", uiverify.MaxReproFlowBytes)
+	bigSetupReply := `{"status":"reproduced","summary":"Bug","observed":"Broken","steps_tried":["step1"],"setup_flow_yaml":"` + oversizedSetup + `","flow_yaml":"appId: com.example.app\n---\n- launchApp\n- assertVisible: Fixed\n"}`
+	sBig := &setupReplaySession{Session: sess, turns: []string{bigSetupReply, bigSetupReply}}
+	respBig, err := (Verifier{}).Reproduce(t.Context(), ReproRequest{
+		TicketKey:   "BUG-108",
+		TicketTitle: "Oversized setup",
+		CheckoutDir: t.TempDir(),
+		ReproDir:    t.TempDir(),
+		Platform:    uiverify.PlatformIOS,
+		Target:      driver.TargetConfig{AppID: "com.example.app"},
+		Session:     sBig,
+	})
+	if err != nil || respBig.Result.Status != uiverify.ReproStatusNotReproduced {
+		t.Fatalf("respBig = %+v, %v; want not_reproduced", respBig.Result, err)
+	}
+
+	// 7. reproSetupRelPath handles .pw.json, .yaml, and extensionless defaults.
+	if got := reproSetupRelPath("repro.pw.json"); got != "repro-setup.pw.json" {
+		t.Fatalf("reproSetupRelPath(repro.pw.json) = %q", got)
+	}
+	if got := reproSetupRelPath("repro.yaml"); got != "repro-setup.yaml" {
+		t.Fatalf("reproSetupRelPath(repro.yaml) = %q", got)
+	}
+	if got := reproSetupRelPath("repro"); got != "repro-setup.yaml" {
+		t.Fatalf("reproSetupRelPath(repro) = %q", got)
+	}
+	// 8. normalizeReproFlowForSession applies valid session normalization and ignores unchanged/invalid output.
+	if got := normalizeReproFlowForSession(normStubSession{Session: sess, out: "appId: com.example.app\n---\n- assertVisible: Norm\n"}, "appId: com.example.app\n---\n- assertVisible: Raw\n", false); !strings.Contains(got, "Norm") {
+		t.Fatalf("normalizeReproFlowForSession = %q, want normalized output", got)
+	}
+	if got := normalizeReproFlowForSession(normStubSession{Session: sess, out: "appId: com.example.app\n---\n- runScript: evil.js\n"}, "appId: com.example.app\n---\n- assertVisible: Raw\n", false); !strings.Contains(got, "Raw") {
+		t.Fatalf("normalizeReproFlowForSession(unsafe) = %q, want original", got)
+	}
+}
+
+type normStubSession struct {
+	Session
+	out string
+}
+
+func (n normStubSession) NormalizeReproFlow(string) string { return n.out }

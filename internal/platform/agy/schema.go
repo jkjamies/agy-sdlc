@@ -22,7 +22,8 @@ const ReportSchema = `{
           "note": { "type": "string" }
         }
       }
-    }
+    },
+    "reachability_notes": { "type": "array", "items": { "type": "string" } }
   }
 }
 `
@@ -61,7 +62,8 @@ const ResolveSchema = `{
           "note": { "type": "string" }
         }
       }
-    }
+    },
+    "reachability_notes": { "type": "array", "items": { "type": "string" } }
   }
 }
 `

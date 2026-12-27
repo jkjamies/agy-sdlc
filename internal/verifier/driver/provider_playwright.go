@@ -23,9 +23,10 @@ import (
 var playwrightReplayScript string
 
 const (
-	playwrightReplayRedExitCode = 1
-	maxBrowserDiagnosticsBytes  = 256 << 10
-	defaultPlaywrightViewport   = "1280x720"
+	playwrightReplayRedExitCode         = 1
+	playwrightReplaySetupFailedExitCode = 3
+	maxBrowserDiagnosticsBytes          = 256 << 10
+	defaultPlaywrightViewport           = "1280x720"
 )
 
 type playwrightProvider struct{}
@@ -101,15 +102,19 @@ func (playwrightProvider) normalizeReproFlow(raw string, cfg SessionConfig, dev 
 		flow.URL = rel
 		changed = true
 	}
-	for i := range flow.Steps {
-		switch flow.Steps[i].Action {
-		case "goto", "expect_url", "wait_for":
-			if rel, ok := relativizeTargetOriginURL(flow.Steps[i].URL, targetOrigin); ok {
-				flow.Steps[i].URL = rel
-				changed = true
+	relativizeSteps := func(steps []uiverify.PlaywrightStep) {
+		for i := range steps {
+			switch steps[i].Action {
+			case "goto", "expect_url", "wait_for":
+				if rel, ok := relativizeTargetOriginURL(steps[i].URL, targetOrigin); ok {
+					steps[i].URL = rel
+					changed = true
+				}
 			}
 		}
 	}
+	relativizeSteps(flow.SetupSteps)
+	relativizeSteps(flow.Steps)
 	if !changed {
 		return raw
 	}
@@ -218,6 +223,9 @@ func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return combined, fmt.Errorf("playwright replay %s canceled: %w", flowRelPath, ctxErr)
 		}
+		if isPlaywrightReplaySetupFailedErr(err) {
+			return combined, fmt.Errorf("%w: playwright replay %s: %w", ErrReplaySetupFailed, flowRelPath, err)
+		}
 		if isPlaywrightReplayInfraErr(err) {
 			return combined, fmt.Errorf("%w: playwright replay %s: %w", ErrReplayInfra, flowRelPath, err)
 		}
@@ -226,20 +234,38 @@ func (playwrightProvider) ReplayFlow(ctx context.Context, cfg SessionConfig, dev
 	return combined, nil
 }
 
-func isPlaywrightReplayInfraErr(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
+func playwrightExitCode(err error) (int, bool) {
+	if err == nil {
+		return 0, false
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode() != playwrightReplayRedExitCode
+		return exitErr.ExitCode(), true
 	}
 	type exitCoder interface {
 		ExitCode() int
 	}
 	var coded exitCoder
 	if errors.As(err, &coded) {
-		return coded.ExitCode() != playwrightReplayRedExitCode
+		return coded.ExitCode(), true
+	}
+	return 0, false
+}
+
+func isPlaywrightReplaySetupFailedErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	code, ok := playwrightExitCode(err)
+	return ok && code == playwrightReplaySetupFailedExitCode
+}
+
+func isPlaywrightReplayInfraErr(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if code, ok := playwrightExitCode(err); ok {
+		return code != playwrightReplayRedExitCode && code != playwrightReplaySetupFailedExitCode
 	}
 	// Any uncoded execution error (ErrNotFound, permission, spawn failure) is
 	// classified as an infrastructure error rather than a Red assertion failure.
@@ -247,11 +273,13 @@ func isPlaywrightReplayInfraErr(err error) bool {
 }
 
 type browserDiagnostics struct {
-	TargetURL       string                     `json:"target_url"`
-	ConsoleErrors   []string                   `json:"console_errors"`
-	PageErrors      []string                   `json:"page_errors"`
-	FailedRequests  []browserRequestDiagnostic `json:"failed_requests"`
-	BlockedRequests []browserRequestDiagnostic `json:"blocked_requests"`
+	TargetURL           string                     `json:"target_url"`
+	ConsoleErrors       []string                   `json:"console_errors"`
+	PageErrors          []string                   `json:"page_errors"`
+	FailedRequests      []browserRequestDiagnostic `json:"failed_requests"`
+	BlockedRequests     []browserRequestDiagnostic `json:"blocked_requests"`
+	AuthErrors          []browserRequestDiagnostic `json:"auth_errors,omitempty"`
+	NotFoundNavigations []browserRequestDiagnostic `json:"not_found_navigations,omitempty"`
 }
 
 type browserRequestDiagnostic struct {
@@ -291,14 +319,16 @@ func publishScrubbedBrowserDiagnostics(stagePath, dstPath string) {
 	for i := range diag.PageErrors {
 		diag.PageErrors[i] = scrubDiagText(diag.PageErrors[i])
 	}
-	for i := range diag.FailedRequests {
-		diag.FailedRequests[i].URL = scrubDiagURL(diag.FailedRequests[i].URL)
-		diag.FailedRequests[i].Failure = scrubDiagText(diag.FailedRequests[i].Failure)
+	scrubReqList := func(list []browserRequestDiagnostic) {
+		for i := range list {
+			list[i].URL = scrubDiagURL(list[i].URL)
+			list[i].Failure = scrubDiagText(list[i].Failure)
+		}
 	}
-	for i := range diag.BlockedRequests {
-		diag.BlockedRequests[i].URL = scrubDiagURL(diag.BlockedRequests[i].URL)
-		diag.BlockedRequests[i].Failure = scrubDiagText(diag.BlockedRequests[i].Failure)
-	}
+	scrubReqList(diag.FailedRequests)
+	scrubReqList(diag.BlockedRequests)
+	scrubReqList(diag.AuthErrors)
+	scrubReqList(diag.NotFoundNavigations)
 	out, ok := marshalBoundedDiagnostics(diag, maxBrowserDiagnosticsBytes)
 	if !ok {
 		_ = os.Remove(dstPath)
@@ -365,6 +395,10 @@ func marshalBoundedDiagnostics(diag browserDiagnostics, limit int) ([]byte, bool
 			diag.FailedRequests = diag.FailedRequests[:len(diag.FailedRequests)/2]
 		case len(diag.BlockedRequests) > 0:
 			diag.BlockedRequests = diag.BlockedRequests[:len(diag.BlockedRequests)/2]
+		case len(diag.AuthErrors) > 0:
+			diag.AuthErrors = diag.AuthErrors[:len(diag.AuthErrors)/2]
+		case len(diag.NotFoundNavigations) > 0:
+			diag.NotFoundNavigations = diag.NotFoundNavigations[:len(diag.NotFoundNavigations)/2]
 		default:
 			return nil, false
 		}
@@ -409,9 +443,9 @@ func (playwrightProvider) PromptHints() PromptHints {
 		VerifyTargetNote: `Navigate to ` + "`{{TARGET_URL}}`" + ` using ` + "`browser_navigate`" + `. Stay strictly within the configured allowed origins and never navigate to external sites or cloud metadata endpoints.`,
 		ReproEvidence:    `navigate to ` + "`{{TARGET_URL}}`" + ` via ` + "`browser_navigate`" + `, capture ` + "`repro-bug.png`" + ` via ` + "`browser_take_screenshot`" + ` (which returns the image inline—do not call ` + "`read_file`" + ` on it), and check ` + "`browser_console_messages`" + ` and ` + "`browser_network_requests`" + ` for errors.`,
 		ReproFlowRules: `Produce a deterministic, pure-data Playwright JSON flow in ` + "`flow_yaml`" + ` (saved as ` + "`repro.pw.json`" + `—NOT JavaScript) that asserts the EXPECTED (fixed) behavior:
-   - Schema: ` + "`{\"url\": \"/\", \"viewport\": \"1280x720\", \"steps\": [...]}`" + ` using only actions ` + "`goto`" + `, ` + "`click`" + `, ` + "`fill`" + `, ` + "`type`" + `, ` + "`press`" + `, ` + "`select`" + `, ` + "`check`" + `, ` + "`uncheck`" + `, ` + "`hover`" + `, ` + "`wait_for`" + `, ` + "`expect_visible`" + `, ` + "`expect_hidden`" + `, ` + "`expect_text`" + `, ` + "`expect_url`" + `, ` + "`expect_no_console_errors`" + `, ` + "`expect_no_failed_requests`" + `, or ` + "`screenshot`" + ` (using ` + "`path`" + `).
+   - Schema: ` + "`{\"url\": \"/\", \"viewport\": \"1280x720\", \"setup_steps\": [...], \"steps\": [...]}`" + ` using only actions ` + "`goto`" + `, ` + "`click`" + `, ` + "`fill`" + `, ` + "`type`" + `, ` + "`press`" + `, ` + "`select`" + `, ` + "`check`" + `, ` + "`uncheck`" + `, ` + "`hover`" + `, ` + "`wait_for`" + `, ` + "`expect_visible`" + `, ` + "`expect_hidden`" + `, ` + "`expect_text`" + `, ` + "`expect_url`" + `, ` + "`expect_no_console_errors`" + `, ` + "`expect_no_failed_requests`" + `, or ` + "`screenshot`" + ` (using ` + "`path`" + `).
+   - Put navigation, login, and state-preparation actions in ` + "`setup_steps`" + ` (which MUST PASS on unpatched ` + "`base_branch`" + `) and put the triggering action + at least one explicit ` + "`expect_*`" + ` assertion in ` + "`steps`" + ` (which MUST FAIL / exit 1 Red on unpatched ` + "`base_branch`" + `, and PASS / exit 0 Green once fixed).
    - Prefer semantic locators (` + "`{\"role\": \"button\", \"name\": \"Submit\"}`" + `, ` + "`{\"label\": \"Email\"}`" + `, ` + "`{\"placeholder\": \"...\"}`" + `, ` + "`{\"text\": \"...\"}`" + `, ` + "`{\"test_id\": \"...\"}`" + `) over brittle CSS selectors, and use target-relative URLs (for example ` + "`\"/dashboard\"`" + `) instead of hardcoding an ephemeral localhost port.
-   - When the bug is present on unpatched ` + "`base_branch`" + `, replaying ` + "`repro.pw.json`" + ` MUST FAIL (exit 1 / Red). Once fixed, the same ` + "`repro.pw.json`" + ` should PASS (exit 0 / Green).
    - NEVER emit JavaScript code, ` + "`page.evaluate`" + `, or URLs outside allowed origins.`,
 		ReproTargetNote:    `Target web app URL is ` + "`{{TARGET_URL}}`" + `. Navigate there using ` + "`browser_navigate`" + ` and stay strictly within the configured allowed origins.`,
 		VideoRecordingNote: `- Record a video of your browser session: right after opening ` + "`{{TARGET_URL}}`" + `, call ` + "`browser_start_video`" + ` with ` + "`{\"filename\": \"recording.webm\"}`" + `, perform your test steps, and call ` + "`browser_stop_video`" + ` before calling ` + "`browser_close`" + ` and returning your final verdict.`,

@@ -123,6 +123,7 @@ type Validator struct {
 	reviewSeconds       float64
 	verifyUsage         task.Usage
 	lastUIVerify        *uiverify.Result
+	reachabilityNotes   []string
 	verifiedPatch       []byte
 	verifiedFiles       []string
 	reviewedPatch       []byte
@@ -341,6 +342,9 @@ func (v *Validator) VerifyRound(ctx context.Context, round *task.Round, in Round
 	if len(hits) > 0 {
 		round.Verdict = "changed protected paths"
 		return Outcome{Kind: KindNeedsHuman, TaskOutcome: task.NeedsHuman, WithPatch: true, Reason: "the agent changed protected paths: " + ScrubPaths(hits)}
+	}
+	if notes := sanitizeReachabilityNotes(in.Report.ReachabilityNotes); len(notes) > 0 {
+		v.reachabilityNotes = notes
 	}
 	if in.Report.Outcome == "blocked" {
 		round.Verdict = "agent reported the ticket blocked"

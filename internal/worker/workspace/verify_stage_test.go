@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -173,6 +174,42 @@ func TestReadVerifyDiagnostics(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("ReadVerifyDiagnostics blocked on FIFO at verify/logs")
+	}
+}
+
+func TestReadVerifyDiagnosticsIncludesAuthAndNotFoundNavigations(t *testing.T) {
+	dir := t.TempDir()
+	logsDir := filepath.Join(dir, "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"target_url":"http://127.0.0.1:3000","auth_errors":[{"url":"http://127.0.0.1:3000/api/export","method":"GET","status":403}],"not_found_navigations":[{"url":"http://127.0.0.1:3000/legacy/billing","method":"GET","status":404}]}`
+	if err := os.WriteFile(filepath.Join(logsDir, "browser-diagnostics.json"), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadVerifyDiagnostics(dir)
+	if !containsStr(got, "- auth: 403 GET http://127.0.0.1:3000/api/export") || !containsStr(got, "- nav_404: 404 GET http://127.0.0.1:3000/legacy/billing") {
+		t.Fatalf("ReadVerifyDiagnostics = %q, want auth and nav_404 lines", got)
+	}
+
+	// Verbose console_errors exceeding the 3 KiB cap must not drop high-signal reachability diagnostics.
+	var noisy strings.Builder
+	noisy.WriteString(`{"target_url":"http://127.0.0.1:3000","console_errors":[`)
+	for i := range 25 {
+		if i > 0 {
+			noisy.WriteByte(',')
+		}
+		noisy.WriteString(`"Console warning ` + strings.Repeat("z", 180) + `"`)
+	}
+	noisy.WriteString(`],"auth_errors":[{"url":"http://127.0.0.1:3000/api/me","method":"GET","status":401}],"not_found_navigations":[{"url":"http://127.0.0.1:3000/missing","method":"GET","status":404}],"blocked_requests":[{"url":"https://api.example/v1","method":"GET"}]}`)
+	if err := os.WriteFile(filepath.Join(logsDir, "browser-diagnostics.json"), []byte(noisy.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotNoisy := ReadVerifyDiagnostics(dir)
+	for _, want := range []string{"- auth: 401 GET http://127.0.0.1:3000/api/me", "- nav_404: 404 GET http://127.0.0.1:3000/missing", "- blocked: GET https://api.example/v1"} {
+		if !containsStr(gotNoisy, want) {
+			t.Fatalf("noisy console_errors truncated %q:\n%s", want, gotNoisy)
+		}
 	}
 }
 
