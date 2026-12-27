@@ -162,17 +162,31 @@ validator verification through typed values.
    3-way merge fast path (`CleanMerge: true`), which returns before review and
    skips UI verification—`UIVerifier` is wired, `Config.UIVerify.Enabled()`, and
    `Task.VerificationPlan != nil` (skipping `KindResolve` fix rounds when `ui_verify.ui_paths` is set and the round's diff touches only non-UI files), runs the post-edit blind UI verification flow
-   and appends bounded, secret-scrubbed `browser-diagnostics.json` / `start-*.log` output from `ReadVerifyDiagnostics` into failure feedback.
    ([verifier](/modules/verifier.md)) on the reviewed, settled code (avoiding
    duplicate simulator builds when CodeRabbit flags code issues first), updating
    `StageVerify` progress, passing `KindResolve` review deltas from `PR.Threads`
-   and `PR.Comments`, and re-checking `HEAD`, protected paths, symlinks, and
-   patch equality after the run. Under
-   `mode: "gate"` (default), `failed` resets `checkFixes` and triggers at most
-   `max_verify_fixes` (`1` default) coding fix rounds with fenced
-   `UI-VERIFY-FAILURES` feedback, `FixItems`, and `0400` staged failure
-   screenshots (`StageVerifyFeedback`) before holding the draft (`KindNeedsHuman`),
-   `passed_with_deviation` proceeds unless `strict_deviations` is set, and
-   `unverifiable` or harness errors hold immediately; under `mode: "advisory"`,
-   results and telemetry (`VerifySeconds()`, `VerifyUsage()`,
-   `LastUIVerification()`) are recorded without blocking.
+   and `PR.Comments` plus bounded, scrubbed `ReachabilityNotes` captured from
+   the coding agent's `Report`, and re-checking `HEAD`, protected paths,
+   symlinks, and patch equality after the run. Before blaming the coding agent
+   on a `failed` verdict, a deterministic zero-LLM check
+   (`classifyEnvReachabilityFailure`) inspects `ReadVerifyDiagnostics` output
+   (`logs/browser-diagnostics.json` `auth_errors` 401/403, `not_found_navigations`
+   document 404, `blocked_requests` without `page_error`, or unreachable/refused
+   network errors, plus fatal `logs/start-*.log` server crashes) and reclassifies
+   environment/reachability failures directly from `failed` to `unverifiable`
+   with zero coding retries. Under `mode: "gate"` (default), remaining `failed`
+   verdicts reset `checkFixes` and trigger at most `max_verify_fixes` (`1`
+   default) coding fix rounds with fenced `UI-VERIFY-FAILURES` feedback
+   (including bounded, secret-scrubbed diagnostics, explicit anti-distortion
+   guidance instructing the coder to return `outcome: "blocked"` with
+   `open_questions` rather than weakening code if the plan or environment is
+   wrong), `FixItems`, and `0400` staged failure screenshots
+   (`StageVerifyFeedback`) before halting as `KindNeedsHuman`;
+   `passed_with_deviation` proceeds unless `strict_deviations` is set; and
+   `unverifiable` (or harness errors) passes PR tasks through with
+   `Result.UIVerification.Status == "unverifiable"` (scrubbing `Summary`) so
+   [flow](/modules/flow.md) publishes a held `needs-human` Draft PR for manual
+   UI confirmation while `NoPR` branch-only tasks still halt as `KindNeedsHuman`.
+   Under `mode: "advisory"`, results and telemetry (`VerifySeconds()`,
+   `VerifyUsage()`, `LastUIVerification()`) are recorded without blocking or
+   holding drafts.

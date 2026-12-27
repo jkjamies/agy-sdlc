@@ -32,6 +32,7 @@ type roundReplyState struct {
 	unreviewed     bool
 	bypassed       bool
 	protectedHeld  bool
+	uiUnverified   bool
 }
 
 func (s *roundReplyState) includedAnswers() ([]publish.CheckAnswer, []publish.CommentAnswer) {
@@ -70,7 +71,8 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 	unreviewed := res.Outcome == task.Unreviewed
 	bypassed := !unreviewed && res.HasBypassedBlocking()
 	protectedHeld := res.HasProtectedFiles()
-	needHandoff := len(needs) > 0 || unreviewed || bypassed || protectedHeld
+	uiUnverified := p.UIUnverified != ""
+	needHandoff := len(needs) > 0 || unreviewed || bypassed || protectedHeld || uiUnverified
 
 	onlyTruncatedComments := len(commentIDs) == 0 && hasTruncated
 	if onlyTruncatedComments {
@@ -88,6 +90,7 @@ func answerThreads(ctx context.Context, client githubapp.Client, ac app.Config, 
 		unreviewed:     unreviewed,
 		bypassed:       bypassed,
 		protectedHeld:  protectedHeld,
+		uiUnverified:   uiUnverified,
 	}
 	target := roundReplyTarget{ac: ac, owner: owner, repo: repo, t: t, res: res}
 	if needHandoff {
@@ -159,7 +162,7 @@ func postRoundHandoff(ctx context.Context, client githubapp.Client, target round
 		return
 	}
 	inclChecks, inclComments := st.includedAnswers()
-	why := roundHandoffWhy(target.t, target.res, p, st.needs, st.unreviewed, st.bypassed, st.protectedHeld)
+	why := roundHandoffWhy(target.t, target.res, p, st.needs, st.unreviewed, st.bypassed, st.protectedHeld, st.uiUnverified)
 	body := publish.RoundHandoff(why, target.t.PR.HeadSHA, p.Commit, inclChecks, inclComments, st.needs)
 	if err := publish.CheckOutgoing(body); err != nil {
 		p.Problems = append(p.Problems, "hand off: "+err.Error())
@@ -169,7 +172,7 @@ func postRoundHandoff(ctx context.Context, client githubapp.Client, target round
 	if st.protectedHeld && p.Commit != "" {
 		escErr = publish.EscalateDraft(ctx, client, target.owner, target.repo, target.t.PR.Number, target.ac.CapLabel, target.ac.Owner, body)
 	} else {
-		escErr = publish.Escalate(ctx, client, target.owner, target.repo, target.t.PR.Number, target.ac.CapLabel, target.ac.Owner, body, st.held || st.bypassed || st.protectedHeld)
+		escErr = publish.Escalate(ctx, client, target.owner, target.repo, target.t.PR.Number, target.ac.CapLabel, target.ac.Owner, body, st.held || st.bypassed || st.protectedHeld || st.uiUnverified)
 	}
 	if escErr != nil {
 		p.Problems = append(p.Problems, "hand off: "+escErr.Error())
@@ -209,7 +212,7 @@ func postRoundReply(ctx context.Context, client githubapp.Client, target roundRe
 	}
 }
 
-func roundHandoffWhy(t task.Task, res task.Result, p *Published, needs []publish.Open, unreviewed, bypassed, protectedHeld bool) string {
+func roundHandoffWhy(t task.Task, res task.Result, p *Published, needs []publish.Open, unreviewed, bypassed, protectedHeld, uiUnverified bool) string {
 	// What the round answered: its threads, its failing checks, its top-level PR comments, or a pure base sync.
 	pureSync := len(t.PR.Threads) == 0 && len(t.PR.Checks) == 0 && len(t.PR.Comments) == 0
 	every := roundItemsLabel(t.PR)
@@ -227,6 +230,8 @@ func roundHandoffWhy(t task.Task, res task.Result, p *Published, needs []publish
 		why = fmt.Sprintf("The agent pushed %s to sync with %s, and bypassed blocking CodeRabbit CLI findings for manual review, so it waits for the owner.\n\n%s", p.Commit, t.BaseRef, publish.BypassedSummary(res.BypassedFindings))
 	case pureSync && protectedHeld:
 		why = fmt.Sprintf("The agent pushed %s to sync with %s, and modified review-held files that require manual review, so it waits for the owner.\n\n%s", p.Commit, t.BaseRef, publish.ProtectedSummary(res.ProtectedFiles))
+	case pureSync && uiUnverified:
+		why = fmt.Sprintf("The agent pushed %s to sync with %s, but local UI verification was unverifiable, so it waits for the owner.\n\n%s", p.Commit, t.BaseRef, p.UIUnverified)
 	case unreviewed:
 		why = fmt.Sprintf("The agent pushed %s and answered %s, but no CodeRabbit review covers that change, so it waits for the owner.", p.Commit, every)
 		if len(needs) > 0 {
@@ -257,10 +262,22 @@ func roundHandoffWhy(t task.Task, res task.Result, p *Published, needs []publish
 			why += fmt.Sprintf(" %d also need the owner's decision.", len(needs))
 		}
 		why += "\n\n" + publish.ProtectedSummary(res.ProtectedFiles)
+	case uiUnverified:
+		why = fmt.Sprintf("The agent pushed %s and answered %s, but local UI verification was unverifiable, so it waits for the owner.", p.Commit, every)
+		if p.Commit == "" {
+			why = fmt.Sprintf("The agent answered %s, but local UI verification was unverifiable, so it waits for the owner.", every)
+		}
+		if len(needs) > 0 {
+			why += fmt.Sprintf(" %d also need the owner's decision.", len(needs))
+		}
+		why += "\n\n" + p.UIUnverified
 	case p.Commit != "":
 		why = fmt.Sprintf("The agent pushed %s and answered %s, and %d need the owner's decision.", p.Commit, every, len(needs))
 	default:
 		why = fmt.Sprintf("The agent answered %s, and %d need the owner's decision.", every, len(needs))
+	}
+	if uiUnverified && (unreviewed || bypassed || protectedHeld) && p.UIUnverified != "" {
+		why += "\n\nLocal UI verification was unverifiable:\n" + p.UIUnverified
 	}
 	return why
 }

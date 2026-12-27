@@ -148,26 +148,30 @@ flowchart TD
    Ready-phase CodeRabbit review and Step 2 reviewer requests once review and
    checks settle.
 
-   **An unreviewed change, one with bypassed blocking CLI findings, or one that
-   modified review-held paths goes to the owner.** An unreviewed change has no CodeRabbit review covering it
+   **An unreviewed change, one with bypassed blocking CLI findings, one that
+   modified review-held paths, or one whose local UI verification was
+   unverifiable in `gate` mode goes to the owner.** An unreviewed change has no CodeRabbit review covering it
    ([run](/workflows/run.md)), a `ready_for_pr` change with bypassed blocking
    (`critical`/`major`) CLI findings (`Result.HasBypassedBlocking()`, refused when
    `no_pr` is set) lists a defused summary of every bypassed CLI finding in its
-   body for manual review, and a change that modified review-held paths
+   body for manual review, a change that modified review-held paths
    (the union after applying `cfg.Held` to both `Result.ProtectedFiles` and the
    publisher's recorded held files from `Pushed.Held`, refused before pushing
    with `publish.Scrub`-redacted filenames when `no_pr` is set) lists the
    modified review-held files in its body and handoff comment
-   (`ProtectedSummary`); none of them asks anyone else to review it yet. Once it is
+   (`ProtectedSummary`), and a change whose local UI verification ended
+   `unverifiable` in `gate` mode (`Published.UIUnverified`, refused when `no_pr`
+   is set; `failed` UI verification in `gate` mode is refused outright) records
+   the scrubbed UI verification summary for manual confirmation; none of them asks anyone else to review it yet. Once it is
    open and labeled:
    - the publisher records, in its own state, that the pull request is held (for
-     an unreviewed change, bypassed blocking CLI findings, or modified
-     review-held files). That keeps it a draft: the resolver never
+     an unreviewed change, bypassed blocking CLI findings, modified
+     review-held files, or unverifiable local UI verification). That keeps it a draft: the resolver never
      makes it ready, and no handoff does either, so only the owner can
      ([resolve](/workflows/resolve.md));
    - it is handed to the owner as any handoff is, labeled `needs-human`,
      assigned to them, with a comment saying why, but left a draft (exiting `2`
-     on the CLI). For an unreviewed or bypassed-finding change where drafts
+     on the CLI). For an unreviewed, bypassed-finding, or UI-unverifiable change where drafts
      aren't supported on the repository, the label alone says it waits for them;
      a change that modified review-held files refuses `NoDrafts` with an error
      before opening or handing off a ready pull request.

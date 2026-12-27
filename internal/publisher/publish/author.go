@@ -131,43 +131,11 @@ func TitleWithOverride(t task.Task, override string) string {
 // review summary, and footer. When authored is nil (or empty after
 // sanitization), output matches Body byte-for-byte.
 func BodyWithAuthor(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool, authored *AuthoredPR) string {
-	if authored == nil {
-		return Body(t, res, nonBlocking, blocking, maxRounds, draft)
-	}
-	clean := SanitizeAuthoredPR(*authored)
-	if clean.TemplateBody == "" && clean.Summary == "" {
-		return Body(t, res, nonBlocking, blocking, maxRounds, draft)
-	}
-
-	var b strings.Builder
-	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
-	writeTicketLink(&b, t)
-
-	if clean.TemplateBody != "" {
-		b.WriteString(clean.TemplateBody + "\n")
-	} else {
-		b.WriteString("### Summary\n\n")
-		b.WriteString(clean.Summary + "\n")
-	}
-
-	b.WriteString("\n### How the worker verified it\n\n")
-	writeVerificationChecks(&b, res.Rounds)
-	writeUIVerificationSection(&b, res.UIVerification)
-
-	blocks := func(severity string) bool {
-		for _, s := range blocking {
-			if strings.EqualFold(strings.TrimSpace(s), severity) {
-				return true
-			}
-		}
-		return false
-	}
-	unreviewed := res.Outcome == task.Unreviewed
-	bypassed := !unreviewed && res.HasBypassedBlocking()
-	findings := classifyFindings(res, nonBlocking, blocks, bypassed)
-	heldPaths := !unreviewed && res.HasProtectedFiles()
-
-	writeReviewSection(&b, res, findings, blocking, blocks, unreviewed, bypassed)
-	writeBodyFooter(&b, t, res, maxRounds, draft, unreviewed, bypassed, heldPaths)
-	return b.String()
+	return BodyWithOptions(t, res, BodyOptions{
+		NonBlocking: nonBlocking,
+		Blocking:    blocking,
+		MaxRounds:   maxRounds,
+		Draft:       draft,
+		Authored:    authored,
+	})
 }

@@ -66,19 +66,27 @@ and PR fix rounds, and framed as fenced untrusted `VERIFICATION-GOALS` in
   `Observed`) and deterministic result (`reproduced`, `not_reproduced`,
   `unverifiable`), requiring a validated `ReproFlow` and
   `ReplayConfirmedRed: true` whenever `Status == "reproduced"`.
-- **`ValidateMaestroYAML` (`yaml.go`):** pure-stdlib fail-closed structural safety scanner
+- **`ValidateMaestroYAML` and `HasMaestroAssertion` (`yaml.go`):** pure-stdlib fail-closed structural safety scanner
   covering ordinary block-style flows and single-line flow mappings/sequences
   while rejecting anchors, aliases, tags, complex keys, multi-line/unbalanced
   flow collections, and invalid quoted escapes; rejects `runScript` (quoted,
   escaped, or inside flow collections) unless `allow_run_script` is explicitly
   enabled and blocks absolute, tilde, backslash, colon, block-scalar, or `..`
-  traversal paths on flow/screenshot commands.
+  traversal paths on flow/screenshot commands. `HasMaestroAssertion` verifies
+  that a Maestro flow contains at least one explicit assertion command
+  (`assertVisible`, `assertNotVisible`, `assertTrue`, `assertWithAI`,
+  `assertNoDefectsWithAI`), exposed generically via `FlowHasAssertion(provider, raw)`
+  in `provider.go`.
 - **Declarative Playwright flows, viewports, and SSRF origin guards (`playwright.go`):**
-  `PlaywrightFlow`/`PlaywrightStep`/`PlaywrightLocator` (`ParsePlaywrightFlow`
+  `PlaywrightFlow` (supporting optional `SetupSteps` run prior to `Steps` so
+  navigation/auth/fixture failures are separated from bug assertions)/`PlaywrightStep`/`PlaywrightLocator` (`ParsePlaywrightFlow`
   with strict `DisallowUnknownFields` and value-free decode diagnostics,
-  `ValidatePlaywrightFlow`, `ValidatePlaywrightFlowWithOrigins`), `ValidViewport`
+  `ValidatePlaywrightFlow`, `ValidatePlaywrightFlowWithOrigins`, `HasPlaywrightAssertion`
+  requiring at least one `expect_*` assertion step in `Steps`), `ValidViewport`
   (`320..3840` × `320..2160`), and `NormalizeOrigin`/`ValidateOrigin`/
   `OriginFromURL`/`EffectiveAllowedOrigins`/`URLAllowed`/`IsLoopbackHost`
+  (allowing up to `MaxAllowedOrigins = 64` explicitly configured extra origins
+  beyond `TargetConfig.URL`'s own default origin)
   enforcing pure-data Playwright locator steps (`role`, `label`, `placeholder`,
   `text`, `test_id`, `css` without `javascript:`), clean relative `.png`
   screenshot paths, raw and decoded-field credential cleanliness, backslash URL

@@ -190,3 +190,31 @@ func TestQuestionsPlanNoteWithVerification(t *testing.T) {
 		t.Fatalf("skip reason must not render when vp != nil:\n%s", withVP)
 	}
 }
+
+func TestBodyWithOptionsUIUnverifiedFooter(t *testing.T) {
+	tk := task.Task{
+		ID:     "UI-43",
+		Kind:   task.KindNew,
+		Repo:   "demo",
+		Ticket: task.Ticket{Source: task.SourceGitHub, Key: "#43", Title: "Hold unverifiable UI"},
+	}
+	res := task.Result{
+		TaskID:  "UI-43",
+		Outcome: task.ReadyForPR,
+		UIVerification: &uiverify.Result{
+			Status:  uiverify.StatusUnverifiable,
+			Summary: "HTTP 401",
+		},
+	}
+	solo := BodyWithOptions(tk, res, BodyOptions{MaxRounds: 3, Draft: true, UIUnverified: true})
+	if !strings.Contains(solo, "With unverifiable local UI verification to review, it is labeled `needs-human` and stays a draft") {
+		t.Fatalf("solo UIUnverified footer unexpected:\n%s", solo)
+	}
+	resAll := res
+	resAll.ProtectedFiles = []string{"AGENTS.md"}
+	resAll.BypassedFindings = []task.BypassedFinding{{Severity: "major", Blocking: true, File: "a.go", Title: "Fix"}}
+	all := BodyWithOptions(tk, resAll, BodyOptions{MaxRounds: 3, Draft: true, UIUnverified: true})
+	if !strings.Contains(all, "bypassed CodeRabbit CLI findings, modified review-held files, and unverifiable local UI verification") {
+		t.Fatalf("combined hold footer unexpected:\n%s", all)
+	}
+}

@@ -798,3 +798,25 @@ func TestRecordPinsAccountAndPassesToGitHubFlows(t *testing.T) {
 		t.Fatalf("planAccounts = %v; want alice-app", e.gh.planAccounts)
 	}
 }
+
+func TestHandoffWhyAndDetailWithUIUnverified(t *testing.T) {
+	t.Parallel()
+	onlyUI := flow.Published{UIUnverified: "HTTP 401 from /api/me"}
+	if got := handoffWhy(onlyUI); !strings.Contains(got, "unverifiable local UI verification: HTTP 401 from /api/me") {
+		t.Fatalf("handoffWhy(onlyUI) = %q", got)
+	}
+	if got := handoffDetail(onlyUI, true, "fallback"); !strings.Contains(got, "Local UI verification was unverifiable and requires manual verification: HTTP 401 from /api/me") {
+		t.Fatalf("handoffDetail(onlyUI) = %q", got)
+	}
+	combined := flow.Published{
+		Unreviewed:   "review failed",
+		Protected:    "AGENTS.md",
+		UIUnverified: "HTTP 404 on /v2/settings",
+	}
+	if got := handoffWhy(combined); !strings.Contains(got, "review failed") || !strings.Contains(got, "AGENTS.md") || !strings.Contains(got, "HTTP 404 on /v2/settings") {
+		t.Fatalf("handoffWhy(combined) = %q", got)
+	}
+	if got := handoffDetail(combined, false, "fallback"); !strings.Contains(got, "review failed") || !strings.Contains(got, "AGENTS.md") || !strings.Contains(got, "HTTP 404 on /v2/settings") {
+		t.Fatalf("handoffDetail(combined) = %q", got)
+	}
+}

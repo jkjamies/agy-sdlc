@@ -148,6 +148,19 @@ func ValidateFlowForProvider(provider, raw string, allowRunScript bool) error {
 	}
 }
 
+// FlowHasAssertion reports whether raw contains at least one explicit
+// verification assertion for provider ("maestro" or "playwright").
+func FlowHasAssertion(provider, raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", ProviderMaestro:
+		return HasMaestroAssertion(raw)
+	case ProviderPlaywright:
+		return HasPlaywrightAssertion(raw)
+	default:
+		return false
+	}
+}
+
 // Clone returns a deep copy of g.
 func (g GlobalConfig) Clone() GlobalConfig {
 	cp := GlobalConfig{

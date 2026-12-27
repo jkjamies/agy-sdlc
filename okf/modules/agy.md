@@ -326,13 +326,17 @@ alone (so `ReadOnlySettings*` and `SlotSettings*` explicitly retain `mcp(*)` in
 ## The report schemas
 
 `ReportSchema` asks for `outcome` (`done` or `blocked`), `summary`,
-`files_changed`, `checks_run` and, optionally, `open_questions` and `findings`
+`files_changed`, `checks_run` and, optionally, `open_questions`,
+`reachability_notes` (concise route, role, feature-flag, or selector hints
+discovered while implementing that help the blind UI verifier reach affected
+screens without changing verification assertions), and `findings`
 (one `{ id, verdict, note }` per local CodeRabbit CLI finding from `F1`…, with
 `verdict` one of `fixed`, `invalid` and `needs_person`).
 `ResolveSchema` adds `threads`, one `{ id, verdict, note }` per review
 thread (`T1`…), failing check (`C1`…), or top-level owner pull-request comment
 (`P1`…), with `verdict` one of `fixed`, `invalid` and `needs_person` (sharing the
-same `findings` definition when local CLI review rounds run on a resolve task).
+same `findings` and `reachability_notes` definitions when local CLI review or UI
+verification runs on a resolve task).
 The worker writes them to slot-private paths
 `<state>/schemas/slot-<slot>-<schema>.json` (so concurrent `new` and `resolve`
 slots never overwrite each other's schema) and passes the path to

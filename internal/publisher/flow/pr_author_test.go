@@ -188,7 +188,7 @@ func TestApplyPRAuthoring(t *testing.T) {
 	// Disabled or missing callback returns false without mutating txt.
 	txt := newPRText{title: "orig", body: "orig-body", readyBody: "orig-ready"}
 	rOff := &publishRun{t: baseTask, cfg: repoconfig.Config{PRAuthor: "off"}}
-	if rOff.applyPRAuthoring(t.Context(), res, &txt, []string{"a.go"}, tpls, "a.go | 1 +") {
+	if rOff.applyPRAuthoring(t.Context(), res, &txt, false, []string{"a.go"}, tpls, "a.go | 1 +") {
 		t.Fatal("applyPRAuthoring(off) returned true")
 	}
 
@@ -199,7 +199,7 @@ func TestApplyPRAuthoring(t *testing.T) {
 			return publish.AuthoredPR{}, errors.New("boom")
 		}},
 	}
-	if rErr.applyPRAuthoring(t.Context(), res, &txt, []string{"a.go"}, tpls, "a.go | 1 +") || txt.title != "orig" {
+	if rErr.applyPRAuthoring(t.Context(), res, &txt, false, []string{"a.go"}, tpls, "a.go | 1 +") || txt.title != "orig" {
 		t.Fatalf("applyPRAuthoring(err) did not fail open: %+v", txt)
 	}
 
@@ -211,7 +211,7 @@ func TestApplyPRAuthoring(t *testing.T) {
 			return publish.AuthoredPR{Title: "fix " + tok, Summary: "ok"}, nil
 		}},
 	}
-	if rSec.applyPRAuthoring(t.Context(), res, &txt, []string{"a.go"}, tpls, "a.go | 1 +") || txt.title != "orig" {
+	if rSec.applyPRAuthoring(t.Context(), res, &txt, false, []string{"a.go"}, tpls, "a.go | 1 +") || txt.title != "orig" {
 		t.Fatalf("applyPRAuthoring(secret) did not fail open: %+v", txt)
 	}
 
@@ -224,7 +224,7 @@ func TestApplyPRAuthoring(t *testing.T) {
 			return publish.AuthoredPR{Title: "fix: guard nil panic", Summary: "Guarded nil.", TemplateBody: "# Bug\n- [x] Test"}, nil
 		}},
 	}
-	if !rOK.applyPRAuthoring(t.Context(), res, &txt, []string{"a.go"}, tpls, "a.go | 1 +") {
+	if !rOK.applyPRAuthoring(t.Context(), res, &txt, false, []string{"a.go"}, tpls, "a.go | 1 +") {
 		t.Fatal("applyPRAuthoring(ok) returned false")
 	}
 	if !sawTpl || txt.authored == nil || !strings.Contains(txt.title, "BUG-9") || !strings.Contains(txt.body, "- [ ] Test") {

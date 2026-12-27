@@ -180,11 +180,13 @@ const (
 )
 
 type verifyBrowserDiag struct {
-	TargetURL       string           `json:"target_url"`
-	ConsoleErrors   []string         `json:"console_errors"`
-	PageErrors      []string         `json:"page_errors"`
-	FailedRequests  []verifyNetEntry `json:"failed_requests"`
-	BlockedRequests []verifyNetEntry `json:"blocked_requests"`
+	TargetURL           string           `json:"target_url"`
+	ConsoleErrors       []string         `json:"console_errors"`
+	PageErrors          []string         `json:"page_errors"`
+	FailedRequests      []verifyNetEntry `json:"failed_requests"`
+	BlockedRequests     []verifyNetEntry `json:"blocked_requests"`
+	AuthErrors          []verifyNetEntry `json:"auth_errors"`
+	NotFoundNavigations []verifyNetEntry `json:"not_found_navigations"`
 }
 
 type verifyNetEntry struct {
@@ -232,9 +234,19 @@ func readBrowserDiagSummary(root *os.Root) string {
 			lines = append(lines, "page_error: "+s)
 		}
 	}
-	for _, e := range diag.ConsoleErrors {
-		if s := scrubDiagLine(e); s != "" {
-			lines = append(lines, "console: "+s)
+	for _, n := range diag.AuthErrors {
+		if line := formatNetDiagLine("auth", n); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for _, n := range diag.NotFoundNavigations {
+		if line := formatNetDiagLine("nav_404", n); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for _, n := range diag.BlockedRequests {
+		if line := formatNetDiagLine("blocked", n); line != "" {
+			lines = append(lines, line)
 		}
 	}
 	for _, n := range diag.FailedRequests {
@@ -242,9 +254,9 @@ func readBrowserDiagSummary(root *os.Root) string {
 			lines = append(lines, line)
 		}
 	}
-	for _, n := range diag.BlockedRequests {
-		if line := formatNetDiagLine("blocked", n); line != "" {
-			lines = append(lines, line)
+	for _, e := range diag.ConsoleErrors {
+		if s := scrubDiagLine(e); s != "" {
+			lines = append(lines, "console: "+s)
 		}
 	}
 	if len(lines) == 0 {

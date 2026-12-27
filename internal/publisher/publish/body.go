@@ -106,25 +106,61 @@ type classifiedFindings struct {
 	smaller   []coderabbit.Finding
 }
 
+// BodyOptions configures pull request description rendering.
+type BodyOptions struct {
+	NonBlocking  []coderabbit.Finding
+	Blocking     []string
+	MaxRounds    int
+	Draft        bool
+	UIUnverified bool
+	Authored     *AuthoredPR
+}
+
 // Body is the pull request description: the ticket, what the agent says it
 // did, how the worker verified it, and what CodeRabbit found that didn't
 // block it, or, for an unreviewed change, why no review covers it. draft
 // says whether it opens as a draft, as it does wherever the repository can
 // have drafts.
 func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocking []string, maxRounds int, draft bool) string {
+	return BodyWithOptions(t, res, BodyOptions{
+		NonBlocking: nonBlocking,
+		Blocking:    blocking,
+		MaxRounds:   maxRounds,
+		Draft:       draft,
+	})
+}
+
+// BodyWithOptions renders the pull request description with explicit hold and
+// optional LLM-authored summary/template options.
+func BodyWithOptions(t task.Task, res task.Result, opts BodyOptions) string {
+	var clean AuthoredPR
+	hasAuthored := false
+	if opts.Authored != nil {
+		clean = SanitizeAuthoredPR(*opts.Authored)
+		hasAuthored = clean.TemplateBody != "" || clean.Summary != ""
+	}
 	var b strings.Builder
 	b.WriteString(AgentMarker + "\n" + Banner + "\n\n")
 	writeTicketLink(&b, t)
 
-	b.WriteString("### What the agent says it did\n\n")
-	b.WriteString(codeBlock(res.AgentSummary))
+	if hasAuthored {
+		if clean.TemplateBody != "" {
+			b.WriteString(clean.TemplateBody + "\n")
+		} else {
+			b.WriteString("### Summary\n\n")
+			b.WriteString(clean.Summary + "\n")
+		}
+	} else {
+		b.WriteString("### What the agent says it did\n\n")
+		b.WriteString(codeBlock(res.AgentSummary))
+	}
 
 	b.WriteString("\n### How the worker verified it\n\n")
 	writeVerificationChecks(&b, res.Rounds)
 	writeUIVerificationSection(&b, res.UIVerification)
 
 	blocks := func(severity string) bool {
-		for _, s := range blocking {
+		for _, s := range opts.Blocking {
 			if strings.EqualFold(strings.TrimSpace(s), severity) {
 				return true
 			}
@@ -133,11 +169,12 @@ func Body(t task.Task, res task.Result, nonBlocking []coderabbit.Finding, blocki
 	}
 	unreviewed := res.Outcome == task.Unreviewed
 	bypassed := !unreviewed && res.HasBypassedBlocking()
-	findings := classifyFindings(res, nonBlocking, blocks, bypassed)
+	findings := classifyFindings(res, opts.NonBlocking, blocks, bypassed)
 	heldPaths := !unreviewed && res.HasProtectedFiles()
+	uiUnverified := !unreviewed && opts.UIUnverified
 
-	writeReviewSection(&b, res, findings, blocking, blocks, unreviewed, bypassed)
-	writeBodyFooter(&b, t, res, maxRounds, draft, unreviewed, bypassed, heldPaths)
+	writeReviewSection(&b, res, findings, opts.Blocking, blocks, unreviewed, bypassed)
+	writeBodyFooter(&b, t, res, opts.MaxRounds, opts.Draft, unreviewed, bypassed, heldPaths, uiUnverified)
 	return b.String()
 }
 
@@ -338,14 +375,14 @@ func writeSmallerFindings(b *strings.Builder, smaller []coderabbit.Finding) {
 	b.WriteString("\n</details>\n")
 }
 
-func writeBodyFooter(b *strings.Builder, t task.Task, res task.Result, maxRounds int, draft, unreviewed, bypassed, heldPaths bool) {
+func writeBodyFooter(b *strings.Builder, t task.Task, res task.Result, maxRounds int, draft, unreviewed, bypassed, heldPaths, uiUnverified bool) {
 	on := ""
 	if res.Model != nil && res.Model.ID != "" {
 		on = " on " + codeSpan(res.Model.ID)
 	}
 	fmt.Fprintf(b, "\n---\nOpened by agy-sdlc for task %s, after %d agent rounds%s and %d CodeRabbit CLI reviews (%d tokens).\n\n",
 		codeSpan(t.ID), len(res.Rounds), on, res.ReviewsUsed, res.TotalTokens)
-	reasons := holdReasonPhrase(bypassed, heldPaths)
+	reasons := holdReasonPhrase(bypassed, heldPaths, uiUnverified)
 	switch {
 	case unreviewed && draft:
 		b.WriteString("With no review to cover it, it is labeled `needs-human` and stays a draft until its owner makes it ready for review. ")
@@ -476,16 +513,26 @@ func BypassedSummary(findings []task.BypassedFinding) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func holdReasonPhrase(bypassed, heldPaths bool) string {
-	switch {
-	case bypassed && heldPaths:
-		return "bypassed CodeRabbit CLI findings and modified review-held files"
-	case bypassed:
-		return "bypassed CodeRabbit CLI findings"
-	case heldPaths:
-		return "modified review-held files"
-	default:
+func holdReasonPhrase(bypassed, heldPaths, uiUnverified bool) string {
+	var parts []string
+	if bypassed {
+		parts = append(parts, "bypassed CodeRabbit CLI findings")
+	}
+	if heldPaths {
+		parts = append(parts, "modified review-held files")
+	}
+	if uiUnverified {
+		parts = append(parts, "unverifiable local UI verification")
+	}
+	switch len(parts) {
+	case 0:
 		return ""
+	case 1:
+		return parts[0]
+	case 2:
+		return parts[0] + " and " + parts[1]
+	default:
+		return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1]
 	}
 }
 

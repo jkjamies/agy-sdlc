@@ -4,6 +4,7 @@
 //   0 = flow passed (Green)
 //   1 = deterministic assertion/interaction failure (Red)
 //   2 = harness/infrastructure error (missing playwright/chromium, bad env, setup/crash)
+//   3 = repro setup_steps failure before reaching bug assertions
 
 import crypto from "node:crypto";
 import dns from "node:dns";
@@ -21,9 +22,17 @@ class ReplayInfraError extends Error {
   }
 }
 
+class ReplaySetupError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ReplaySetupError";
+  }
+}
+
 const EXIT_OK = 0;
 const EXIT_RED = 1;
 const EXIT_INFRA = 2;
+const EXIT_SETUP_FAILED = 3;
 
 const MAX_DIAG_ENTRIES = 100;
 const MAX_DIAG_ITEM_CHARS = 2048;
@@ -147,12 +156,16 @@ function createDiagnosticsRecorder(targetURL) {
     page_errors: [],
     failed_requests: [],
     blocked_requests: [],
+    auth_errors: [],
+    not_found_navigations: [],
   };
   const counts = {
     consoleErrors: 0,
     pageErrors: 0,
     failedRequests: 0,
     blockedRequests: 0,
+    authErrors: 0,
+    notFoundNavigations: 0,
   };
   let retainedBytes = 0;
 
@@ -199,6 +212,22 @@ function createDiagnosticsRecorder(targetURL) {
       appendBounded(data.blocked_requests, {
         url: clipText(stripURLSecrets(url)),
         method: clipText(method || "GET"),
+      });
+    },
+    addAuthError(entry) {
+      counts.authErrors++;
+      appendBounded(data.auth_errors, {
+        url: clipText(stripURLSecrets(entry.url)),
+        method: clipText(entry.method || "GET"),
+        status: entry.status,
+      });
+    },
+    addNotFoundNavigation(entry) {
+      counts.notFoundNavigations++;
+      appendBounded(data.not_found_navigations, {
+        url: clipText(stripURLSecrets(entry.url)),
+        method: clipText(entry.method || "GET"),
+        status: entry.status,
       });
     },
   };
@@ -810,8 +839,23 @@ async function main() {
           proxy.state.transportError = `proxy upstream transport error for ${stripURLSecrets(res.url())}`;
           return;
         }
+        if (res.headers()["x-agy-policy-blocked"] === policyMarker) {
+          return;
+        }
         if (res.status() >= 500) {
           diag.addFailedRequest({
+            url: res.url(),
+            method: res.request().method(),
+            status: res.status(),
+          });
+        } else if (res.status() === 401 || res.status() === 403) {
+          diag.addAuthError({
+            url: res.url(),
+            method: res.request().method(),
+            status: res.status(),
+          });
+        } else if (res.status() === 404 && res.request().isNavigationRequest()) {
+          diag.addNotFoundNavigation({
             url: res.url(),
             method: res.request().method(),
             status: res.status(),
@@ -834,152 +878,174 @@ async function main() {
       exitCode = EXIT_INFRA;
     }
 
-    // Flow execution phase: deterministic step/assertion failures exit EXIT_RED (1),
-    // while browser disconnects or page crashes exit EXIT_INFRA (2).
+    async function runStep(step, idx, prefix) {
+      const timeout = Number(step.timeout_ms) > 0 ? Number(step.timeout_ms) : 5000;
+      const label = `${prefix}[${idx}] (${step.action})`;
+      try {
+        switch (step.action) {
+          case "goto": {
+            const full = resolveStepURL(step.url, targetURL);
+            await navigateChecked(page, full, timeout, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
+            break;
+          }
+          case "click":
+            await resolveLocator(page, step.locator).first().click({ timeout });
+            break;
+          case "fill":
+            await resolveLocator(page, step.locator).first().fill(String(step.value ?? ""), { timeout });
+            break;
+          case "type":
+            await resolveLocator(page, step.locator).first().pressSequentially(String(step.value ?? ""), { timeout });
+            break;
+          case "press":
+            if (step.locator) {
+              await resolveLocator(page, step.locator).first().press(String(step.key), { timeout });
+            } else {
+              await page.keyboard.press(String(step.key));
+            }
+            break;
+          case "select":
+            await resolveLocator(page, step.locator).first().selectOption(String(step.value ?? ""), { timeout });
+            break;
+          case "check":
+            await resolveLocator(page, step.locator).first().check({ timeout });
+            break;
+          case "uncheck":
+            await resolveLocator(page, step.locator).first().uncheck({ timeout });
+            break;
+          case "hover":
+            await resolveLocator(page, step.locator).first().hover({ timeout });
+            break;
+          case "wait_for":
+            if (step.locator) {
+              await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
+            }
+            if (step.text) {
+              await page.getByText(String(step.text)).first().waitFor({ state: "visible", timeout });
+            }
+            if (step.url) {
+              const wantRaw = String(step.url);
+              await pollUntil(async () => {
+                const cur = page.url();
+                if (!urlMatches(cur, wantRaw, targetURL)) {
+                  throw new Error(`timed out waiting for URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+                }
+              }, timeout);
+            }
+            if (!step.locator && !step.text && !step.url) {
+              await page.waitForTimeout(Math.min(timeout, 5000));
+            }
+            break;
+          case "expect_visible":
+            await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
+            break;
+          case "expect_hidden":
+            await resolveLocator(page, step.locator).first().waitFor({ state: "hidden", timeout });
+            break;
+          case "expect_text": {
+            const want = String(step.text ?? "");
+            if (!step.locator) {
+              await page.getByText(want).first().waitFor({ state: "visible", timeout });
+              break;
+            }
+            const exact = Boolean(step.locator?.exact);
+            const loc = resolveLocator(page, step.locator).first();
+            await pollUntil(async () => {
+              await loc.waitFor({ state: "visible", timeout: Math.min(timeout, 1000) });
+              const actual = (await loc.innerText()) || "";
+              const ok = exact ? actual.trim() === want.trim() : actual.includes(want);
+              if (!ok) {
+                throw new Error(`expected text ${JSON.stringify(want)}, got ${JSON.stringify(actual.slice(0, 200))}`);
+              }
+            }, timeout);
+            break;
+          }
+          case "expect_url": {
+            const wantRaw = String(step.url ?? "");
+            await pollUntil(async () => {
+              const cur = page.url();
+              if (!urlMatches(cur, wantRaw, targetURL)) {
+                throw new Error(`expected URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
+              }
+            }, timeout);
+            break;
+          }
+          case "expect_no_console_errors": {
+            const total = diag.counts.consoleErrors + diag.counts.pageErrors;
+            if (total > 0) {
+              const first = diag.data.console_errors.concat(diag.data.page_errors)[0] || "console/page error";
+              throw new Error(`observed ${total} console/page error(s): ${first}`);
+            }
+            break;
+          }
+          case "expect_no_failed_requests": {
+            if (proxy.state.transportError) {
+              throw new ReplayInfraError(proxy.state.transportError);
+            }
+            const total = diag.counts.failedRequests;
+            if (total > 0) {
+              const first = diag.data.failed_requests[0];
+              const detail = first ? `${first.method} ${first.url} (${first.status || first.failure})` : "failed request";
+              throw new Error(`observed ${total} failed request(s): ${detail}`);
+            }
+            break;
+          }
+          case "screenshot": {
+            if (!verifyDir) {
+              throw new ReplayInfraError("AGY_VERIFY_DIR is not set");
+            }
+            try {
+              const dst = safeScreenshotPath(verifyDir, step.path);
+              await page.screenshot({ path: dst, fullPage: true });
+            } catch (err) {
+              throw new ReplayInfraError(`screenshot write failed: ${err?.message || err}`);
+            }
+            break;
+          }
+          default:
+            throw new Error(`unsupported action ${JSON.stringify(step.action)}`);
+        }
+      } catch (err) {
+        if (err instanceof ReplayInfraError) {
+          throw new ReplayInfraError(`${label}: ${err.message}`);
+        }
+        if (prefix === "setup_step") {
+          throw new ReplaySetupError(`${label}: ${err.message}`);
+        }
+        throw new Error(`${label}: ${err.message}`);
+      }
+    }
+
+    // Flow execution phase: setup_steps failures exit EXIT_SETUP_FAILED (3),
+    // deterministic assertion/step failures exit EXIT_RED (1), and browser
+    // disconnects or page crashes exit EXIT_INFRA (2).
     if (exitCode === EXIT_OK) {
       try {
         if (flow.url) {
           const fullStart = resolveStepURL(flow.url, targetURL);
-          await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
+          try {
+            await navigateChecked(page, fullStart, 15000, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
+          } catch (err) {
+            if (err instanceof ReplayInfraError) {
+              throw err;
+            }
+            if (Array.isArray(flow.setup_steps) && flow.setup_steps.length > 0) {
+              throw new ReplaySetupError(`flow.url: ${err.message}`);
+            }
+            throw err;
+          }
+        }
+
+        const setupSteps = Array.isArray(flow.setup_steps) ? flow.setup_steps : [];
+        for (let i = 0; i < setupSteps.length; i++) {
+          await runStep(setupSteps[i], i, "setup_step");
         }
 
         const steps = Array.isArray(flow.steps) ? flow.steps : [];
         for (let i = 0; i < steps.length; i++) {
-          const step = steps[i];
-          const timeout = Number(step.timeout_ms) > 0 ? Number(step.timeout_ms) : 5000;
-          const label = `step[${i}] (${step.action})`;
-          try {
-            switch (step.action) {
-              case "goto": {
-                const full = resolveStepURL(step.url, targetURL);
-                await navigateChecked(page, full, timeout, allowedOrigins, policyMarker, proxyErrMarker, proxy.state);
-                break;
-              }
-              case "click":
-                await resolveLocator(page, step.locator).first().click({ timeout });
-                break;
-              case "fill":
-                await resolveLocator(page, step.locator).first().fill(String(step.value ?? ""), { timeout });
-                break;
-              case "type":
-                await resolveLocator(page, step.locator).first().pressSequentially(String(step.value ?? ""), { timeout });
-                break;
-              case "press":
-                if (step.locator) {
-                  await resolveLocator(page, step.locator).first().press(String(step.key), { timeout });
-                } else {
-                  await page.keyboard.press(String(step.key));
-                }
-                break;
-              case "select":
-                await resolveLocator(page, step.locator).first().selectOption(String(step.value ?? ""), { timeout });
-                break;
-              case "check":
-                await resolveLocator(page, step.locator).first().check({ timeout });
-                break;
-              case "uncheck":
-                await resolveLocator(page, step.locator).first().uncheck({ timeout });
-                break;
-              case "hover":
-                await resolveLocator(page, step.locator).first().hover({ timeout });
-                break;
-              case "wait_for":
-                if (step.locator) {
-                  await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
-                }
-                if (step.text) {
-                  await page.getByText(String(step.text)).first().waitFor({ state: "visible", timeout });
-                }
-                if (step.url) {
-                  const wantRaw = String(step.url);
-                  await pollUntil(async () => {
-                    const cur = page.url();
-                    if (!urlMatches(cur, wantRaw, targetURL)) {
-                      throw new Error(`timed out waiting for URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
-                    }
-                  }, timeout);
-                }
-                if (!step.locator && !step.text && !step.url) {
-                  await page.waitForTimeout(Math.min(timeout, 5000));
-                }
-                break;
-              case "expect_visible":
-                await resolveLocator(page, step.locator).first().waitFor({ state: "visible", timeout });
-                break;
-              case "expect_hidden":
-                await resolveLocator(page, step.locator).first().waitFor({ state: "hidden", timeout });
-                break;
-              case "expect_text": {
-                const want = String(step.text ?? "");
-                if (!step.locator) {
-                  await page.getByText(want).first().waitFor({ state: "visible", timeout });
-                  break;
-                }
-                const exact = Boolean(step.locator?.exact);
-                const loc = resolveLocator(page, step.locator).first();
-                await pollUntil(async () => {
-                  await loc.waitFor({ state: "visible", timeout: Math.min(timeout, 1000) });
-                  const actual = (await loc.innerText()) || "";
-                  const ok = exact ? actual.trim() === want.trim() : actual.includes(want);
-                  if (!ok) {
-                    throw new Error(`expected text ${JSON.stringify(want)}, got ${JSON.stringify(actual.slice(0, 200))}`);
-                  }
-                }, timeout);
-                break;
-              }
-              case "expect_url": {
-                const wantRaw = String(step.url ?? "");
-                await pollUntil(async () => {
-                  const cur = page.url();
-                  if (!urlMatches(cur, wantRaw, targetURL)) {
-                    throw new Error(`expected URL matching ${JSON.stringify(wantRaw)}, got ${JSON.stringify(stripURLSecrets(cur))}`);
-                  }
-                }, timeout);
-                break;
-              }
-              case "expect_no_console_errors": {
-                const total = diag.counts.consoleErrors + diag.counts.pageErrors;
-                if (total > 0) {
-                  const first = diag.data.console_errors.concat(diag.data.page_errors)[0] || "console/page error";
-                  throw new Error(`observed ${total} console/page error(s): ${first}`);
-                }
-                break;
-              }
-              case "expect_no_failed_requests": {
-                if (proxy.state.transportError) {
-                  throw new ReplayInfraError(proxy.state.transportError);
-                }
-                const total = diag.counts.failedRequests;
-                if (total > 0) {
-                  const first = diag.data.failed_requests[0];
-                  const detail = first ? `${first.method} ${first.url} (${first.status || first.failure})` : "failed request";
-                  throw new Error(`observed ${total} failed request(s): ${detail}`);
-                }
-                break;
-              }
-              case "screenshot": {
-                if (!verifyDir) {
-                  throw new ReplayInfraError("AGY_VERIFY_DIR is not set");
-                }
-                try {
-                  const dst = safeScreenshotPath(verifyDir, step.path);
-                  await page.screenshot({ path: dst, fullPage: true });
-                } catch (err) {
-                  throw new ReplayInfraError(`screenshot write failed: ${err?.message || err}`);
-                }
-                break;
-              }
-              default:
-                throw new Error(`unsupported action ${JSON.stringify(step.action)}`);
-            }
-          } catch (err) {
-            if (err instanceof ReplayInfraError) {
-              throw new ReplayInfraError(`${label}: ${err.message}`);
-            }
-            throw new Error(`${label}: ${err.message}`);
-          }
+          await runStep(steps[i], i, "step");
         }
-        console.log(`playwright replay passed (${steps.length} step(s))`);
+        console.log(`playwright replay passed (${setupSteps.length} setup step(s), ${steps.length} step(s))`);
       } catch (err) {
         if (err instanceof ReplayInfraError) {
           console.error(`playwright replay infra error: ${err.message}`);
@@ -987,6 +1053,9 @@ async function main() {
         } else if (browserCrashed || (browser && !browser.isConnected())) {
           console.error(`playwright replay infra error: browser crashed during replay: ${err.message}`);
           exitCode = EXIT_INFRA;
+        } else if (err instanceof ReplaySetupError) {
+          console.error(`playwright replay setup failed: ${err.message}`);
+          exitCode = EXIT_SETUP_FAILED;
         } else {
           console.error(`playwright replay failed: ${err.message}`);
           exitCode = EXIT_RED;

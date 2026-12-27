@@ -93,6 +93,11 @@ type Report struct {
 	Findings []ThreadReport `json:"findings,omitempty"`
 	// Threads answers each review thread, in resolve runs only.
 	Threads []ThreadReport `json:"threads,omitempty"`
+	// ReachabilityNotes optionally records non-obvious routes, seeded roles,
+	// feature toggles, or UI navigation steps discovered during coding so an
+	// independent blind UI verifier can reach the changed UI without altering
+	// the frozen Verification Plan assertions.
+	ReachabilityNotes []string `json:"reachability_notes,omitempty"`
 }
 
 // ThreadReport is the agent's answer to one review thread or local CodeRabbit

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -580,8 +581,12 @@ func TestVerifyFastPathSingleBugReproReplay(t *testing.T) {
 	if resp.Result.Status != uiverify.StatusPassed || resp.Result.ReproReplayStatus != uiverify.ReplayStatusPassed || resp.Usage.InputTokens != 0 {
 		t.Fatalf("unexpected fast-path result: %+v usage=%+v", resp.Result, resp.Usage)
 	}
-	if canFastPathReplay(singleBugPlan, []string{"delta"}, uiverify.ReplayStatusPassed) {
+	if canFastPathReplay(uiverify.ProviderMaestro, validFlow, singleBugPlan, []string{"delta"}, uiverify.ReplayStatusPassed) {
 		t.Fatal("must not fast-path when review deltas are present")
+	}
+	noAssertFlow := "appId: com.example.app\n---\n- launchApp\n- tapOn: Save\n"
+	if canFastPathReplay(uiverify.ProviderMaestro, noAssertFlow, singleBugPlan, nil, uiverify.ReplayStatusPassed) {
+		t.Fatal("must not fast-path when repro flow contains no explicit assertion")
 	}
 }
 
@@ -611,5 +616,50 @@ func TestScrubBlockRedactsMultilinePEMAndPreservesContext(t *testing.T) {
 		if !strings.Contains(got, check.needle) {
 			t.Fatalf("scrubBlock (multiline-pem fixture) missing %s", check.label)
 		}
+	}
+}
+
+func TestVerifyFencesScrubbedBoundedReachabilityNotes(t *testing.T) {
+	t.Parallel()
+	var gotPrompt string
+	scfg := makeSessionConfig(t, `{"status":"passed","summary":"ok","criteria":[{"id":"V1","status":"passed","notes":"visible","evidence":[]}]}`, nil, "")
+	origRunAgy := scfg.RunAgy
+	scfg.RunAgy = func(ctx context.Context, r agy.Runner, dir, prompt string) (agy.Run, error) {
+		gotPrompt = prompt
+		return origRunAgy(ctx, r, dir, prompt)
+	}
+	fakeTok := "ghp_" + strings.Repeat("a", 36)
+	notes := make([]string, 0, 16)
+	notes = append(notes, "", "   ", "Route is /v2/checkout", "Auth uses "+fakeTok)
+	for i := 3; i <= 15; i++ {
+		notes = append(notes, fmt.Sprintf("Hint %d: enable feature flag", i))
+	}
+	plan := uiverify.Plan{
+		Summary: "Check checkout",
+		Scenarios: []uiverify.Scenario{{
+			ID: "V1", Title: "Checkout renders", Kind: uiverify.ScenarioHappyPath,
+			Steps: []string{"Open checkout"}, Expected: []string{"Total shows"},
+		}},
+	}
+	resp, err := (Verifier{SessionConfig: scfg}).Verify(t.Context(), Request{
+		TicketKey:         "APP-55",
+		Plan:              &plan,
+		ReachabilityNotes: notes,
+		CheckoutDir:       t.TempDir(),
+		VerifyDir:         t.TempDir(),
+		Platform:          uiverify.PlatformIOS,
+		Target:            driver.TargetConfig{AppID: "com.example.app"},
+	})
+	if err != nil || resp.Result.Status != uiverify.StatusPassed {
+		t.Fatalf("Verify = %+v, %v", resp.Result, err)
+	}
+	if !strings.Contains(gotPrompt, "<<<REACHABILITY-HINTS-") || !strings.Contains(gotPrompt, "Route is /v2/checkout") {
+		t.Fatalf("expected fenced REACHABILITY-HINTS in prompt:\n%s", gotPrompt)
+	}
+	if strings.Contains(gotPrompt, fakeTok) || !strings.Contains(gotPrompt, "[REDACTED:") {
+		t.Fatalf("expected secret scrubbed from REACHABILITY-HINTS:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "Hint 12:") || strings.Contains(gotPrompt, "Hint 13:") {
+		t.Fatalf("expected REACHABILITY-HINTS capped at 12 non-empty notes:\n%s", gotPrompt)
 	}
 }

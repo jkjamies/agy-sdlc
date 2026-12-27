@@ -44,6 +44,7 @@ const reproJSONSchema = `{
       "type": "array",
       "items": { "type": "string" }
     },
+    "setup_flow_yaml": { "type": "string" },
     "flow_yaml": { "type": "string" },
     "warnings": {
       "type": "array",
@@ -94,12 +95,13 @@ type ReproResponse struct {
 }
 
 type rawReproVerdict struct {
-	Status     string   `json:"status"`
-	Summary    string   `json:"summary"`
-	Observed   string   `json:"observed"`
-	StepsTried []string `json:"steps_tried"`
-	FlowYAML   string   `json:"flow_yaml"`
-	Warnings   []string `json:"warnings"`
+	Status        string   `json:"status"`
+	Summary       string   `json:"summary"`
+	Observed      string   `json:"observed"`
+	StepsTried    []string `json:"steps_tried"`
+	SetupFlowYAML string   `json:"setup_flow_yaml"`
+	FlowYAML      string   `json:"flow_yaml"`
+	Warnings      []string `json:"warnings"`
 }
 
 // Reproduce explores clean base_branch via Maestro MCP to reproduce a reported
@@ -359,14 +361,53 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	if err := sess.ValidateFlow(flowYAML, req.AllowRunScript); err != nil {
 		return base, "flow_yaml failed safety validation: " + scrubLine(err.Error())
 	}
-	if norm, ok := sess.(interface{ NormalizeReproFlow(string) string }); ok {
-		normalized := norm.NormalizeReproFlow(flowYAML)
-		if normalized != flowYAML && len(normalized) <= uiverify.MaxReproFlowBytes && sess.ValidateFlow(normalized, req.AllowRunScript) == nil {
-			flowYAML = normalized
-		}
-	}
+	flowYAML = normalizeReproFlowForSession(sess, flowYAML, req.AllowRunScript)
 	if rules := secretscan.Found(flowYAML); len(rules) > 0 {
 		return base, fmt.Sprintf("flow_yaml matched credential rule %s; remove any credentials or tokens from the flow", rules[0])
+	}
+	if _, known := uiverify.LookupProviderSpec(provider); known && !uiverify.FlowHasAssertion(provider, flowYAML) {
+		return base, fmt.Sprintf("flow_yaml (%s) must include at least one explicit assertion verifying the expected fixed behavior so failure proves the bug rather than broken navigation", flowRel)
+	}
+
+	if setupFlow := strings.TrimSpace(raw.SetupFlowYAML); setupFlow != "" {
+		if len(setupFlow) > uiverify.MaxReproFlowBytes {
+			return base, fmt.Sprintf("setup_flow_yaml exceeded %d bytes", uiverify.MaxReproFlowBytes)
+		}
+		if err := sess.ValidateFlow(setupFlow, req.AllowRunScript); err != nil {
+			return base, "setup_flow_yaml failed safety validation: " + scrubLine(err.Error())
+		}
+		setupFlow = normalizeReproFlowForSession(sess, setupFlow, req.AllowRunScript)
+		if rules := secretscan.Found(setupFlow); len(rules) > 0 {
+			return base, fmt.Sprintf("setup_flow_yaml matched credential rule %s; remove any credentials or tokens from the setup flow", rules[0])
+		}
+		setupRel := reproSetupRelPath(flowRel)
+		setupAbs := filepath.Join(req.ReproDir, filepath.FromSlash(setupRel))
+		if err := writeFileAtomic(setupAbs, []byte(setupFlow+"\n")); err != nil {
+			base.Status = uiverify.ReproStatusUnverifiable
+			base.Summary = clipBytes(scrubLine("write "+setupRel+": "+err.Error()), uiverify.MaxReproSummaryBytes)
+			return base, ""
+		}
+		setupOut, setupErr := sess.ReplayFlow(ctx, req.ReproDir, setupRel, req.AllowRunScript)
+		_ = os.Remove(setupAbs)
+		if setupErr != nil && !errors.Is(setupErr, driver.ErrUnsupported) {
+			base.ReplayOutput = clipBytes(scrubBlock(string(setupOut)), uiverify.MaxReproReplayOutBytes)
+			if errors.Is(setupErr, driver.ErrReplayInfra) {
+				base.Status = uiverify.ReproStatusUnverifiable
+				base.Summary = scrubLine("repro setup replay infrastructure error: " + setupErr.Error())
+				return base, ""
+			}
+			if ctx.Err() != nil {
+				base.Status = uiverify.ReproStatusUnverifiable
+				base.Summary = clipBytes(scrubLine("repro setup replay canceled: "+ctx.Err().Error()), uiverify.MaxReproSummaryBytes)
+				return base, ""
+			}
+			if isReplayInfraErr(setupErr) {
+				base.Status = uiverify.ReproStatusUnverifiable
+				base.Summary = clipBytes(scrubLine("repro setup replay failed to execute: "+setupErr.Error()), uiverify.MaxReproSummaryBytes)
+				return base, ""
+			}
+			return base, "setup_flow_yaml failed on unpatched base_branch before reaching the bug assertion (" + scrubLine(setupErr.Error()) + "); fix navigation/setup steps so setup_flow_yaml exits 0 on base_branch"
+		}
 	}
 
 	flowAbs := filepath.Join(req.ReproDir, filepath.FromSlash(flowRel))
@@ -383,6 +424,10 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 		base.FlowYAML = flowYAML
 		base.Warnings = append(base.Warnings, "deterministic replay unsupported by provider "+provider+"; reproduction not replay-confirmed")
 		return base, ""
+	}
+	if errors.Is(replayErr, driver.ErrReplaySetupFailed) {
+		_ = os.Remove(flowAbs)
+		return base, flowRel + " setup_steps failed on unpatched base_branch before reaching the bug assertion; fix setup_steps navigation/locators so setup_steps pass and only the bug assertion in steps fails (Red)"
 	}
 	if errors.Is(replayErr, driver.ErrReplayInfra) {
 		_ = os.Remove(flowAbs)
@@ -411,6 +456,30 @@ func (v Verifier) evaluateReproTurn(ctx context.Context, sess Session, req Repro
 	base.FlowYAML = flowYAML
 	base.ReplayConfirmedRed = true
 	return base, ""
+}
+
+func normalizeReproFlowForSession(sess Session, raw string, allowRunScript bool) string {
+	norm, ok := sess.(interface{ NormalizeReproFlow(string) string })
+	if !ok {
+		return raw
+	}
+	normalized := norm.NormalizeReproFlow(raw)
+	if normalized != raw && len(normalized) <= uiverify.MaxReproFlowBytes && sess.ValidateFlow(normalized, allowRunScript) == nil {
+		return normalized
+	}
+	return raw
+}
+
+func reproSetupRelPath(flowRel string) string {
+	lower := strings.ToLower(flowRel)
+	if strings.HasSuffix(lower, ".pw.json") {
+		return "repro-setup.pw.json"
+	}
+	ext := filepath.Ext(flowRel)
+	if ext == "" {
+		return "repro-setup.yaml"
+	}
+	return "repro-setup" + ext
 }
 
 func isReplayInfraErr(err error) bool {
