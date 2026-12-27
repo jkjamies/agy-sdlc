@@ -116,6 +116,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 	if trackedByRepo, snippetsByRepo, ok := a.collectRouteMeta(ctx, repos); ok {
 		in.Context = nil
 		in.ContextDir = ""
+		in.repoFilesPath = ""
 		in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
 		in.routeSummaries = formatRouteRepoSummaries(names, snippetsByRepo)
 		in.routeNoTools = true
@@ -161,9 +162,16 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 		}
 		in.Context = nil
 		in.ContextDir = ""
+		in.ReproDir = ""
+		in.ReproScreenshots = nil
 		in.repoFiles = collectRouteRepoFiles(names, trackedByRepo)
 		in.routeSummaries = ""
 		in.routeNoTools = false
+		cleanupCtx, settings, serr := a.stageInputContext(&in)
+		if serr != nil {
+			return nil, nil, serr
+		}
+		defer cleanupCtx()
 		prompt := fmt.Sprintf(
 			"%s\n\nEach configured repository is checked out in its own subdirectory of the current workspace (%s). Do not modify any files or run git commands that change state.\n\n%s\n",
 			routeInstruction(repos),
@@ -171,7 +179,7 @@ func (a *Agy) RouteStage(ctx context.Context, in Input, repos []repoconfig.Confi
 			strings.TrimSpace(fencedMessage(in, "route", "")),
 		)
 		started := time.Now()
-		res, err = a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, agy.ReadOnlySettings(), stageMaxTokens("route", repoconfig.Config{}), tracker)
+		res, err = a.runAgyWithSettings(ctx, workDir, prompt, model, schemaPath, stepLogPath, settings, stageMaxTokens("route", repoconfig.Config{}), tracker)
 		elapsed = time.Since(started)
 		if err != nil {
 			return nil, buildStageRun(res, model, why, elapsed), err

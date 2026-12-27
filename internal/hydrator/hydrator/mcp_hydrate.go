@@ -71,6 +71,7 @@ type MCPPassInput struct {
 	Checkout       string
 	ContextDir     string
 	RepoFiles      []string
+	repoFilesPath  string
 	MaxTokens      int64
 	Model          string
 	ModelWhy       string

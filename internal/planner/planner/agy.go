@@ -448,8 +448,14 @@ func (a *Agy) cloneRepo(ctx context.Context, cfg repoconfig.Config, repo gitx.Re
 func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
 	var cleanups []func()
 	var roDirs []string
+	cleanup := func() {
+		for _, fn := range cleanups {
+			fn()
+		}
+	}
 	in.ContextDir = ""
 	in.stagedReproShots = nil
+	in.repoFilesPath = ""
 	if in.Context != nil && in.Context.HasStagedAttachments() && a.StageContext != nil {
 		ctxDir, err := a.StageContext(in.ID, *in.Context)
 		if err != nil {
@@ -461,16 +467,29 @@ func (a *Agy) stageInputContext(in *Input) (func(), string, error) {
 			cleanups = append(cleanups, func() { _ = os.RemoveAll(ctxDir) })
 		}
 	}
+	if len(in.repoFiles) > 0 && !in.routeNoTools {
+		maxB := in.repoFilesMaxBytes
+		if maxB <= 0 {
+			maxB = maxRepoFileTreeBytes
+		}
+		stagedPath, createdDir, err := stageTrackedFiles(in.ContextDir, in.repoFiles, maxRepoFileTreeEntries, maxB)
+		if err != nil {
+			cleanup()
+			return nil, "", fmt.Errorf("stage tracked files: %w", err)
+		}
+		if stagedPath != "" {
+			in.repoFilesPath = stagedPath
+		}
+		if createdDir != "" {
+			roDirs = append(roDirs, createdDir)
+			cleanups = append(cleanups, func() { _ = os.RemoveAll(createdDir) })
+		}
+	}
 	if in.ReproDir != "" && len(in.ReproScreenshots) > 0 {
 		if reproStageDir, shots := stagePlanReproScreenshots(in.ReproDir, in.ReproScreenshots); reproStageDir != "" {
 			in.stagedReproShots = shots
 			roDirs = append(roDirs, reproStageDir)
 			cleanups = append(cleanups, func() { _ = os.RemoveAll(reproStageDir) })
-		}
-	}
-	cleanup := func() {
-		for _, fn := range cleanups {
-			fn()
 		}
 	}
 	if len(roDirs) == 0 {

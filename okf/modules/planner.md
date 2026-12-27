@@ -78,10 +78,18 @@ checkout before staging context, verifies `HEAD` and `repo.Changed` via
 bundle once into `/tmp/agy-ctx-*` via `stageInputContext` for the planner turn.
 It writes the step's
 JSON schema there, names the repo's present `instruction_files`, the fenced
-ticket, and a bounded, control-escaped, credential-filtered tracked file tree
-(`REPO-FILES` via `repo.TrackedFiles` and embedded `prompts/repo_files_section.md`,
-capped at `1,500` entries and `32 KiB` with top remaining directory counts and
-fair round-robin multi-repo selection during `RouteStage`) in the prompt
+ticket, and the control-escaped, credential-filtered tracked file tree
+(`REPO-FILES` via `repo.TrackedFiles`, `repo_files.go`, and embedded
+`prompts/repo_files_section.md` / `prompts/repo_files_staged_section.md`):
+repositories within `1,500` entries and `32 KiB` render completely inline with
+zero disk I/O, while larger repositories on tool-enabled turns (`Triage`,
+`Plan`, `GrillPlan`, `TargetPlanStage`, and checkout-fallback `RouteStage`)
+spill the complete, untruncated, randomly fenced tracked file list (`0400`
+`repo-tracked-files.txt` created via `O_EXCL`) into the unified `/tmp/agy-ctx-*`
+context directory (exposed read-only via `agy.ReadOnlySettingsWithDirs`) and
+render a complete directory overview with exact file counts plus the
+`read_file` path inline (tool-free bare-mirror `RouteStage` keeps bounded
+round-robin inline `REPO-FILES` with no broken `read_file` pointers)
 (explicitly forbidding MCP tools `call_mcp_tool`, `list_resources` and
 `read_resource`, and embedding index-first, parallel-batched, targeted-range
 read-discipline guidance in `agy_triage.md` and `agy_plan.md` across repos both with and without `instruction_files`—directing
