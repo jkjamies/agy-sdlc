@@ -896,6 +896,9 @@ func handoffWhy(p flow.Published) string {
 	if p.Protected != "" {
 		parts = append(parts, holdClause{lead: "modified review-held files", cont: "modified review-held files", text: p.Protected})
 	}
+	if p.UIUnverified != "" {
+		parts = append(parts, holdClause{lead: "unverifiable local UI verification", cont: "unverifiable local UI verification", text: p.UIUnverified})
+	}
 	if p.Unreviewed != "" {
 		if len(parts) == 0 {
 			return "handed to the owner on the pull request, which no CodeRabbit review covers: " + p.Unreviewed
@@ -929,6 +932,13 @@ func handoffDetail(p flow.Published, isNew bool, fallback string) string {
 			lead: "Modified review-held files require manual review",
 			cont: "modified review-held files require manual review",
 			text: p.Protected,
+		})
+	}
+	if p.UIUnverified != "" {
+		parts = append(parts, holdClause{
+			lead: "Local UI verification was unverifiable and requires manual verification",
+			cont: "local UI verification was unverifiable and requires manual verification",
+			text: p.UIUnverified,
 		})
 	}
 	if len(parts) == 0 {

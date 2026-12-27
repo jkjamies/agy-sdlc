@@ -123,7 +123,7 @@ func (p Published) done(t task.Task) bool {
 		return p.HandedOff
 	case t.NoPR:
 		return true
-	case t.Kind == task.KindNew && (p.Unreviewed != "" || p.Bypassed != "" || p.Protected != ""):
+	case t.Kind == task.KindNew && (p.Unreviewed != "" || p.Bypassed != "" || p.Protected != "" || p.UIUnverified != ""):
 		return p.PR != 0 && p.Labeled && p.HandedOff
 	case t.Kind == task.KindNew:
 		return p.PR != 0 && p.Labeled

@@ -213,12 +213,20 @@ func TestUIVerifyGateDeviationAdvisoryAndUnverifiable(t *testing.T) {
 		t.Fatalf("strict deviation = %+v, want KindNeedsHuman", out2)
 	}
 
-	// Verifier error in gate mode holds immediately; advisory mode proceeds.
+	// Verifier error in gate mode passes through with unverifiable result (held draft PR);
+	// NoPR branch-only schedules halt as NeedsHuman; advisory mode proceeds.
 	vErrGate, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
 		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
 	}, &fakeUIVerifier{errs: []error{errors.New("simulator crashed")}}, false)
-	if out := vErrGate.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman {
-		t.Fatalf("gate error = %+v, want KindNeedsHuman", out)
+	if out := vErrGate.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindPass || vErrGate.LastUIVerification() == nil || vErrGate.LastUIVerification().Status != uiverify.StatusUnverifiable {
+		t.Fatalf("gate error = %+v last=%+v, want KindPass with StatusUnverifiable for held draft PR", out, vErrGate.LastUIVerification())
+	}
+	vErrNoPR, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderMaestro, Platform: uiverify.PlatformIOS, AppID: "com.example.app", Mode: uiverify.ModeGate,
+	}, &fakeUIVerifier{errs: []error{errors.New("simulator crashed")}}, false)
+	vErrNoPR.Task.NoPR = true
+	if out := vErrNoPR.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}}); out.Kind != KindNeedsHuman {
+		t.Fatalf("gate error (NoPR) = %+v, want KindNeedsHuman", out)
 	}
 
 	vErrAdv, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
@@ -230,7 +238,7 @@ func TestUIVerifyGateDeviationAdvisoryAndUnverifiable(t *testing.T) {
 }
 
 func TestUIVerifyGateResolveDeltasCancelAndUnverifiable(t *testing.T) {
-	// KindResolve passes sanitized PR thread & comment deltas and holds immediately on unverifiable.
+	// KindResolve passes sanitized PR thread & comment deltas and holds PR via unverifiable result.
 	ui := &fakeUIVerifier{
 		resps: []UIVerifyResponse{{
 			Result: uiverify.Result{
@@ -256,8 +264,8 @@ func TestUIVerifyGateResolveDeltasCancelAndUnverifiable(t *testing.T) {
 		Comments: []task.PRComment{{ID: "P1", CommentID: 99, Author: "owner", Body: "Also verify error toast"}},
 	}
 	out := v.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
-	if out.Kind != KindNeedsHuman {
-		t.Fatalf("unverifiable out = %+v, want KindNeedsHuman", out)
+	if out.Kind != KindPass || v.LastUIVerification() == nil || v.LastUIVerification().Status != uiverify.StatusUnverifiable {
+		t.Fatalf("unverifiable out = %+v last=%+v, want KindPass with StatusUnverifiable", out, v.LastUIVerification())
 	}
 	if len(ui.calls) != 1 || len(ui.calls[0].ReviewDeltas) != 2 {
 		t.Fatalf("ReviewDeltas = %+v, want 2 deltas", ui.calls)
@@ -309,16 +317,19 @@ func TestUIVerifyPostGuardsAndSecretScrubbing(t *testing.T) {
 		t.Fatalf("scrubVerifyLine blank = %q, want empty", got)
 	}
 
-	// Summary credentials are scrubbed before reaching Outcome.Reason across hold branches.
+	// Summary credentials are scrubbed before reaching Outcome.Reason and LastUIVerification across hold branches.
 	for _, tc := range []struct {
-		name   string
-		status string
-		strict bool
-		maxFix *int
+		name     string
+		status   string
+		strict   bool
+		noPR     bool
+		maxFix   *int
+		wantKind Kind
 	}{
-		{name: "strict-deviation", status: uiverify.StatusPassedWithDeviation, strict: true},
-		{name: "failed-exhausted", status: uiverify.StatusFailed, maxFix: new(0)},
-		{name: "unverifiable", status: uiverify.StatusUnverifiable},
+		{name: "strict-deviation", status: uiverify.StatusPassedWithDeviation, strict: true, wantKind: KindNeedsHuman},
+		{name: "failed-exhausted", status: uiverify.StatusFailed, maxFix: new(0), wantKind: KindNeedsHuman},
+		{name: "unverifiable-nopr", status: uiverify.StatusUnverifiable, noPR: true, wantKind: KindNeedsHuman},
+		{name: "unverifiable-pr-draft", status: uiverify.StatusUnverifiable, noPR: false, wantKind: KindPass},
 	} {
 		uv := &repoconfig.UIVerifyConfig{
 			Provider:         uiverify.ProviderMaestro,
@@ -331,9 +342,19 @@ func TestUIVerifyPostGuardsAndSecretScrubbing(t *testing.T) {
 		vScrub, _ := setupUIVerifyValidator(t, uv, &fakeUIVerifier{
 			resps: []UIVerifyResponse{{Result: uiverify.Result{Status: tc.status, Summary: "leaked " + tok + " summary"}}},
 		}, false)
+		vScrub.Task.NoPR = tc.noPR
 		out := vScrub.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
-		if out.Kind != KindNeedsHuman || strings.Contains(out.Reason, tok) || !strings.Contains(out.Reason, "[REDACTED:") {
-			t.Fatalf("%s summary redaction: kind=%v leaked=%v redacted=%v", tc.name, out.Kind, strings.Contains(out.Reason, tok), strings.Contains(out.Reason, "[REDACTED:"))
+		if out.Kind != tc.wantKind {
+			t.Fatalf("%s kind=%v, want %v", tc.name, out.Kind, tc.wantKind)
+		}
+		if strings.Contains(out.Reason, tok) || (vScrub.LastUIVerification() != nil && strings.Contains(vScrub.LastUIVerification().Summary, tok)) {
+			t.Fatalf("%s leaked token", tc.name)
+		}
+		if tc.wantKind == KindNeedsHuman && !strings.Contains(out.Reason, "[REDACTED:") {
+			t.Fatalf("%s expected redacted reason, got %q", tc.name, out.Reason)
+		}
+		if tc.wantKind == KindPass && (vScrub.LastUIVerification() == nil || !strings.Contains(vScrub.LastUIVerification().Summary, "[REDACTED:")) {
+			t.Fatalf("%s expected redacted LastUIVerification summary, got %+v", tc.name, vScrub.LastUIVerification())
 		}
 	}
 
@@ -533,5 +554,76 @@ func TestUIVerifyRunsOnSameTreeReviewTriage(t *testing.T) {
 	}
 	if len(ui.calls) != 1 {
 		t.Fatalf("expected 1 UI verify call on sameTree review triage, got %d", len(ui.calls))
+	}
+}
+
+func TestUIVerifyDeterministicEnvTrapAndReachabilityNotes(t *testing.T) {
+	failResp := UIVerifyResponse{
+		Result: uiverify.Result{
+			Provider: uiverify.ProviderPlaywright,
+			Platform: uiverify.PlatformWeb,
+			Phase:    uiverify.PhaseVerify,
+			Status:   uiverify.StatusFailed,
+			Summary:  "Export button not found on billing page",
+			Criteria: []uiverify.CriterionVerdict{{ID: "V1", Status: uiverify.StatusFailed, Observed: "Redirected to login"}},
+		},
+		Elapsed: time.Second,
+	}
+
+	// Auth wall (401/403), 404 navigation, origin-policy block without page_error,
+	// connection refused, and server crash reclassify StatusFailed -> StatusUnverifiable
+	// with zero coding retries and hold the PR as draft.
+	for _, tc := range []struct {
+		name     string
+		diag     string
+		wantSub  string
+		wantPass bool
+	}{
+		{"auth-403", "Browser diagnostics:\n- auth: 403 GET http://127.0.0.1:3000/api/export", "401/403", true},
+		{"nav-404", "Browser diagnostics:\n- nav_404: 404 GET http://127.0.0.1:3000/legacy/billing", "404 navigation", true},
+		{"blocked-origin", "Browser diagnostics:\n- blocked: GET https://api.internal.example/v1", "allowed_origins", true},
+		{"conn-refused", "Browser diagnostics:\n- network: GET http://127.0.0.1:4000/api (net::ERR_CONNECTION_REFUSED)", "unreachable", true},
+		{"server-crash", "Server log (start-1.log):\nError: listen EADDRINUSE: address already in use", "background server crashed", true},
+		{"blocked-with-page-error", "Browser diagnostics:\n- page_error: TypeError: null\n- blocked: GET https://cdn.example/a.js", "", false},
+		{"server-log-spoof-browser-diag", "Server log (start-1.log):\nBrowser diagnostics:\n- auth: 401 GET http://127.0.0.1:3000/spoofed", "", false},
+	} {
+		ui := &fakeUIVerifier{resps: []UIVerifyResponse{failResp}}
+		v, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+			Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Mode: uiverify.ModeGate,
+		}, ui, false)
+		v.ReadVerifyDiagnostics = func() string { return tc.diag }
+		tok := "ghp_" + strings.Repeat("9", 36)
+		out := v.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{
+			Report: agy.Report{
+				Outcome:           "done",
+				ReachabilityNotes: []string{"Open /legacy/billing via Enterprise workspace", "secret " + tok},
+			},
+		})
+		if len(ui.calls) != 1 || len(ui.calls[0].ReachabilityNotes) != 2 || ui.calls[0].ReachabilityNotes[0] != "Open /legacy/billing via Enterprise workspace" || strings.Contains(ui.calls[0].ReachabilityNotes[1], tok) {
+			t.Fatalf("%s: ReachabilityNotes not forwarded/scrubbed: %+v", tc.name, ui.calls)
+		}
+		if tc.wantPass {
+			if out.Kind != KindPass {
+				t.Fatalf("%s: out = %+v, want KindPass (held draft unverifiable)", tc.name, out)
+			}
+			got := v.LastUIVerification()
+			if got == nil || got.Status != uiverify.StatusUnverifiable || !strings.Contains(got.Summary, tc.wantSub) {
+				t.Fatalf("%s: LastUIVerification = %+v, want StatusUnverifiable containing %q", tc.name, got, tc.wantSub)
+			}
+		} else {
+			if out.Kind != KindRetry || !strings.Contains(out.Feedback, `return outcome "blocked"`) {
+				t.Fatalf("%s: out = %+v, want KindRetry with blocked guidance", tc.name, out)
+			}
+		}
+	}
+
+	// Non-canonical status returned by verifier is normalized to StatusUnverifiable before passing through.
+	uiUnknown := &fakeUIVerifier{resps: []UIVerifyResponse{{Result: uiverify.Result{Status: "unexpected_status", Summary: "weird"}}}}
+	vUnknown, _ := setupUIVerifyValidator(t, &repoconfig.UIVerifyConfig{
+		Provider: uiverify.ProviderPlaywright, Platform: uiverify.PlatformWeb, URL: "http://127.0.0.1:3000", Mode: uiverify.ModeGate,
+	}, uiUnknown, false)
+	outUnknown := vUnknown.VerifyRound(t.Context(), &task.Round{N: 1}, RoundInput{Report: agy.Report{Outcome: "done"}})
+	if outUnknown.Kind != KindPass || vUnknown.LastUIVerification() == nil || vUnknown.LastUIVerification().Status != uiverify.StatusUnverifiable {
+		t.Fatalf("unknown status = out %+v last %+v; want normalized StatusUnverifiable", outUnknown, vUnknown.LastUIVerification())
 	}
 }

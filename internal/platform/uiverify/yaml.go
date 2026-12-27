@@ -143,6 +143,96 @@ func ValidateMaestroYAML(raw string, allowRunScript bool) error {
 	return nil
 }
 
+// HasMaestroAssertion reports whether raw contains at least one explicit
+// Maestro assertion command (assertVisible, assertNotVisible, assertTrue,
+// assertWithAI, or assertNoDefectsWithAI).
+func HasMaestroAssertion(raw string) bool {
+	if strings.TrimSpace(raw) == "" || len(raw) > MaxMaestroYAMLBytes {
+		return false
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+	skipBlockIndent := -1
+	for _, line := range lines {
+		indent := leadingSpaces(line)
+		if skipBlockIndent >= 0 {
+			if strings.TrimSpace(line) == "" || indent > skipBlockIndent {
+				continue
+			}
+			skipBlockIndent = -1
+		}
+		trimmed, err := stripYAMLComment(line)
+		if err != nil || trimmed == "" || trimmed == "---" || trimmed == "..." {
+			continue
+		}
+		item := trimmed
+		for {
+			if item == "-" {
+				item = ""
+				break
+			}
+			if strings.HasPrefix(item, "- ") || strings.HasPrefix(item, "-\t") {
+				item = strings.TrimSpace(item[1:])
+				continue
+			}
+			break
+		}
+		if item == "" {
+			continue
+		}
+		if item[0] == '{' {
+			if flowMappingHasMaestroAssertion(item) {
+				return true
+			}
+			continue
+		}
+		key, val, hasColon, err := splitYAMLKeyValue(item)
+		if err != nil {
+			continue
+		}
+		if !hasColon {
+			if scalar, serr := decodeYAMLScalar(item); serr == nil && isMaestroAssertionCmd(scalar) {
+				return true
+			}
+			continue
+		}
+		if isMaestroAssertionCmd(key) {
+			return true
+		}
+		if isBlockScalarIndicator(val) {
+			skipBlockIndent = indent
+		}
+	}
+	return false
+}
+
+func flowMappingHasMaestroAssertion(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' {
+		return false
+	}
+	entries, err := splitFlowItems(raw[1 : len(raw)-1])
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		key, _, hasColon, err := splitYAMLKeyValue(entry)
+		if err == nil && hasColon && isMaestroAssertionCmd(key) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMaestroAssertionCmd(cmd string) bool {
+	switch strings.ToLower(strings.TrimSpace(cmd)) {
+	case "assertvisible", "assertnotvisible", "asserttrue", "assertwithai", "assertnodefectswithai":
+		return true
+	default:
+		return false
+	}
+}
+
 func isPathCommand(key string) bool {
 	return strings.EqualFold(key, "runScript") ||
 		strings.EqualFold(key, "runFlow") ||

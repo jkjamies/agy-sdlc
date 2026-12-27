@@ -214,3 +214,90 @@ func TestValidatePlaywrightFlow(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaywrightSetupStepsAndAssertionDetection(t *testing.T) {
+	if MaxAllowedOrigins != 64 {
+		t.Fatalf("MaxAllowedOrigins = %d, want 64", MaxAllowedOrigins)
+	}
+	valid := `{"url":"/","setup_steps":[{"action":"goto","url":"/login"},{"action":"click","locator":{"role":"button","name":"Continue"}}],"steps":[{"action":"expect_visible","locator":{"text":"Dashboard"}}]}`
+	if err := ValidatePlaywrightFlowWithOrigins(valid, "http://127.0.0.1:3000", nil); err != nil {
+		t.Fatalf("ValidatePlaywrightFlowWithOrigins(valid setup_steps) = %v", err)
+	}
+	if !HasPlaywrightAssertion(valid) || !FlowHasAssertion(ProviderPlaywright, valid) {
+		t.Fatal("expected HasPlaywrightAssertion/FlowHasAssertion true for flow with expect_visible")
+	}
+
+	noAssert := `{"setup_steps":[{"action":"goto","url":"/"}],"steps":[{"action":"click","locator":{"text":"Go"}}]}`
+	if HasPlaywrightAssertion(noAssert) || FlowHasAssertion(ProviderPlaywright, noAssert) {
+		t.Fatal("expected HasPlaywrightAssertion false for flow without expect_* action")
+	}
+	if HasPlaywrightAssertion("{bad json") {
+		t.Fatal("expected HasPlaywrightAssertion false on invalid JSON")
+	}
+
+	badSetup := `{"setup_steps":[{"action":"goto","url":"https://evil.example"}],"steps":[{"action":"expect_no_console_errors"}]}`
+	if err := ValidatePlaywrightFlowWithOrigins(badSetup, "http://127.0.0.1:3000", nil); err == nil || !strings.Contains(err.Error(), "setup_steps[0].url") {
+		t.Fatalf("ValidatePlaywrightFlowWithOrigins(bad setup origin) = %v, want setup_steps[0].url error", err)
+	}
+	leak := "ghp_" + strings.Repeat("b", 36)
+	secretSetup := `{"setup_steps":[{"action":"fill","locator":{"label":"Tok"},"value":"` + leak + `"}],"steps":[{"action":"expect_no_console_errors"}]}`
+	if err := ValidatePlaywrightFlowWithOrigins(secretSetup, "", nil); err == nil || !strings.Contains(err.Error(), "credential") {
+		t.Fatalf("ValidatePlaywrightFlowWithOrigins(secret in setup_steps) = %v, want credential error", err)
+	}
+
+	// Combined setup_steps + steps cap.
+	var many strings.Builder
+	many.WriteString(`{"setup_steps":[`)
+	for i := range 31 {
+		if i > 0 {
+			many.WriteByte(',')
+		}
+		many.WriteString(`{"action":"press","key":"Tab"}`)
+	}
+	many.WriteString(`],"steps":[`)
+	for i := range 30 {
+		if i > 0 {
+			many.WriteByte(',')
+		}
+		many.WriteString(`{"action":"expect_no_console_errors"}`)
+	}
+	many.WriteString(`]}`)
+	if err := ValidatePlaywrightFlowWithOrigins(many.String(), "", nil); err == nil || !strings.Contains(err.Error(), "including setup_steps") {
+		t.Fatalf("ValidatePlaywrightFlowWithOrigins(61 total steps) = %v, want combined cap error", err)
+	}
+
+	// Maestro assertion detection.
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"block assertVisible", "appId: com.example.app\n---\n- launchApp\n- assertVisible: Done\n", true},
+		{"block assertNotVisible", "appId: com.example.app\n---\n- assertNotVisible:\n    text: Spinner\n", true},
+		{"flow mapping assertTrue", "appId: com.example.app\n---\n- {assertTrue: \"true\"}\n", true},
+		{"flow mapping second key assertWithAI", "appId: com.example.app\n---\n- {optional: true, assertWithAI: \"looks right\"}\n", true},
+		{"flow mapping nested map", "appId: com.example.app\n---\n- {repeat: {times: 2}, assertNoDefectsWithAI: \"\"}\n", true},
+		{"flow mapping escaped quote", "appId: com.example.app\n---\n- {tapOn: \"a\\\"b\", assertVisible: \"c\"}\n", true},
+		{"flow mapping single quoted", "appId: com.example.app\n---\n- {'tapOn': 'x,y', 'assertVisible': 'ok'}\n", true},
+		{"flow mapping no assertion", "appId: com.example.app\n---\n- {tapOn: \"Save\", optional: true}\n", false},
+		{"quoted scalar assertNoDefectsWithAI", "appId: com.example.app\n---\n- \"assertNoDefectsWithAI\"\n", true},
+		{"nested block mapping", "appId: com.example.app\n---\n- repeat:\n    commands:\n      - assertWithAI: \"ok\"\n", true},
+		{"block scalar skip", "appId: com.example.app\n---\n- evalScript: |\n    assertVisible: fake\n- tapOn: Save\n", false},
+		{"comment only", "appId: com.example.app\n---\n# assertVisible: fake\n- launchApp\n- tapOn: Save\n", false},
+		{"no assertion", "appId: com.example.app\n---\n- launchApp\n- tapOn: Save\n", false},
+		{"empty", "   ", false},
+	} {
+		if got := HasMaestroAssertion(tc.raw); got != tc.want {
+			t.Errorf("HasMaestroAssertion(%s) = %t, want %t", tc.name, got, tc.want)
+		}
+		if got := FlowHasAssertion(ProviderMaestro, tc.raw); got != tc.want {
+			t.Errorf("FlowHasAssertion(maestro, %s) = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if FlowHasAssertion(ProviderPlaywright, "{invalid-json") {
+		t.Fatal("FlowHasAssertion(playwright, invalid) = true, want false")
+	}
+	if FlowHasAssertion("unknown", valid) {
+		t.Fatal("FlowHasAssertion(unknown) = true, want false")
+	}
+}

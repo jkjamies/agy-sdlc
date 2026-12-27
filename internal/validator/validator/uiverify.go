@@ -16,10 +16,11 @@ import (
 // UIVerifyRequest passes the frozen upfront plan and any sanitized PR
 // fix-round review deltas to the blind UI verifier.
 type UIVerifyRequest struct {
-	Attempt      int
-	Plan         *uiverify.Plan
-	ReviewDeltas []string
-	ReproFlow    string
+	Attempt           int
+	Plan              *uiverify.Plan
+	ReviewDeltas      []string
+	ReproFlow         string
+	ReachabilityNotes []string
 }
 
 // UIVerifyResponse is the validated outcome, token usage, and wall-clock time
@@ -58,10 +59,11 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 
 	start := v.now()
 	resp, err := v.UIVerifier.VerifyUI(ctx, UIVerifyRequest{
-		Attempt:      attempt,
-		Plan:         v.Task.VerificationPlan,
-		ReviewDeltas: v.resolveReviewDeltas(),
-		ReproFlow:    v.Task.ReproFlow,
+		Attempt:           attempt,
+		Plan:              v.Task.VerificationPlan,
+		ReviewDeltas:      v.resolveReviewDeltas(),
+		ReproFlow:         v.Task.ReproFlow,
+		ReachabilityNotes: append([]string(nil), v.reachabilityNotes...),
 	})
 	elapsed := resp.Elapsed
 	if elapsed <= 0 {
@@ -109,18 +111,37 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 		if mode == uiverify.ModeAdvisory {
 			return nil
 		}
-		round.Verdict = "UI verification errored"
-		return &Outcome{
-			Kind:        KindNeedsHuman,
-			TaskOutcome: task.NeedsHuman,
-			Reason:      "UI verification could not complete: " + res.Summary,
-			WithPatch:   true,
-			Patch:       patch,
-			Files:       files,
+		if v.Task.NoPR {
+			round.Verdict = "UI verification errored"
+			return &Outcome{
+				Kind:        KindNeedsHuman,
+				TaskOutcome: task.NeedsHuman,
+				Reason:      "UI verification could not complete: " + res.Summary,
+				WithPatch:   true,
+				Patch:       patch,
+				Files:       files,
+			}
 		}
+		round.Verdict = "UI verification unverifiable; holding draft pull request"
+		return nil
 	}
 
 	res := resp.Result
+	var diag string
+	if res.Status == uiverify.StatusFailed && v.ReadVerifyDiagnostics != nil {
+		diag = strings.TrimSpace(v.ReadVerifyDiagnostics())
+		if envReason := classifyEnvReachabilityFailure(diag); envReason != "" {
+			res.Status = uiverify.StatusUnverifiable
+			res.Warnings = append(res.Warnings, "reclassified UI failure as unverifiable ("+envReason+")")
+			origSummary := scrubVerifyLine(res.Summary)
+			if origSummary != "" {
+				res.Summary = scrubVerifyLine(envReason + "; original failure: " + origSummary)
+			} else {
+				res.Summary = scrubVerifyLine(envReason)
+			}
+		}
+	}
+	res.Summary = scrubVerifyLine(res.Summary)
 	round.UIVerification = &res
 	v.lastUIVerify = &res
 
@@ -166,20 +187,30 @@ func (v *Validator) runUIVerifyGate(ctx context.Context, round *task.Round, patc
 		round.Verdict = "UI verification failed; retrying"
 		return &Outcome{
 			Kind:        KindRetry,
-			Feedback:    v.buildUIVerifyFeedback(res, stagedShots),
+			Feedback:    v.buildUIVerifyFeedback(res, stagedShots, diag),
 			AgentReason: "fixing failed UI verification criteria",
 			FixItems:    buildUIVerifyFixItems(res),
 		}
 	default:
-		round.Verdict = "UI verification unverifiable"
-		return &Outcome{
-			Kind:        KindNeedsHuman,
-			TaskOutcome: task.NeedsHuman,
-			Reason:      "UI verification was unverifiable: " + scrubVerifyLine(res.Summary),
-			WithPatch:   true,
-			Patch:       patch,
-			Files:       files,
+		if res.Status != uiverify.StatusUnverifiable {
+			res.Status = uiverify.StatusUnverifiable
+			copyRes := res
+			round.UIVerification = &copyRes
+			v.lastUIVerify = &copyRes
 		}
+		if v.Task.NoPR {
+			round.Verdict = "UI verification unverifiable"
+			return &Outcome{
+				Kind:        KindNeedsHuman,
+				TaskOutcome: task.NeedsHuman,
+				Reason:      "UI verification was unverifiable: " + scrubVerifyLine(res.Summary),
+				WithPatch:   true,
+				Patch:       patch,
+				Files:       files,
+			}
+		}
+		round.Verdict = "UI verification unverifiable; holding draft pull request"
+		return nil
 	}
 }
 
@@ -252,7 +283,7 @@ func (v *Validator) resolveReviewDeltas() []string {
 	return deltas
 }
 
-func (v *Validator) buildUIVerifyFeedback(res uiverify.Result, stagedShots []string) string {
+func (v *Validator) buildUIVerifyFeedback(res uiverify.Result, stagedShots []string, diag string) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "Status: %s\nSummary: %s\n\nFailed or unverifiable scenarios:\n", res.Status, scrubVerifyLine(res.Summary))
 	for _, c := range res.Criteria {
@@ -267,19 +298,119 @@ func (v *Validator) buildUIVerifyFeedback(res uiverify.Result, stagedShots []str
 			fmt.Fprintf(&body, "- %s\n", p)
 		}
 	}
-	if v.ReadVerifyDiagnostics != nil {
-		if diag := strings.TrimSpace(v.ReadVerifyDiagnostics()); diag != "" {
-			if rules := secretscan.Found(diag); len(rules) > 0 {
-				diag = "[REDACTED: " + strings.Join(rules, ",") + "]"
-			}
-			body.WriteString("\nBrowser & server diagnostics:\n")
-			body.WriteString(diag)
-			body.WriteByte('\n')
+	if diag == "" && v.ReadVerifyDiagnostics != nil {
+		diag = strings.TrimSpace(v.ReadVerifyDiagnostics())
+	}
+	if diag != "" {
+		if rules := secretscan.Found(diag); len(rules) > 0 {
+			diag = "[REDACTED: " + strings.Join(rules, ",") + "]"
 		}
+		body.WriteString("\nBrowser & server diagnostics:\n")
+		body.WriteString(diag)
+		body.WriteByte('\n')
 	}
 	_, fenced := v.feedback().Fenced("UI-VERIFY-FAILURES", body.String())
 	return "Independent UI verification of the running application failed against the upfront Verification Plan. " +
-		"Fix the underlying UI or app behavior causing these failures without changing the test harness or weakening checks.\n\n" + fenced
+		"Fix the underlying UI or app behavior causing these failures without changing the test harness or weakening checks. " +
+		"If inspecting the screenshots and diagnostics confirms your implementation satisfies the ticket and the failure is caused by a stale Verification Plan assumption or a missing local environment/feature flag, do not distort working code—return outcome \"blocked\" with the exact discrepancy in open_questions.\n\n" + fenced
+}
+
+// classifyEnvReachabilityFailure inspects deterministic browser and server
+// diagnostics for unambiguous local harness, auth, route, origin-policy, or
+// server-crash blockers so UI failures caused by environment/reachability gaps
+// are reclassified as unverifiable instead of triggering coding fix rounds.
+func classifyEnvReachabilityFailure(diag string) string {
+	if strings.TrimSpace(diag) == "" {
+		return ""
+	}
+	var (
+		hasPageError  bool
+		hasBlocked    bool
+		hasAuth       bool
+		hasNav404     bool
+		hasNetUnreach bool
+		inServerLog   bool
+		hasServerFail bool
+	)
+	for _, rawLine := range strings.Split(diag, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !inServerLog {
+			switch {
+			case strings.HasPrefix(line, "Server log (start-"):
+				inServerLog = true
+				continue
+			case strings.HasPrefix(line, "Browser diagnostics:"):
+				continue
+			}
+		}
+		if inServerLog {
+			for _, marker := range []string{"EADDRINUSE", "ECONNREFUSED", "Cannot find module", "MODULE_NOT_FOUND", "panic:", "Segmentation fault"} {
+				if strings.Contains(line, marker) {
+					hasServerFail = true
+					break
+				}
+			}
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "- page_error:"):
+			hasPageError = true
+		case strings.HasPrefix(line, "- auth:"):
+			hasAuth = true
+		case strings.HasPrefix(line, "- nav_404:"):
+			hasNav404 = true
+		case strings.HasPrefix(line, "- blocked:"):
+			hasBlocked = true
+		case strings.HasPrefix(line, "- network:"):
+			for _, marker := range []string{"ERR_CONNECTION_REFUSED", "ERR_NAME_NOT_RESOLVED", "ERR_CONNECTION_RESET", "ERR_EMPTY_RESPONSE", "ERR_TUNNEL_CONNECTION_FAILED"} {
+				if strings.Contains(line, marker) {
+					hasNetUnreach = true
+					break
+				}
+			}
+		}
+	}
+	switch {
+	case hasServerFail:
+		return "target background server crashed or failed to start in server logs"
+	case hasNetUnreach:
+		return "target server or required network dependency unreachable in browser diagnostics"
+	case hasAuth:
+		return "HTTP 401/403 authentication or permission wall observed in browser diagnostics"
+	case hasNav404:
+		return "HTTP 404 navigation error observed on target route in browser diagnostics"
+	case hasBlocked && !hasPageError:
+		return "request blocked by allowed_origins policy in browser diagnostics"
+	default:
+		return ""
+	}
+}
+
+const maxReachabilityNotes = 12
+
+func sanitizeReachabilityNotes(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	var out []string
+	for _, raw := range in {
+		clean := scrubVerifyLine(raw)
+		if clean == "" {
+			continue
+		}
+		if len(clean) > uiverify.MaxStepBytes {
+			cut := uiverify.MaxStepBytes
+			for cut > 0 && (clean[cut]&0xc0) == 0x80 {
+				cut--
+			}
+			clean = clean[:cut]
+		}
+		out = append(out, clean)
+		if len(out) >= maxReachabilityNotes {
+			break
+		}
+	}
+	return out
 }
 
 func buildUIVerifyFixItems(res uiverify.Result) []task.ProgressItem {

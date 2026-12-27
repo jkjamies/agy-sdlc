@@ -189,14 +189,20 @@ func TestPlaywrightProviderValidateAndReplayFlow(t *testing.T) {
 		t.Fatalf("ReplayFlow(exit 1) = %v, want non-infra failure", err)
 	}
 
-	// 3. Infra errors (exit 2, exit 3, uncoded spawn error -> ErrReplayInfra; canceled -> not ErrReplayInfra).
+	// 2b. Setup failure (exit 3 -> ErrReplaySetupFailed, NOT ErrReplayInfra).
+	execErr = fakeExitError{code: 3}
+	if _, err := sess.ReplayFlow(t.Context(), verifyDir, "repro.pw.json", false); !errors.Is(err, ErrReplaySetupFailed) || errors.Is(err, ErrReplayInfra) {
+		t.Fatalf("ReplayFlow(exit 3) = %v, want ErrReplaySetupFailed and not ErrReplayInfra", err)
+	}
+
+	// 3. Infra errors (exit 2, exit 4, uncoded spawn error -> ErrReplayInfra; canceled -> not ErrReplayInfra).
 	for _, tc := range []struct {
 		name string
 		err  error
 		want bool
 	}{
 		{"exit 2", fakeExitError{code: 2}, true},
-		{"exit 3", fakeExitError{code: 3}, true},
+		{"exit 4", fakeExitError{code: 4}, true},
 		{"uncoded error", errors.New("launcher boom"), true},
 		{"canceled", context.Canceled, false},
 	} {
@@ -249,6 +255,11 @@ func TestPlaywrightReplayScriptSyntaxCheck(t *testing.T) {
 	out, err := exec.CommandContext(t.Context(), nodePath, "--check", tmp).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node --check playwright_replay.mjs failed: %v\n%s", err, string(out))
+	}
+	policyIdx := strings.Index(playwrightReplayScript, `res.headers()["x-agy-policy-blocked"] === policyMarker`)
+	authIdx := strings.Index(playwrightReplayScript, "diag.addAuthError(")
+	if policyIdx < 0 || authIdx < 0 || policyIdx >= authIdx {
+		t.Fatalf("expected x-agy-policy-blocked guard (%d) before diag.addAuthError (%d)", policyIdx, authIdx)
 	}
 }
 
@@ -704,5 +715,58 @@ func TestDefaultStartCapturesBackgroundOutput(t *testing.T) {
 	<-bgOut.done
 	if tail := bgOut.outputTail(); len(tail) > bgExitTailBytes {
 		t.Fatalf("expected outputTail truncated to %d bytes, got %d", bgExitTailBytes, len(tail))
+	}
+}
+
+func TestPlaywrightSetupStepsNormalizationAndAuthNotFoundDiagnostics(t *testing.T) {
+	t.Parallel()
+	prov := playwrightProvider{}
+	raw := `{"url":"http://127.0.0.1:4123/login","setup_steps":[{"action":"goto","url":"http://127.0.0.1:4123/seed?x=1#top"},{"action":"goto","url":"http://127.0.0.1:4999/other"}],"steps":[{"action":"goto","url":"http://127.0.0.1:4123/app"},{"action":"expect_visible","locator":{"text":"Ready"}}]}`
+	got := prov.normalizeReproFlow(raw, SessionConfig{URL: "http://127.0.0.1:4123"}, DeviceInfo{ID: "http://127.0.0.1:4123"})
+	flow, err := uiverify.ParsePlaywrightFlow(got)
+	if err != nil {
+		t.Fatalf("ParsePlaywrightFlow(normalized) = %v\n%s", err, got)
+	}
+	if flow.URL != "/login" {
+		t.Fatalf("flow.URL = %q, want /login", flow.URL)
+	}
+	if len(flow.SetupSteps) != 2 || flow.SetupSteps[0].URL != "/seed?x=1#top" || flow.SetupSteps[1].URL != "http://127.0.0.1:4999/other" {
+		t.Fatalf("unexpected normalized SetupSteps: %+v", flow.SetupSteps)
+	}
+	if len(flow.Steps) != 2 || flow.Steps[0].URL != "/app" {
+		t.Fatalf("unexpected normalized Steps: %+v", flow.Steps)
+	}
+
+	// AuthErrors and NotFoundNavigations must be scrubbed of userinfo, query params, and secrets, and capped.
+	dir := t.TempDir()
+	fakeTok := "ghp_" + strings.Repeat("c", 36)
+	src := filepath.Join(dir, "raw-diag.json")
+	dst := filepath.Join(dir, "pub-diag.json")
+	rawDiag := `{
+		"target_url": "http://127.0.0.1:4123/app",
+		"auth_errors": [{"url": "http://u:p@127.0.0.1:4123/api/me?token=` + fakeTok + `", "method": "GET", "status": 401, "failure": "expired ` + fakeTok + `"}],
+		"not_found_navigations": [{"url": "http://127.0.0.1:4123/v2/missing?secret=` + fakeTok + `", "method": "GET", "status": 404}]
+	}`
+	if err := os.WriteFile(src, []byte(rawDiag), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	publishScrubbedBrowserDiagnostics(src, dst)
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatalf("read published diag: %v", err)
+	}
+	text := string(data)
+	if strings.Contains(text, fakeTok) || strings.Contains(text, "u:p@") || strings.Contains(text, "?token=") || strings.Contains(text, "?secret=") {
+		t.Fatalf("published diag leaked secret or query/userinfo:\n%s", text)
+	}
+	var diag browserDiagnostics
+	if err := json.Unmarshal(data, &diag); err != nil {
+		t.Fatalf("unmarshal diag: %v", err)
+	}
+	if len(diag.AuthErrors) != 1 || diag.AuthErrors[0].URL != "http://127.0.0.1:4123/api/me" || diag.AuthErrors[0].Status != 401 || !strings.Contains(diag.AuthErrors[0].Failure, "[REDACTED:") {
+		t.Fatalf("unexpected AuthErrors: %+v", diag.AuthErrors)
+	}
+	if len(diag.NotFoundNavigations) != 1 || diag.NotFoundNavigations[0].URL != "http://127.0.0.1:4123/v2/missing" || diag.NotFoundNavigations[0].Status != 404 {
+		t.Fatalf("unexpected NotFoundNavigations: %+v", diag.NotFoundNavigations)
 	}
 }

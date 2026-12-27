@@ -99,10 +99,12 @@ func (maestroProvider) PromptHints() PromptHints {
 		VerifyTargetNote: `Pass ` + "`device_id: \"{{DEVICE_ID}}\"`" + ` directly to Maestro tools (skip ` + "`list_devices`" + ` unless the device ID fails).`,
 		ReproEvidence:    `use Maestro ` + "`run`" + ` with inline YAML ` + "`- takeScreenshot: <name>`" + ` (for example ` + "`- takeScreenshot: repro-bug`" + `, which saves ` + "`repro-bug.png`" + ` in your working directory), and call ` + "`read_file`" + ` on your saved ` + "`.png`" + ` file (or ` + "`take_screenshot`" + `) to visually confirm the bug.`,
 		ReproFlowRules: `Produce a deterministic Maestro YAML flow (` + "`flow_yaml`" + `) that asserts the EXPECTED (fixed) behavior:
+   - Include at least one explicit Maestro assertion (` + "`assertVisible`" + `, ` + "`assertNotVisible`" + `, or ` + "`assertTrue`" + `) in ` + "`flow_yaml`" + ` so failure proves the bug rather than broken navigation.
+   - Optionally place pure navigation/login/state-preparation steps in ` + "`setup_flow_yaml`" + ` (same Maestro YAML format): ` + "`setup_flow_yaml`" + ` MUST PASS (exit 0) on unpatched ` + "`base_branch`" + `, confirming the buggy surface was reached cleanly.
    - When the bug is present on unpatched ` + "`base_branch`" + `, ` + "`maestro test repro.yaml`" + ` MUST FAIL (exit non-zero / Red).
    - Once the bug is later fixed, the same ` + "`repro.yaml`" + ` should PASS (exit zero / Green).
    - Keep ` + "`flow_yaml`" + ` minimal, self-contained, and deterministic: start with ` + "`appId: {{APP_ID}}`" + ` and ` + "`---`" + `, navigate to the buggy state, and assert the expected healthy UI outcome that currently fails.
-   - NEVER use ` + "`runScript`" + `, ` + "`evalScript`" + `, or shell commands in ` + "`flow_yaml`" + `.`,
+   - NEVER use ` + "`runScript`" + `, ` + "`evalScript`" + `, or shell commands in ` + "`flow_yaml`" + ` or ` + "`setup_flow_yaml`" + `.`,
 		ReproTargetNote: `Pass ` + "`device_id: \"{{DEVICE_ID}}\"`" + ` directly to Maestro tools (skip ` + "`list_devices`" + ` unless the device ID fails).`,
 	}
 }

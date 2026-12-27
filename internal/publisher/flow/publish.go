@@ -19,6 +19,7 @@ import (
 	"github.com/jkjamies/agy-sdlc/internal/platform/lock"
 	"github.com/jkjamies/agy-sdlc/internal/platform/repoconfig"
 	"github.com/jkjamies/agy-sdlc/internal/platform/task"
+	"github.com/jkjamies/agy-sdlc/internal/platform/uiverify"
 	"github.com/jkjamies/agy-sdlc/internal/publisher/publish"
 )
 
@@ -108,8 +109,12 @@ type Published struct {
 	// Protected summarizes review-held repository paths modified by the
 	// change: then the pull request goes to the owner, and a draft stays one
 	// until the owner reviews it.
-	Protected string   `json:"protected,omitempty"`
-	Problems  []string `json:"problems,omitempty"` // what failed in the last attempt
+	Protected string `json:"protected,omitempty"`
+	// UIUnverified summarizes why local UI verification ended unverifiable in
+	// gate mode: then the pull request goes to the owner, and a draft stays one
+	// until the owner verifies it in preview/staging and makes it ready.
+	UIUnverified string   `json:"ui_unverified,omitempty"`
+	Problems     []string `json:"problems,omitempty"` // what failed in the last attempt
 	// Issued names the run this publishes, by when its task was issued.
 	Issued             time.Time           `json:"issued,omitzero"`
 	ReviewStats        task.ReviewStats    `json:"review_stats,omitzero"`
@@ -134,6 +139,7 @@ type publishHolds struct {
 	unreviewed    bool
 	bypassed      bool
 	protectedHeld bool
+	uiUnverified  bool
 	answerOnly    bool
 }
 
@@ -214,7 +220,7 @@ func Publish(ctx context.Context, ac app.Config, t task.Task, cfg repoconfig.Con
 	if err != nil {
 		return p, err
 	}
-	prText, err := prepareNewPRText(ac, cfg, t, res, out, holds.unreviewed)
+	prText, err := prepareNewPRText(ac, cfg, t, res, out, holds.unreviewed, holds.uiUnverified)
 	if err != nil {
 		return p, err
 	}
@@ -363,7 +369,32 @@ func preparePublishHolds(t task.Task, cfg repoconfig.Config, res *task.Result, p
 	if protectedHeld {
 		p.Protected = oneLine(publish.ProtectedSummary(res.ProtectedFiles), maxUnreviewed)
 	}
-	return publishHolds{unreviewed: unreviewed, bypassed: bypassed, protectedHeld: protectedHeld, answerOnly: answerOnly}, nil
+	uiGate := cfg.UIVerify != nil && cfg.UIVerify.Enabled() && cfg.UIVerify.EffectiveMode(uiverify.ModeGate) == uiverify.ModeGate
+	uiUnverified := p.UIUnverified != ""
+	if uiGate && res.UIVerification != nil {
+		switch res.UIVerification.Status {
+		case uiverify.StatusPassed:
+		case uiverify.StatusPassedWithDeviation:
+			if cfg.UIVerify.StrictDeviations {
+				return publishHolds{}, fmt.Errorf("%s passed UI verification with deviations while strict_deviations is enabled and cannot be published", t.ID)
+			}
+		case uiverify.StatusFailed:
+			return publishHolds{}, fmt.Errorf("%s failed UI verification and cannot be published", t.ID)
+		case uiverify.StatusUnverifiable:
+			uiUnverified = true
+			summary := strings.TrimSpace(res.UIVerification.Summary)
+			if summary == "" {
+				summary = "local UI verification could not complete"
+			}
+			p.UIUnverified = oneLine(publish.Scrub(summary), maxUnreviewed)
+		default:
+			return publishHolds{}, fmt.Errorf("%s has unknown UI verification status %q and cannot be published", t.ID, res.UIVerification.Status)
+		}
+	}
+	if t.NoPR && uiUnverified {
+		return publishHolds{}, fmt.Errorf("%s has unverifiable UI verification and cannot push without a pull request", t.ID)
+	}
+	return publishHolds{unreviewed: unreviewed, bypassed: bypassed, protectedHeld: protectedHeld, uiUnverified: uiUnverified, answerOnly: answerOnly}, nil
 }
 
 func normalizeReviewSkippedReason(t task.Task, reason string) string {
@@ -380,7 +411,7 @@ func normalizeReviewSkippedReason(t task.Task, reason string) string {
 	return ""
 }
 
-func prepareNewPRText(ac app.Config, cfg repoconfig.Config, t task.Task, res task.Result, out string, unreviewed bool) (newPRText, error) {
+func prepareNewPRText(ac app.Config, cfg repoconfig.Config, t task.Task, res task.Result, out string, unreviewed, uiUnverified bool) (newPRText, error) {
 	var txt newPRText
 	if t.Kind == task.KindNew && !t.NoPR {
 		res.ReviewSkippedReason = normalizeReviewSkippedReason(t, res.ReviewSkippedReason)
@@ -391,8 +422,20 @@ func prepareNewPRText(ac app.Config, cfg repoconfig.Config, t task.Task, res tas
 			}
 		}
 		txt.title = publish.Title(t)
-		txt.body = publish.Body(t, res, txt.findings, cfg.BlockingSeverities, ac.MaxRounds, true)
-		txt.readyBody = publish.Body(t, res, txt.findings, cfg.BlockingSeverities, ac.MaxRounds, false)
+		txt.body = publish.BodyWithOptions(t, res, publish.BodyOptions{
+			NonBlocking:  txt.findings,
+			Blocking:     cfg.BlockingSeverities,
+			MaxRounds:    ac.MaxRounds,
+			Draft:        true,
+			UIUnverified: uiUnverified,
+		})
+		txt.readyBody = publish.BodyWithOptions(t, res, publish.BodyOptions{
+			NonBlocking:  txt.findings,
+			Blocking:     cfg.BlockingSeverities,
+			MaxRounds:    ac.MaxRounds,
+			Draft:        false,
+			UIUnverified: uiUnverified,
+		})
 	}
 	// Checked on every attempt, since a resumed one opens the pull request too.
 	if err := publish.CheckOutgoing(txt.title, txt.body, txt.readyBody); err != nil {
@@ -429,7 +472,7 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 			diffStat = collectDiffStat(ctx, repoDir, baseSHA)
 		}
 	}
-	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.ac.Web, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld, onBaseClone)
+	pushed, err := pushWithGuards(ctx, r.client, r.tok, author, me, ch, r.dirs, r.ac.Web, r.cfg.Name, r.t, r.owner, r.repo, holds.unreviewed, holds.bypassed, holds.protectedHeld, holds.uiUnverified, onBaseClone)
 	if err != nil {
 		return err
 	}
@@ -452,12 +495,26 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 	if err := writeJSON(r.marker, *p); err != nil {
 		return fmt.Errorf("pushed %s to %s, but recording it failed: %w", p.Commit, p.Branch, err)
 	}
-	if r.applyPRAuthoring(ctx, *res, txt, pushed.Files, templates, diffStat) {
+	if r.applyPRAuthoring(ctx, *res, txt, holds.uiUnverified, pushed.Files, templates, diffStat) {
 		return nil
 	}
 	if addedHeld && r.t.Kind == task.KindNew && !r.t.NoPR {
-		txt.body = publish.BodyWithAuthor(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, true, txt.authored)
-		txt.readyBody = publish.BodyWithAuthor(r.t, *res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, false, txt.authored)
+		txt.body = publish.BodyWithOptions(r.t, *res, publish.BodyOptions{
+			NonBlocking:  txt.findings,
+			Blocking:     r.cfg.BlockingSeverities,
+			MaxRounds:    r.ac.MaxRounds,
+			Draft:        true,
+			UIUnverified: holds.uiUnverified,
+			Authored:     txt.authored,
+		})
+		txt.readyBody = publish.BodyWithOptions(r.t, *res, publish.BodyOptions{
+			NonBlocking:  txt.findings,
+			Blocking:     r.cfg.BlockingSeverities,
+			MaxRounds:    r.ac.MaxRounds,
+			Draft:        false,
+			UIUnverified: holds.uiUnverified,
+			Authored:     txt.authored,
+		})
 		if err := publish.CheckOutgoing(txt.body, txt.readyBody); err != nil {
 			return err
 		}
@@ -465,7 +522,7 @@ func (r *publishRun) pushChange(ctx context.Context, res *task.Result, holds *pu
 	return nil
 }
 
-func (r *publishRun) applyPRAuthoring(ctx context.Context, res task.Result, txt *newPRText, files []string, templates []publish.PRTemplate, diffStat string) bool {
+func (r *publishRun) applyPRAuthoring(ctx context.Context, res task.Result, txt *newPRText, uiUnverified bool, files []string, templates []publish.PRTemplate, diffStat string) bool {
 	authorModel, authorEnabled := r.cfg.EffectivePRAuthorModel()
 	if r.t.Kind != task.KindNew || r.t.NoPR || r.dirs.PRAuthor == nil || !authorEnabled {
 		return false
@@ -494,8 +551,22 @@ func (r *publishRun) applyPRAuthoring(ctx context.Context, res task.Result, txt 
 	}
 	clean := publish.SanitizeAuthoredPR(authored)
 	candTitle := publish.TitleWithOverride(r.t, clean.Title)
-	candBody := publish.BodyWithAuthor(r.t, res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, true, &clean)
-	candReady := publish.BodyWithAuthor(r.t, res, txt.findings, r.cfg.BlockingSeverities, r.ac.MaxRounds, false, &clean)
+	candBody := publish.BodyWithOptions(r.t, res, publish.BodyOptions{
+		NonBlocking:  txt.findings,
+		Blocking:     r.cfg.BlockingSeverities,
+		MaxRounds:    r.ac.MaxRounds,
+		Draft:        true,
+		UIUnverified: uiUnverified,
+		Authored:     &clean,
+	})
+	candReady := publish.BodyWithOptions(r.t, res, publish.BodyOptions{
+		NonBlocking:  txt.findings,
+		Blocking:     r.cfg.BlockingSeverities,
+		MaxRounds:    r.ac.MaxRounds,
+		Draft:        false,
+		UIUnverified: uiUnverified,
+		Authored:     &clean,
+	})
 	if publish.CheckOutgoing(candTitle, candBody, candReady) != nil {
 		return false
 	}
@@ -538,7 +609,7 @@ func (r *publishRun) publishNewPR(ctx context.Context, res task.Result, holds pu
 		}
 		p.Labeled = true
 	}
-	if (holds.unreviewed || holds.bypassed || holds.protectedHeld) && !p.HandedOff {
+	if (holds.unreviewed || holds.bypassed || holds.protectedHeld || holds.uiUnverified) && !p.HandedOff {
 		if err := r.escalateNewPRHold(ctx, res, holds, &p); err != nil {
 			return p, err
 		}
@@ -567,10 +638,10 @@ func (r *publishRun) openOrAdoptPR(ctx context.Context, holds publishHolds, txt 
 }
 
 func (r *publishRun) escalateNewPRHold(ctx context.Context, res task.Result, holds publishHolds, p *Published) error {
-	// No review covers it, or it holds bypassed/protected changes, so it goes
-	// to the owner, and asks no one else. The hold is recorded first, in the
-	// publisher's own state: it keeps the draft from going ready, which only
-	// the owner does now.
+	// No review covers it, or it holds bypassed/protected/unverified-UI changes,
+	// so it goes to the owner, and asks no one else. The hold is recorded first,
+	// in the publisher's own state: it keeps the draft from going ready, which
+	// only the owner does now.
 	if err := setUnreviewed(r.prPath(p.PR)); err != nil {
 		return err
 	}
@@ -584,9 +655,12 @@ func (r *publishRun) escalateNewPRHold(ctx context.Context, res task.Result, hol
 		if len(res.ProtectedFiles) > 0 {
 			detail += "\n\nModified review-held files:\n" + publish.ProtectedSummary(res.ProtectedFiles)
 		}
+		if holds.uiUnverified && p.UIUnverified != "" {
+			detail += "\n\nLocal UI verification was unverifiable:\n" + p.UIUnverified
+		}
 		handoff = publish.Handoff(detail, nil)
 	} else {
-		why, details := newPRHoldMessage(res, holds.bypassed, holds.protectedHeld)
+		why, details := newPRHoldMessage(res, p.UIUnverified, holds.bypassed, holds.protectedHeld, holds.uiUnverified)
 		if p.Draft || holds.protectedHeld {
 			why += ", and stays a draft until they review it and make it ready"
 		}
@@ -612,7 +686,7 @@ func (r *publishRun) escalateNewPRHold(ctx context.Context, res task.Result, hol
 func (r *publishRun) publishResolve(ctx context.Context, res task.Result, holds publishHolds, p Published) (Published, error) {
 	p.PR = r.t.PR.Number
 	prPath := r.prPath(p.PR)
-	if (holds.unreviewed || holds.bypassed || holds.protectedHeld) && !holds.answerOnly {
+	if (holds.unreviewed || holds.bypassed || holds.protectedHeld || holds.uiUnverified) && !holds.answerOnly {
 		if err := setUnreviewed(prPath); err != nil {
 			return p, err
 		}
@@ -643,19 +717,47 @@ func (r *publishRun) publishResolve(ctx context.Context, res task.Result, holds 
 	return p, saveResolvePublished(r.marker, prPath, &p)
 }
 
-func newPRHoldMessage(res task.Result, bypassed, protectedHeld bool) (why, details string) {
-	switch {
-	case bypassed && protectedHeld:
-		why = "Blocking CodeRabbit CLI findings were bypassed and review-held files were modified, so it waits for its owner"
-		details = publish.BypassedSummary(res.BypassedFindings) + "\n\nModified review-held files:\n" + publish.ProtectedSummary(res.ProtectedFiles)
-	case bypassed:
-		why = "Blocking CodeRabbit CLI findings were bypassed for manual review, so it waits for its owner"
-		details = publish.BypassedSummary(res.BypassedFindings)
-	default:
-		why = "This change modifies review-held files that require manual review, so it waits for its owner"
-		details = publish.ProtectedSummary(res.ProtectedFiles)
+func newPRHoldMessage(res task.Result, uiSummary string, bypassed, protectedHeld, uiUnverified bool) (why, details string) {
+	var reasons []string
+	var sections []string
+	if bypassed {
+		reasons = append(reasons, "blocking CodeRabbit CLI findings were bypassed")
+		sections = append(sections, publish.BypassedSummary(res.BypassedFindings))
 	}
-	return why, details
+	if protectedHeld {
+		reasons = append(reasons, "review-held files were modified")
+		prefix := ""
+		if len(sections) > 0 {
+			prefix = "Modified review-held files:\n"
+		}
+		sections = append(sections, prefix+publish.ProtectedSummary(res.ProtectedFiles))
+	}
+	if uiUnverified {
+		reasons = append(reasons, "local UI verification was unverifiable")
+		summary := uiSummary
+		if summary == "" {
+			summary = "local UI verification could not complete"
+		}
+		prefix := ""
+		if len(sections) > 0 {
+			prefix = "Local UI verification unverifiable:\n"
+		}
+		sections = append(sections, prefix+summary)
+	}
+	switch len(reasons) {
+	case 0:
+		why = "This change requires manual review, so it waits for its owner"
+	case 1:
+		r := reasons[0]
+		why = strings.ToUpper(r[:1]) + r[1:] + ", so it waits for its owner"
+	case 2:
+		r := reasons[0]
+		why = strings.ToUpper(r[:1]) + r[1:] + " and " + reasons[1] + ", so it waits for its owner"
+	default:
+		r := reasons[0]
+		why = strings.ToUpper(r[:1]) + r[1:] + ", " + strings.Join(reasons[1:len(reasons)-1], ", ") + ", and " + reasons[len(reasons)-1] + ", so it waits for its owner"
+	}
+	return why, strings.Join(sections, "\n\n")
 }
 
 // PublishedPR reports any open pull request number and URL already recorded or

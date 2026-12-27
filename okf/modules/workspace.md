@@ -80,7 +80,8 @@ verification ([validator](/modules/validator.md)).
   pre-validates `Setup`, `Checks`, and enabled `UIVerify` target commands
   (`Build`, `Install`, `Start`, `ReadyCheck`, `Teardown`) fail-closed before
   anything executes. `ReadVerifyDiagnostics` reads `logs/browser-diagnostics.json`
-  and `logs/start-*.log` through `os.OpenRoot`, opening `verify/logs` via
+  (including `console_errors`, `page_errors`, `failed_requests`, `blocked_requests`,
+  `auth_errors`, and `not_found_navigations`) and `logs/start-*.log` through `os.OpenRoot`, opening `verify/logs` via
   `Lstat` + `O_RDONLY|O_DIRECTORY|O_NONBLOCK` + `SameFile` verification so a
   FIFO placed there by an untrusted target process cannot block reads. `StageLocalLog`,
   `StageSeedCheckLog`, `PrepareResolveChecks`, and `StageLogFile` stream-scan

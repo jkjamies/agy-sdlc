@@ -21,7 +21,7 @@ const (
 	MaxPlaywrightSteps     = 60
 	MaxPlaywrightFieldLen  = 512
 	MaxPlaywrightTimeoutMS = 60000
-	MaxAllowedOrigins      = 8
+	MaxAllowedOrigins      = 64
 	MinViewportDim         = 320
 	MaxViewportWidth       = 3840
 	MaxViewportHeight      = 2160
@@ -51,10 +51,14 @@ var ValidPlaywrightActions = []string{
 
 // PlaywrightFlow is a pure-data declarative browser flow executed by the
 // harness's built-in Playwright runner without evaluating LLM-authored scripts.
+// SetupSteps, when present, run before Steps and must succeed (exit 0) on
+// unpatched base_branch during bug reproduction; failures in SetupSteps exit
+// with setup-failure status rather than confirming a Red bug assertion.
 type PlaywrightFlow struct {
-	URL      string           `json:"url,omitempty"`
-	Viewport string           `json:"viewport,omitempty"`
-	Steps    []PlaywrightStep `json:"steps"`
+	URL        string           `json:"url,omitempty"`
+	Viewport   string           `json:"viewport,omitempty"`
+	SetupSteps []PlaywrightStep `json:"setup_steps,omitempty"`
+	Steps      []PlaywrightStep `json:"steps"`
 }
 
 // PlaywrightLocator selects a DOM element using Playwright's preferred
@@ -295,24 +299,46 @@ func ValidatePlaywrightFlowWithOrigins(raw, targetURL string, allowedOrigins []s
 			return fmt.Errorf("flow.viewport must be WxH between %dx%d and %dx%d", MinViewportDim, MinViewportDim, MaxViewportWidth, MaxViewportHeight)
 		}
 	}
-	if len(flow.Steps) == 0 || len(flow.Steps) > MaxPlaywrightSteps {
-		return fmt.Errorf("playwright flow must have 1..%d steps, got %d", MaxPlaywrightSteps, len(flow.Steps))
+	totalSteps := len(flow.SetupSteps) + len(flow.Steps)
+	if len(flow.Steps) == 0 || totalSteps > MaxPlaywrightSteps {
+		return fmt.Errorf("playwright flow must have 1..%d steps (including setup_steps), got %d", MaxPlaywrightSteps, totalSteps)
+	}
+	for i, step := range flow.SetupSteps {
+		if err := validatePlaywrightStep("setup_steps", i, step, origins); err != nil {
+			return err
+		}
 	}
 	for i, step := range flow.Steps {
-		if err := validatePlaywrightStep(i, step, origins); err != nil {
+		if err := validatePlaywrightStep("steps", i, step, origins); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validatePlaywrightStep(idx int, step PlaywrightStep, origins []string) error {
+// HasPlaywrightAssertion reports whether raw parses as a PlaywrightFlow whose
+// Steps include at least one explicit assertion action (expect_*).
+func HasPlaywrightAssertion(raw string) bool {
+	flow, err := ParsePlaywrightFlow(raw)
+	if err != nil {
+		return false
+	}
+	for _, st := range flow.Steps {
+		switch strings.TrimSpace(st.Action) {
+		case "expect_visible", "expect_hidden", "expect_text", "expect_url", "expect_no_console_errors", "expect_no_failed_requests":
+			return true
+		}
+	}
+	return false
+}
+
+func validatePlaywrightStep(field string, idx int, step PlaywrightStep, origins []string) error {
 	action := strings.TrimSpace(step.Action)
 	if !containsString(ValidPlaywrightActions, action) {
-		return fmt.Errorf("steps[%d].action is not an allowed Playwright action", idx)
+		return fmt.Errorf("%s[%d].action is not an allowed Playwright action", field, idx)
 	}
 	if step.TimeoutMS < 0 || step.TimeoutMS > MaxPlaywrightTimeoutMS {
-		return fmt.Errorf("steps[%d].timeout_ms %d must be between 0 and %d", idx, step.TimeoutMS, MaxPlaywrightTimeoutMS)
+		return fmt.Errorf("%s[%d].timeout_ms %d must be between 0 and %d", field, idx, step.TimeoutMS, MaxPlaywrightTimeoutMS)
 	}
 	for name, val := range map[string]string{
 		"value": step.Value,
@@ -320,58 +346,58 @@ func validatePlaywrightStep(idx int, step PlaywrightStep, origins []string) erro
 		"text":  step.Text,
 	} {
 		if len(val) > MaxPlaywrightFieldLen || hasControlRune(val) {
-			return fmt.Errorf("steps[%d].%s exceeds %d bytes or contains control characters", idx, name, MaxPlaywrightFieldLen)
+			return fmt.Errorf("%s[%d].%s exceeds %d bytes or contains control characters", field, idx, name, MaxPlaywrightFieldLen)
 		}
 	}
 	if step.Locator != nil {
-		if err := validatePlaywrightLocator(idx, *step.Locator); err != nil {
+		if err := validatePlaywrightLocator(field, idx, *step.Locator); err != nil {
 			return err
 		}
 	}
 	switch action {
 	case "goto":
 		if err := URLAllowed(step.URL, origins); err != nil {
-			return fmt.Errorf("steps[%d].url: %w", idx, err)
+			return fmt.Errorf("%s[%d].url: %w", field, idx, err)
 		}
 	case "click", "hover", "check", "uncheck", "expect_visible", "expect_hidden":
 		if step.Locator == nil {
-			return fmt.Errorf("steps[%d] (%s) requires locator", idx, action)
+			return fmt.Errorf("%s[%d] (%s) requires locator", field, idx, action)
 		}
 	case "fill", "type", "select":
 		if step.Locator == nil {
-			return fmt.Errorf("steps[%d] (%s) requires locator", idx, action)
+			return fmt.Errorf("%s[%d] (%s) requires locator", field, idx, action)
 		}
 		if step.Value == "" && action == "select" {
-			return fmt.Errorf("steps[%d] (select) requires value", idx)
+			return fmt.Errorf("%s[%d] (select) requires value", field, idx)
 		}
 	case "press":
 		if strings.TrimSpace(step.Key) == "" {
-			return fmt.Errorf("steps[%d] (press) requires key", idx)
+			return fmt.Errorf("%s[%d] (press) requires key", field, idx)
 		}
 	case "wait_for":
 		if step.Locator == nil && strings.TrimSpace(step.Text) == "" && strings.TrimSpace(step.URL) == "" {
-			return fmt.Errorf("steps[%d] (wait_for) requires locator, text, or url", idx)
+			return fmt.Errorf("%s[%d] (wait_for) requires locator, text, or url", field, idx)
 		}
 		if step.URL != "" && (hasControlRune(step.URL) || len(step.URL) > MaxPlaywrightFieldLen) {
-			return fmt.Errorf("steps[%d].url exceeds %d bytes or contains control characters", idx, MaxPlaywrightFieldLen)
+			return fmt.Errorf("%s[%d].url exceeds %d bytes or contains control characters", field, idx, MaxPlaywrightFieldLen)
 		}
 	case "expect_text":
 		if strings.TrimSpace(step.Text) == "" {
-			return fmt.Errorf("steps[%d] (expect_text) requires text", idx)
+			return fmt.Errorf("%s[%d] (expect_text) requires text", field, idx)
 		}
 	case "expect_url":
 		if strings.TrimSpace(step.URL) == "" || hasControlRune(step.URL) || len(step.URL) > MaxPlaywrightFieldLen {
-			return fmt.Errorf("steps[%d] (expect_url) requires valid url substring", idx)
+			return fmt.Errorf("%s[%d] (expect_url) requires valid url substring", field, idx)
 		}
 	case "screenshot":
 		if !ValidArtifactRelPath(step.Path) || !strings.HasSuffix(strings.ToLower(step.Path), ".png") {
-			return fmt.Errorf("steps[%d].path must be a clean relative .png path", idx)
+			return fmt.Errorf("%s[%d].path must be a clean relative .png path", field, idx)
 		}
 	}
 	return nil
 }
 
-func validatePlaywrightLocator(idx int, loc PlaywrightLocator) error {
+func validatePlaywrightLocator(field string, idx int, loc PlaywrightLocator) error {
 	strategies := 0
 	for _, s := range []string{loc.Role, loc.Label, loc.Placeholder, loc.Text, loc.TestID, loc.CSS} {
 		if strings.TrimSpace(s) != "" {
@@ -379,7 +405,7 @@ func validatePlaywrightLocator(idx int, loc PlaywrightLocator) error {
 		}
 	}
 	if strategies != 1 {
-		return fmt.Errorf("steps[%d].locator must set exactly one of role, label, placeholder, text, test_id, or css", idx)
+		return fmt.Errorf("%s[%d].locator must set exactly one of role, label, placeholder, text, test_id, or css", field, idx)
 	}
 	for name, val := range map[string]string{
 		"role":        loc.Role,
@@ -391,14 +417,14 @@ func validatePlaywrightLocator(idx int, loc PlaywrightLocator) error {
 		"css":         loc.CSS,
 	} {
 		if len(val) > MaxPlaywrightFieldLen || hasControlRune(val) {
-			return fmt.Errorf("steps[%d].locator.%s exceeds %d bytes or contains control characters", idx, name, MaxPlaywrightFieldLen)
+			return fmt.Errorf("%s[%d].locator.%s exceeds %d bytes or contains control characters", field, idx, name, MaxPlaywrightFieldLen)
 		}
 	}
 	if loc.Name != "" && strings.TrimSpace(loc.Role) == "" {
-		return fmt.Errorf("steps[%d].locator.name requires role", idx)
+		return fmt.Errorf("%s[%d].locator.name requires role", field, idx)
 	}
 	if strings.Contains(strings.ToLower(loc.CSS), "javascript:") {
-		return fmt.Errorf("steps[%d].locator.css contains disallowed scheme", idx)
+		return fmt.Errorf("%s[%d].locator.css contains disallowed scheme", field, idx)
 	}
 	return nil
 }
@@ -525,22 +551,28 @@ func scanPlaywrightFlowSecrets(flow PlaywrightFlow) error {
 			return err
 		}
 	}
-	for _, st := range flow.Steps {
-		for _, s := range []string{st.Action, st.URL, st.Value, st.Key, st.Text, st.Path} {
-			if err := check(s); err != nil {
-				return err
-			}
-		}
-		if st.Locator != nil {
-			loc := st.Locator
-			for _, s := range []string{loc.Role, loc.Name, loc.Label, loc.Placeholder, loc.Text, loc.TestID, loc.CSS} {
+	scanSteps := func(steps []PlaywrightStep) error {
+		for _, st := range steps {
+			for _, s := range []string{st.Action, st.URL, st.Value, st.Key, st.Text, st.Path} {
 				if err := check(s); err != nil {
 					return err
 				}
 			}
+			if st.Locator != nil {
+				loc := st.Locator
+				for _, s := range []string{loc.Role, loc.Name, loc.Label, loc.Placeholder, loc.Text, loc.TestID, loc.CSS} {
+					if err := check(s); err != nil {
+						return err
+					}
+				}
+			}
 		}
+		return nil
 	}
-	return nil
+	if err := scanSteps(flow.SetupSteps); err != nil {
+		return err
+	}
+	return scanSteps(flow.Steps)
 }
 
 func containsString(items []string, want string) bool {
